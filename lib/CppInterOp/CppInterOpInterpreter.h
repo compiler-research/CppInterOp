@@ -43,6 +43,7 @@
 #include "llvm/ExecutionEngine/Orc/LLJIT.h"
 #include "llvm/ExecutionEngine/Orc/Shared/ExecutorAddress.h"
 #include "llvm/ExecutionEngine/Orc/Shared/ExecutorSymbolDef.h"
+#include "llvm/ExecutionEngine/Orc/ThreadSafeModule.h"
 #include "llvm/Support/Compiler.h"
 #include "llvm/Support/Error.h"
 #include "llvm/Support/TargetSelect.h"
@@ -272,6 +273,34 @@ inline void installGlibcNonsharedSupport(llvm::orc::LLJIT& J, void* Owner) {
 }
 #endif // __GLIBC__
 
+#if !defined(_WIN32) && !defined(__EMSCRIPTEN__)
+/// Runs compat::redirectNativeTLSDeclarations on every module the JIT
+/// compiles, and defines the helper that the rewritten IR calls.
+inline void installNativeTLSRedirect(llvm::orc::LLJIT& J) {
+  llvm::orc::SymbolMap Syms;
+  Syms[J.mangleAndIntern("__cppinterop_native_tls_addr")] =
+      llvm::orc::ExecutorSymbolDef(
+          llvm::orc::ExecutorAddr::fromPtr(&compat::nativeThreadLocalAddress),
+          llvm::JITSymbolFlags::Exported | llvm::JITSymbolFlags::Callable);
+  if (llvm::Error Err = J.getMainJITDylib().define(
+          llvm::orc::absoluteSymbols(std::move(Syms)))) {
+    llvm::logAllUnhandledErrors(std::move(Err), llvm::errs(),
+                                "Failed to define the native-TLS helper:");
+    return;
+  }
+  // The rewrite adds no definitions, so the materialization's symbol set
+  // stays valid.
+  J.getIRTransformLayer().setTransform(
+      [](llvm::orc::ThreadSafeModule TSM,
+         llvm::orc::MaterializationResponsibility&)
+          -> llvm::Expected<llvm::orc::ThreadSafeModule> {
+        TSM.withModuleDo(
+            [](llvm::Module& M) { compat::redirectNativeTLSDeclarations(M); });
+        return std::move(TSM);
+      });
+}
+#endif // !_WIN32 && !__EMSCRIPTEN__
+
 /// CppInterOp Interpreter
 ///
 class Interpreter {
@@ -423,6 +452,10 @@ public:
     // the handler registry; ~Interpreter flushes it.
     if (!outOfProcess)
       installGlibcNonsharedSupport(*compat::getExecutionEngine(*CI), CI.get());
+#endif
+#if !defined(_WIN32) && !defined(__EMSCRIPTEN__)
+    if (!outOfProcess)
+      installNativeTLSRedirect(*compat::getExecutionEngine(*CI));
 #endif
 
     return std::make_unique<Interpreter>(std::move(CI), std::move(io_ctx),
