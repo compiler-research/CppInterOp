@@ -6710,3 +6710,111 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, FunctionReflection_DecltypeReturn) {
   JC.Invoke(&result, {args.data(), /*args_size=*/1}, /*self=*/nullptr);
   EXPECT_EQ(result.v, 21);
 }
+
+// Native TLS of the test binary. Jitted code reaches it by name, as it
+// reaches the TLS of a prebuilt library (libstdc++'s __once_callable, for one).
+extern "C" {
+thread_local int CppInterOpTestNativeTLS = 0;
+}
+
+// Why a native-TLS redirect test cannot run here, or null.
+static const char* NativeTLSRedirectSkipReason(bool OutOfProcess) {
+#if defined(__EMSCRIPTEN__)
+  return "the native-TLS redirect is not built for Emscripten";
+#elif defined(CPPINTEROP_USE_CLING)
+  return "the native-TLS redirect is wired into the clang-repl interpreter";
+#elif defined(_WIN32) || defined(__APPLE__)
+  return "the native-TLS redirect targets ELF emulated TLS";
+#else
+  return OutOfProcess ? "the dlsym-based redirect is in-process only" : nullptr;
+#endif
+}
+
+// Without the redirect, the JIT's emulated TLS looks for an __emutls_v.*
+// companion that the native definition does not have.
+TYPED_TEST(CPPINTEROP_TEST_MODE, FunctionReflection_NativeTLSSharedWithHost) {
+  if (const char* Why =
+          NativeTLSRedirectSkipReason(TypeParam::isOutOfProcess)) {
+    GTEST_SKIP() << Why;
+  }
+
+  std::vector<Decl*> Decls;
+  std::string code = R"(
+    extern "C" __thread int CppInterOpTestNativeTLS;
+    namespace TlsShared {
+      int bump() { return ++CppInterOpTestNativeTLS; }
+    }
+  )";
+  // -include new: MakeFunctionCallable's wrapper uses placement new.
+  GetAllTopLevelDecls(code, Decls, /*filter_implicitGenerated=*/false,
+                      /*interpreter_args=*/{"-include", "new"});
+  // A second module needs its own declaration of the helper.
+  Interp->process(
+      "namespace TlsShared { int read() { return CppInterOpTestNativeTLS; } }");
+
+  CppInterOpTestNativeTLS = 41;
+  EXPECT_EQ(JitCallIntNullary("TlsShared", "bump"), 42);
+  EXPECT_EQ(CppInterOpTestNativeTLS, 42);
+  EXPECT_EQ(JitCallIntNullary("TlsShared", "read"), 42);
+}
+
+// A JIT-defined thread_local is invisible to dlsym, so the redirect must skip
+// it and leave the reference on the emulated-TLS companion.
+TYPED_TEST(CPPINTEROP_TEST_MODE, FunctionReflection_NativeTLSKeepsJitDefined) {
+  if (const char* Why =
+          NativeTLSRedirectSkipReason(TypeParam::isOutOfProcess)) {
+    GTEST_SKIP() << Why;
+  }
+
+  std::vector<Decl*> Decls;
+  std::string header = R"(
+    namespace TlsJitDefined {
+      thread_local int counter = 7;
+    }
+  )";
+  // -include new: MakeFunctionCallable's wrapper uses placement new.
+  GetAllTopLevelDecls(header, Decls, /*filter_implicitGenerated=*/false,
+                      /*interpreter_args=*/{"-std=c++23", "-include", "new"});
+
+  // A separate input sees counter as an external thread_local declaration.
+  Interp->process(
+      "namespace TlsJitDefined { int bump() { return ++counter; } }");
+  EXPECT_EQ(JitCallIntNullary("TlsJitDefined", "bump"), 8);
+}
+
+// Evaluate does not go through process().
+TYPED_TEST(CPPINTEROP_TEST_MODE, FunctionReflection_NativeTLSInEvaluate) {
+  if (const char* Why =
+          NativeTLSRedirectSkipReason(TypeParam::isOutOfProcess)) {
+    GTEST_SKIP() << Why;
+  }
+
+  std::vector<Decl*> Decls;
+  GetAllTopLevelDecls(R"(extern "C" __thread int CppInterOpTestNativeTLS;)",
+                      Decls);
+
+  CppInterOpTestNativeTLS = 5;
+  Cpp::Box V = Cpp::Evaluate("++CppInterOpTestNativeTLS");
+  ASSERT_EQ(V.getKind(), Cpp::Box::K_Int);
+  EXPECT_EQ(V.unbox<int>(), 6);
+  EXPECT_EQ(CppInterOpTestNativeTLS, 6);
+}
+
+// Undo removes a module that holds the helper declaration.
+TYPED_TEST(CPPINTEROP_TEST_MODE, FunctionReflection_NativeTLSUndo) {
+  if (const char* Why =
+          NativeTLSRedirectSkipReason(TypeParam::isOutOfProcess)) {
+    GTEST_SKIP() << Why;
+  }
+
+  std::vector<Decl*> Decls;
+  GetAllTopLevelDecls(R"(extern "C" __thread int CppInterOpTestNativeTLS;)",
+                      Decls);
+
+  CppInterOpTestNativeTLS = 3;
+  // The initializer runs, so the JIT compiles the access.
+  EXPECT_EQ(Cpp::Process("int TlsUndoValue = CppInterOpTestNativeTLS;"), 0);
+  EXPECT_EQ(Cpp::Undo(), 0);
+  EXPECT_EQ(Cpp::Process("int TlsUndoValue = CppInterOpTestNativeTLS + 1;"), 0);
+  EXPECT_EQ(Cpp::Evaluate("TlsUndoValue").unbox<int>(), 4);
+}
