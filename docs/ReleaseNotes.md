@@ -28,7 +28,10 @@ infrastructure are described first.
 
 ## Introspection
 
--
+- Added bit-field reflection: `GetVariableBitWidth` and `GetVariableBitOffset`
+  report a data member's declared width in bits (`-1` if it is not a
+  bit-field) and its bit offset within the enclosing object, so language
+  bindings can read and write bit-fields without guessing the layout.
 
 ## Just-in-Time Compilation
 
