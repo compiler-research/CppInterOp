@@ -136,56 +136,73 @@ endif(LLVM_LINK_LLVM_DYLIB)
 # The .td source lives here; generated output goes to the build tree's
 # include/CppInterOp/ so that CppInterOp.h can #include them.
 #
-# For cross-compilation (Emscripten), set CPPINTEROP_TABLEGEN_EXE to a
+# For cross-compilation (Non Emscripten), set CPPINTEROP_TABLEGEN_EXE to a
 # pre-built native cppinterop-tblgen binary, or build one in a native
 # build directory first.
 set(CPPINTEROP_TD_DIR ${CMAKE_CURRENT_SOURCE_DIR})
 set(CPPINTEROP_TD_FILE ${CPPINTEROP_TD_DIR}/CppInterOp.td)
 set(CPPINTEROP_TD_DEPS ${CPPINTEROP_TD_FILE}
                         ${CPPINTEROP_TD_DIR}/CppInterOpAPI.td)
+set(CPPINTEROP_TD_DEPS cppinterop-tblgen ${CPPINTEROP_TD_DEPS})
 
 if(CPPINTEROP_TABLEGEN_EXE)
-  # Cross-compilation: use the provided native binary.
+  # Cross-compilation (non Emscripten): use the provided native binary.
   set(CPPINTEROP_TBLGEN_CMD ${CPPINTEROP_TABLEGEN_EXE})
   set(CPPINTEROP_TBLGEN_DEPS ${CPPINTEROP_TD_DEPS})
-elseif(NOT EMSCRIPTEN)
-  # Native build: use the just-built target.
-  set(CPPINTEROP_TBLGEN_CMD $<TARGET_FILE:cppinterop-tblgen>)
+else()
+  if(EMSCRIPTEN)
+    # Emscripten build: tblgen is a .js file that must be run via Node.js
+    set(CPPINTEROP_TBLGEN_CMD $ENV{EMSDK_NODE} $<TARGET_FILE:cppinterop-tblgen>)
+  else()
+    # Native build: use the just-built native binary directly.
+    set(CPPINTEROP_TBLGEN_CMD $<TARGET_FILE:cppinterop-tblgen>)
+  endif()
+  set(CPPINTEROP_TD_DEPS cppinterop-tblgen ${CPPINTEROP_TD_DEPS})
   set(CPPINTEROP_TBLGEN_DEPS cppinterop-tblgen ${CPPINTEROP_TD_DEPS})
 endif()
 
 if(CPPINTEROP_TBLGEN_CMD)
   file(MAKE_DIRECTORY ${CPPINTEROP_GEN_DIR})
 
+  if(EMSCRIPTEN)
+    set(CPPINTEROP_OPT_INCLUDES "-I/lib/CppInterOp/")
+    set(CPPINTEROP_OPT_PATH     "/lib/CppInterOp/CppInterOp.td")
+    set(CPPINTEROP_OUT_OPTION   ">>")
+  else()
+    set(CPPINTEROP_OPT_INCLUDES "-I${CPPINTEROP_TD_DIR}")
+    set(CPPINTEROP_OPT_PATH     "${CPPINTEROP_TD_FILE}")
+    set(CPPINTEROP_OUT_OPTION   "-o")
+  endif()
+
   add_custom_command(
     OUTPUT ${CPPINTEROP_GEN_DIR}/CppInterOpAPI.inc
     COMMAND ${CPPINTEROP_TBLGEN_CMD}
-      -I${CPPINTEROP_TD_DIR} -gen-cppinterop-api
-      ${CPPINTEROP_TD_FILE} -o ${CPPINTEROP_GEN_DIR}/CppInterOpAPI.inc
+      ${CPPINTEROP_OPT_INCLUDES} -gen-cppinterop-api
+      ${CPPINTEROP_OPT_PATH} ${CPPINTEROP_OUT_OPTION} ${CPPINTEROP_GEN_DIR}/CppInterOpAPI.inc
     DEPENDS ${CPPINTEROP_TBLGEN_DEPS}
     COMMENT "Generating CppInterOpAPI.inc...")
 
   add_custom_command(
     OUTPUT ${CPPINTEROP_GEN_DIR}/CppInterOpDecl.inc
     COMMAND ${CPPINTEROP_TBLGEN_CMD}
-      -I${CPPINTEROP_TD_DIR} -gen-cppinterop-decl
-      ${CPPINTEROP_TD_FILE} -o ${CPPINTEROP_GEN_DIR}/CppInterOpDecl.inc
+      ${CPPINTEROP_OPT_INCLUDES} -gen-cppinterop-decl
+      ${CPPINTEROP_OPT_PATH} ${CPPINTEROP_OUT_OPTION} ${CPPINTEROP_GEN_DIR}/CppInterOpDecl.inc
     DEPENDS ${CPPINTEROP_TBLGEN_DEPS}
     COMMENT "Generating CppInterOpDecl.inc...")
 
   add_custom_command(
     OUTPUT ${CPPINTEROP_GEN_DIR}/CXCppInterOpDecl.inc
     COMMAND ${CPPINTEROP_TBLGEN_CMD}
-      -I${CPPINTEROP_TD_DIR} -gen-cx-cppinterop-decl
-      ${CPPINTEROP_TD_FILE} -o ${CPPINTEROP_GEN_DIR}/CXCppInterOpDecl.inc
+      ${CPPINTEROP_OPT_INCLUDES} -gen-cx-cppinterop-decl
+      ${CPPINTEROP_OPT_PATH} ${CPPINTEROP_OUT_OPTION} ${CPPINTEROP_GEN_DIR}/CXCppInterOpDecl.inc
     DEPENDS ${CPPINTEROP_TBLGEN_DEPS}
     COMMENT "Generating CXCppInterOpDecl.inc...")
 
   add_custom_command(
     OUTPUT ${CPPINTEROP_GEN_DIR}/CXCppInterOpImpl.inc
     COMMAND ${CPPINTEROP_TBLGEN_CMD}
-      -I${CPPINTEROP_TD_DIR} -gen-cx-cppinterop-impl
-      ${CPPINTEROP_TD_FILE} -o ${CPPINTEROP_GEN_DIR}/CXCppInterOpImpl.inc
+      ${CPPINTEROP_OPT_INCLUDES} -gen-cx-cppinterop-impl
+      ${CPPINTEROP_OPT_PATH} ${CPPINTEROP_OUT_OPTION} ${CPPINTEROP_GEN_DIR}/CXCppInterOpImpl.inc
     DEPENDS ${CPPINTEROP_TBLGEN_DEPS}
     COMMENT "Generating CXCppInterOpImpl.inc...")
 
