@@ -371,6 +371,41 @@ bool DeleteInterpreter(InterpRef I /*=nullptr*/) {
   return INTEROP_RETURN(true);
 }
 
+InterpRef TakeInterpreter(InterpRef I /*=nullptr*/) {
+  INTEROP_TRACE(I);
+  std::deque<InterpreterInfo>& Interps = GetInterpreters();
+  if (Interps.empty())
+    return INTEROP_RETURN(InterpRef{nullptr});
+
+  auto Target = Interps.end();
+  if (!I) {
+    Target = std::prev(Interps.end());
+  } else {
+    auto* Interp = unwrap<compat::Interpreter>(I);
+    Target = std::find_if(
+        Interps.begin(), Interps.end(),
+        [Interp](const auto& Info) { return Info.Interpreter == Interp; });
+    if (Target == Interps.end())
+      return INTEROP_RETURN(InterpRef{nullptr});
+  }
+
+  compat::Interpreter* Taken = Target->Interpreter;
+  UninstallDiagConsumer(&*Target);
+  if (Target->isOwned) {
+    // Caller now owns this interpreter's lifetime outside CppInterOp;
+    // suppress process-exit llvm_shutdown just like UseExternalInterpreter.
+    SkipShutDown = true;
+    Target->isOwned = false;
+  }
+  Target->Interpreter = nullptr;
+  if (!I)
+    Interps.pop_back();
+  else
+    Interps.erase(Target);
+
+  return INTEROP_RETURN(wrap<InterpRef>(Taken));
+}
+
 static clang::Sema& getSema() { return getInterp().getCI()->getSema(); }
 static clang::ASTContext& getASTContext() { return getSema().getASTContext(); }
 

@@ -3,6 +3,7 @@
 
 #include "gtest/gtest.h"
 
+#include <cstdint>
 #include <cstdlib>
 #include <cstring>
 #include <string>
@@ -19,6 +20,27 @@ TEST(DispatchSmokeTest, CreateAndDeleteInterpreter) {
   auto I = Cpp::CreateInterpreter({});
   EXPECT_TRUE(I);
   EXPECT_TRUE(Cpp::DeleteInterpreter());
+}
+
+TEST(DispatchSmokeTest, TakeInterpreter) {
+  EXPECT_NE(dlGetProcAddress("TakeInterpreter"), nullptr);
+
+  Cpp::InterpRef Untracked{
+      reinterpret_cast<void*>(static_cast<std::uintptr_t>(~0U))};
+  EXPECT_FALSE(Cpp::TakeInterpreter(Untracked));
+
+  auto I = Cpp::CreateInterpreter({});
+  ASSERT_TRUE(I);
+
+  auto Taken = Cpp::TakeInterpreter();
+  EXPECT_EQ(Taken, I);
+  EXPECT_FALSE(Cpp::TakeInterpreter(I));
+  EXPECT_FALSE(Cpp::DeleteInterpreter(I));
+
+  // Keep the released opaque handle reachable in trivially destructible static
+  // storage so leak sanitizers still see the root pointer after static dtors.
+  static Cpp::InterpRef ReleasedHandle = nullptr;
+  ReleasedHandle = Taken;
 }
 
 TEST(DispatchSmokeTest, DeclareAndProcess) {
