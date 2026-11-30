@@ -5,12 +5,6 @@
 
 #include "CppInterOp/CXCppInterOp.h"
 
-#ifdef CPPINTEROP_USE_CLING
-#include "cling/Interpreter/Interpreter.h"
-#else
-#include "clang/Interpreter/Interpreter.h"
-#endif
-
 #include "llvm/Support/BuryPointer.h"
 
 #include "gtest/gtest.h"
@@ -19,7 +13,6 @@
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
-#include <memory>
 
 using namespace TestUtils;
 
@@ -403,8 +396,7 @@ template <typename Fixture> static void RunCAPITakeInterpreter() {
   EXPECT_EQ(cppinterop_TakeInterpreter(I).data, nullptr);
   EXPECT_FALSE(cppinterop_DeleteInterpreter(I));
 
-  llvm::BuryPointer(std::unique_ptr<compat::Interpreter>(
-      Cpp::unwrap<compat::Interpreter>(Taken)));
+  llvm::BuryPointer(Taken.data);
 }
 
 TYPED_TEST(CppInterOpTest, CAPI_TakeInterpreter) {

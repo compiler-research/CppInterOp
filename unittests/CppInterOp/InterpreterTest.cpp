@@ -319,8 +319,8 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, Interpreter_DeleteInterpreter) {
 
 template <typename Fixture>
 static void RunTakeInterpreterBody(bool CaptureChildStderr) {
-  Cpp::InterpRef Untracked{
-      reinterpret_cast<void*>(static_cast<std::uintptr_t>(~0U))};
+  int UntrackedSentinel = 0;
+  Cpp::InterpRef Untracked{&UntrackedSentinel};
   EXPECT_FALSE(Cpp::TakeInterpreter(Untracked));
 
   auto I1 = Fixture::CreateInterpreter();
@@ -360,12 +360,11 @@ static void RunTakeInterpreterBody(bool CaptureChildStderr) {
 #endif
 
   // Under Cling, CreateInterpreter-created instances lose their ArgvStorage on
-  // TakeInterpreter; bury rather than delete here (RunTakeAndReuseChild tests
-  // Cling deletion on an externally constructed interpreter).
-  llvm::BuryPointer(std::unique_ptr<compat::Interpreter>(
-      Cpp::unwrap<compat::Interpreter>(Taken3)));
-  llvm::BuryPointer(std::unique_ptr<compat::Interpreter>(
-      Cpp::unwrap<compat::Interpreter>(Taken1)));
+  // TakeInterpreter; bury the raw handles rather than deleting or wrapping in
+  // unique_ptr<compat::Interpreter> (which pulls ~DynamicLibraryManager on
+  // Emscripten builds).
+  llvm::BuryPointer(Taken3.data);
+  llvm::BuryPointer(Taken1.data);
 }
 
 TYPED_TEST(CPPINTEROP_TEST_MODE, Interpreter_TakeInterpreter) {
@@ -389,10 +388,12 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, Interpreter_TakeInterpreter) {
 
 #if defined(GTEST_HAS_DEATH_TEST) && !defined(__EMSCRIPTEN__)
 template <typename Fixture> static void RunTakeAndReuseChild() {
-  while (auto Old = Cpp::TakeInterpreter()) {
-    llvm::BuryPointer(std::unique_ptr<compat::Interpreter>(
-        Cpp::unwrap<compat::Interpreter>(Old)));
-  }
+  // Drain inherited parent-process interpreters into non-freed static storage:
+  // llvm::BuryPointer caps at 16 slots, so draining a full test suite into it
+  // overflows and triggers LeakSanitizer on the unburied tail.
+  static auto* DrainedInterps = new std::vector<void*>();
+  while (auto Old = Cpp::TakeInterpreter())
+    DrainedInterps->push_back(Old.data);
   EXPECT_EQ(Cpp::GetInterpreter(), nullptr);
   EXPECT_FALSE(Cpp::TakeInterpreter());
 
@@ -428,12 +429,10 @@ template <typename Fixture> static void RunTakeAndReuseChild() {
   EXPECT_EQ(Cpp::TakeInterpreter(), RoundTripI);
   EXPECT_EQ(Cpp::GetInterpreter(), nullptr);
 
-  std::unique_ptr<compat::Interpreter> Owned(
-      Cpp::unwrap<compat::Interpreter>(RoundTripI));
 #ifdef CPPINTEROP_USE_CLING
-  Owned.reset();
+  delete Cpp::unwrap<compat::Interpreter>(RoundTripI);
 #else
-  llvm::BuryPointer(std::move(Owned));
+  llvm::BuryPointer(RoundTripI.data);
 #endif
 }
 

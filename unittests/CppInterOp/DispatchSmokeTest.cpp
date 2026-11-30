@@ -1,9 +1,9 @@
 #include "TestPaths.h"
+#include "CppInterOp/CppInterOpTypes.h"
 #include "CppInterOp/Dispatch.h"
 
 #include "gtest/gtest.h"
 
-#include <cstdint>
 #include <cstdlib>
 #include <cstring>
 #include <string>
@@ -25,8 +25,8 @@ TEST(DispatchSmokeTest, CreateAndDeleteInterpreter) {
 TEST(DispatchSmokeTest, TakeInterpreter) {
   EXPECT_NE(dlGetProcAddress("TakeInterpreter"), nullptr);
 
-  Cpp::InterpRef Untracked{
-      reinterpret_cast<void*>(static_cast<std::uintptr_t>(~0U))};
+  int UntrackedSentinel = 0;
+  Cpp::InterpRef Untracked{&UntrackedSentinel};
   EXPECT_FALSE(Cpp::TakeInterpreter(Untracked));
 
   auto I = Cpp::CreateInterpreter({});
