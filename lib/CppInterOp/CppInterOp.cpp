@@ -382,9 +382,9 @@ InterpRef TakeInterpreter(InterpRef I /*=nullptr*/) {
     Target = std::prev(Interps.end());
   } else {
     auto* Interp = unwrap<compat::Interpreter>(I);
-    Target = std::find_if(
-        Interps.begin(), Interps.end(),
-        [Interp](const auto& Info) { return Info.Interpreter == Interp; });
+    Target = llvm::find_if(Interps, [Interp](const auto& Info) {
+      return Info.Interpreter == Interp;
+    });
     if (Target == Interps.end())
       return INTEROP_RETURN(InterpRef{nullptr});
   }

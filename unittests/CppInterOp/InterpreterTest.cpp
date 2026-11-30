@@ -1,7 +1,9 @@
 
 #include "Utils.h"
 
+#include "../../lib/CppInterOp/Compatibility.h"
 #include "../../lib/CppInterOp/CompatibilityGLIBC.h"
+#include "../../lib/CppInterOp/Unwrap.h"
 
 #include "CppInterOp/CppInterOp.h"
 
@@ -18,6 +20,7 @@
 #include "llvm/ADT/SmallString.h"
 #include "llvm/Config/llvm-config.h"
 #include "llvm/Support/BuryPointer.h"
+#include "llvm/Support/Error.h"
 #include "llvm/Support/FileSystem.h"
 #include "llvm/Support/Path.h"
 
@@ -29,6 +32,7 @@
 #include <csignal>
 #include <cstdlib>
 #include <memory>
+#include <vector>
 
 #ifndef _WIN32
 #include <sys/wait.h>
@@ -391,6 +395,7 @@ template <typename Fixture> static void RunTakeAndReuseChild() {
   // Drain inherited parent-process interpreters into non-freed static storage:
   // llvm::BuryPointer caps at 16 slots, so draining a full test suite into it
   // overflows and triggers LeakSanitizer on the unburied tail.
+  // NOLINTNEXTLINE(cppcoreguidelines-owning-memory)
   static auto* DrainedInterps = new std::vector<void*>();
   while (auto Old = Cpp::TakeInterpreter())
     DrainedInterps->push_back(Old.data);
