@@ -144,13 +144,22 @@ set(CPPINTEROP_TD_FILE ${CPPINTEROP_TD_DIR}/CppInterOp.td)
 set(CPPINTEROP_TD_DEPS ${CPPINTEROP_TD_FILE}
                         ${CPPINTEROP_TD_DIR}/CppInterOpAPI.td)
 
-if(CPPINTEROP_TABLEGEN_EXE)
+# add_tablegen() sets CPPINTEROP_TABLEGEN_EXE to the name of the target it
+# builds, so only a value that is not a target is a provided binary.
+if(CPPINTEROP_TABLEGEN_EXE AND NOT TARGET "${CPPINTEROP_TABLEGEN_EXE}")
   # Cross-compilation: use the provided native binary.
   set(CPPINTEROP_TBLGEN_CMD ${CPPINTEROP_TABLEGEN_EXE})
   set(CPPINTEROP_TBLGEN_DEPS ${CPPINTEROP_TD_DEPS})
+elseif(CMAKE_CROSSCOMPILING AND TARGET cppinterop-tblgen AND NOT EMSCRIPTEN
+       AND NOT CMAKE_CROSSCOMPILING_EMULATOR)
+  # The cppinterop-tblgen built here is for the target and cannot run.
+  message(FATAL_ERROR
+    "Cannot generate .inc files: set CPPINTEROP_TABLEGEN_EXE to a native "
+    "cppinterop-tblgen binary when cross-compiling.")
 elseif(NOT EMSCRIPTEN)
-  # Native build: use the just-built target.
-  set(CPPINTEROP_TBLGEN_CMD $<TARGET_FILE:cppinterop-tblgen>)
+  # Use the just-built target by name: CMake replaces it with its path and,
+  # when cross-compiling, runs it through CMAKE_CROSSCOMPILING_EMULATOR.
+  set(CPPINTEROP_TBLGEN_CMD cppinterop-tblgen)
   set(CPPINTEROP_TBLGEN_DEPS cppinterop-tblgen ${CPPINTEROP_TD_DEPS})
 endif()
 
