@@ -3875,7 +3875,10 @@ intptr_t GetVariableOffset(compat::Interpreter& I, Decl* D,
         C.GetGVALinkageForVariable(VD) == GVA_DiscardableODR)
       EmittedBeforeLookup = EmitVariableViaOdrUse(I, VD);
 
-    if (!address)
+    // Leave the emitted definition to the final lookup below: inside an open
+    // transaction (e.g. ROOT's) it is not committed yet, so looking it up
+    // here would miss and invoke the autoloader.
+    if (!address && !EmittedBeforeLookup)
       address = I.getAddressOfGlobal(GD);
     if (!address) {
       if (!VD->hasInit()) {
