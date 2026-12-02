@@ -36,6 +36,31 @@ using namespace TestUtils;
 using namespace llvm;
 using namespace clang;
 
+namespace {
+// Returning the right value is insufficient: a failed lookup can first
+// invoke ROOT's autoloader and scan every library on its search path.
+class MemberLookupRecorder final : public llvm::orc::DefinitionGenerator {
+  llvm::orc::SymbolStringPtr Symbol;
+  unsigned Misses = 0;
+
+public:
+  explicit MemberLookupRecorder(llvm::orc::SymbolStringPtr Symbol)
+      : Symbol(std::move(Symbol)) {}
+
+  [[nodiscard]] unsigned getMisses() const { return Misses; }
+
+  llvm::Error
+  tryToGenerate(llvm::orc::LookupState&, llvm::orc::LookupKind,
+                llvm::orc::JITDylib&, llvm::orc::JITDylibLookupFlags,
+                const llvm::orc::SymbolLookupSet& Symbols) override {
+    for (const auto& Entry : Symbols)
+      if (Entry.first == Symbol)
+        ++Misses;
+    return llvm::Error::success();
+  }
+};
+} // namespace
+
 TYPED_TEST(CPPINTEROP_TEST_MODE, VariableReflection_GetDatamembers) {
   std::vector<Decl*> Decls;
   std::string code = R"(
@@ -514,29 +539,6 @@ TYPED_TEST(CPPINTEROP_TEST_MODE,
   )"),
             0);
 
-  // Returning the right value is insufficient: a failed lookup can first
-  // invoke ROOT's autoloader and scan every library on its search path.
-  class MemberLookupRecorder final : public llvm::orc::DefinitionGenerator {
-    llvm::orc::SymbolStringPtr Symbol;
-    unsigned Misses = 0;
-
-  public:
-    explicit MemberLookupRecorder(llvm::orc::SymbolStringPtr Symbol)
-        : Symbol(std::move(Symbol)) {}
-
-    [[nodiscard]] unsigned getMisses() const { return Misses; }
-
-    llvm::Error
-    tryToGenerate(llvm::orc::LookupState&, llvm::orc::LookupKind,
-                  llvm::orc::JITDylib&, llvm::orc::JITDylibLookupFlags,
-                  const llvm::orc::SymbolLookupSet& Symbols) override {
-      for (const auto& Entry : Symbols)
-        if (Entry.first == Symbol)
-          ++Misses;
-      return llvm::Error::success();
-    }
-  };
-
   auto* Jit = compat::getExecutionEngine(*Interp);
   ASSERT_TRUE(Jit);
   auto CountAnchors = [] {
@@ -589,6 +591,61 @@ TYPED_TEST(CPPINTEROP_TEST_MODE,
                                   .c_str())
                     .unbox<bool>());
   }
+}
+
+TYPED_TEST(CPPINTEROP_TEST_MODE,
+           VariableReflection_GetVariableOffset_ConstexprFloatNoAutoload) {
+#ifdef __EMSCRIPTEN__
+  GTEST_SKIP() << "This test observes native ORC symbol lookup";
+#endif
+  // Non-template, non-integral in-class constexpr members, initialized from
+  // namespace-scope constants (the shape of dd4hep::dd4hep_units). They are
+  // exported by no binary and are not served by the integral fast path.
+  TestFixture::CreateInterpreter({"-std=c++17"});
+  ASSERT_EQ(Cpp::Declare(R"(
+    namespace FloatUnits {
+      constexpr double mm = 1.;
+      constexpr double meter = 1000. * mm;
+    }
+    struct FloatUnitsProbe {
+      static constexpr double millimeter = FloatUnits::mm;
+      static constexpr double meter = FloatUnits::meter;
+      static constexpr float half = 0.5f;
+    };
+  )"),
+            0);
+  Cpp::DeclRef Klass = Cpp::GetNamed("FloatUnitsProbe");
+  ASSERT_TRUE(Klass);
+
+  auto* Jit = compat::getExecutionEngine(*Interp);
+  ASSERT_TRUE(Jit);
+  // GetVariableOffset returns addresses as intptr_t; dereferencing them is
+  // the point of these assertions.
+  // NOLINTBEGIN(cppcoreguidelines-pro-type-reinterpret-cast,
+  //             performance-no-int-to-ptr)
+  auto Check = [&](const char* Name, auto Expected) {
+    SCOPED_TRACE(Name);
+    Cpp::DeclRef Member = Cpp::GetNamed(Name, Klass);
+    ASSERT_TRUE(Member);
+    std::string MangledName;
+    compat::maybeMangleDeclName(GlobalDecl(Cpp::unwrap<VarDecl>(Member)),
+                                MangledName);
+    auto& Recorder = Jit->getMainJITDylib().addGenerator(
+        std::make_unique<MemberLookupRecorder>(
+            Jit->mangleAndIntern(MangledName)));
+    intptr_t Address = Cpp::GetVariableOffset(Member);
+    ASSERT_NE(Address, 0);
+    EXPECT_EQ(Recorder.getMisses(), 0U);
+    EXPECT_EQ(*reinterpret_cast<const decltype(Expected)*>(Address), Expected);
+    EXPECT_EQ(Cpp::GetVariableOffset(Member), Address);
+    EXPECT_EQ(Recorder.getMisses(), 0U);
+    EXPECT_FALSE(Cpp::unwrap<Decl>(Member)->hasAttr<clang::UsedAttr>());
+  };
+  // NOLINTEND(cppcoreguidelines-pro-type-reinterpret-cast,
+  //           performance-no-int-to-ptr)
+  Check("millimeter", 1.);
+  Check("meter", 1000.);
+  Check("half", 0.5f);
 }
 
 TYPED_TEST(CPPINTEROP_TEST_MODE,
