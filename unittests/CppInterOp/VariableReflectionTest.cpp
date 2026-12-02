@@ -645,7 +645,7 @@ TYPED_TEST(CPPINTEROP_TEST_MODE,
   //           performance-no-int-to-ptr)
   Check("millimeter", 1.);
   Check("meter", 1000.);
-  Check("half", 0.5f);
+  Check("half", 0.5F);
 }
 
 TYPED_TEST(CPPINTEROP_TEST_MODE,
