@@ -619,11 +619,11 @@ runs:
         Error-OnFailure { python.exe $env:EMSDK/upstream/emscripten/emrun.py --browser="firefox.exe" --kill_exit --timeout 90 --browser-args="--headless"  CppInterOpTests.html }
         echo "Running DynamicLibraryManagerTests in Firefox"
         Error-OnFailure { python.exe $env:EMSDK/upstream/emscripten/emrun.py --browser="firefox.exe" --kill_exit --timeout 90 --browser-args="--headless"  DynamicLibraryManagerTests.html }
-        #FIXME: Chromium tests broken in ci due memory issue
-        #echo "Running CppInterOpTests in Chromium"
-        #Error-OnFailure { python.exe $env:EMSDK/upstream/emscripten/emrun.py --browser="chrome.exe" --kill_exit --timeout 90 --browser-args="--headless --no-sandbox"  CppInterOpTests.html }
-        #echo "Running DynamicLibraryManagerTests in Chromium"
-        #Error-OnFailure { python.exe $env:EMSDK/upstream/emscripten/emrun.py --browser="chrome.exe" --kill_exit --timeout 90 --browser-args="--headless --no-sandbox"  DynamicLibraryManagerTests.html }
+        FIXME: Chromium tests broken in ci due memory issue
+        echo "Running CppInterOpTests in Chromium"
+        Error-OnFailure { python.exe $env:EMSDK/upstream/emscripten/emrun.py --browser="chrome.exe" --kill_exit --timeout 90 --browser-args="--headless --no-sandbox"  CppInterOpTests.html }
+        echo "Running DynamicLibraryManagerTests in Chromium"
+        Error-OnFailure { python.exe $env:EMSDK/upstream/emscripten/emrun.py --browser="chrome.exe" --kill_exit --timeout 90 --browser-args="--headless --no-sandbox"  DynamicLibraryManagerTests.html }
         cd ..\..
         Error-OnFailure { emmake ninja install }
 
