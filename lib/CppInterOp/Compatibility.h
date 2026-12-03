@@ -806,16 +806,9 @@ getSymbolAddress(clang::Interpreter& I, clang::GlobalDecl GD) {
 inline llvm::Expected<llvm::JITTargetAddress>
 getSymbolAddressFromLinkerName(clang::Interpreter& I,
                                llvm::StringRef LinkerName) {
-  const auto& DL = getExecutionEngine(I)->getDataLayout();
-  char GlobalPrefix = DL.getGlobalPrefix();
-  std::string LinkerNameTmp(LinkerName);
-  if (GlobalPrefix != '\0') {
-    LinkerNameTmp = std::string(1, GlobalPrefix) + LinkerNameTmp;
-  }
-  auto AddrOrErr = I.getSymbolAddressFromLinkerName(LinkerNameTmp);
-  if (llvm::Error Err = AddrOrErr.takeError())
-    return std::move(Err);
-  return AddrOrErr->getValue();
+  // The executor adds its own global prefix. Reading it from
+  // getExecutionEngine() is wrong for the Wasm executor, which has no LLJIT.
+  return getSymbolAddress(I, LinkerName);
 }
 
 inline llvm::Error Undo(clang::Interpreter& I, unsigned N = 1) {
