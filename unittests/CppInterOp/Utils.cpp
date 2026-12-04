@@ -49,6 +49,9 @@ bool HasRuntimeModulemaps() {
 namespace {
 // Interpreters do not outlive the test that created them: kept alive, they
 // pile up for the whole run and exhaust a 32-bit address space.
+// A listener instead of a fixture TearDown(): interpreters are also created
+// by plain TEST()s and by fixtures other than the typed one, and a listener
+// covers every test, including ones added later.
 class DeleteInterpretersOnTestEnd : public ::testing::EmptyTestEventListener {
   void OnTestEnd(const ::testing::TestInfo& /*info*/) override {
     while (Cpp::DeleteInterpreter())
