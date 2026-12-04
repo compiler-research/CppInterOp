@@ -215,6 +215,7 @@ runs:
             # they pre-date the regression. The OOP-JIT noise (fork/
             # exec/pipes) suppression that LLVM 22+ uniquely needs
             # also lives in the per-major file.
+            sudo apt-get install -y --no-install-recommends valgrind
             SUPPRESSION_FILE="../etc/clang${CLANG_VERSION}-valgrind.supp"
             if [[ -f "${SUPPRESSION_FILE}" ]]; then
               valgrind --show-error-list=yes --track-origins=yes --error-exitcode=1 \
