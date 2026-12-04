@@ -495,15 +495,25 @@ static bool EmitVariableViaOdrUse(compat::Interpreter& I, VarDecl* VD) {
   return true;
 }
 
+// Clang synthesizes an inheriting constructor without default arguments.
+// Calls through it use those of the inherited constructor.
+static unsigned getMinRequiredExplicitArguments(const FunctionDecl* FD) {
+  const auto* CD = dyn_cast<CXXConstructorDecl>(FD);
+  if (CD && CD->isInheritingConstructor())
+    FD = CD->getInheritedConstructor().getConstructor();
+  return FD->getMinRequiredExplicitArguments();
+}
+
 #define DEBUG_TYPE "jitcall"
 bool JitCall::AreArgumentsValid(void* result, ArgList args, void* self,
                                 size_t nary) const {
   bool Valid = true;
+  const auto* FD = cast<FunctionDecl>(unwrap<Decl>(m_FD));
   if (Cpp::IsConstructor(m_FD)) {
     assert(result && "Must pass the location of the created object!");
     Valid &= (bool)result;
   }
-  if (Cpp::GetFunctionRequiredArgs(m_FD) > args.m_ArgSize) {
+  if (getMinRequiredExplicitArguments(FD) > args.m_ArgSize) {
     assert(0 && "Must pass at least the minimal number of args!");
     Valid = false;
   }
@@ -516,7 +526,6 @@ bool JitCall::AreArgumentsValid(void* result, ArgList args, void* self,
     assert(self && "Must pass the pointer to object");
     Valid &= (bool)self;
   }
-  const auto* FD = cast<FunctionDecl>(unwrap<Decl>(m_FD));
   if (!FD->getReturnType()->isVoidType() && !result) {
     assert(0 && "We are discarding the return TyRef of the function!");
     Valid = false;
@@ -4502,22 +4511,15 @@ bool IsCopyConstructorDeleted(QualType QT) {
 
 void make_narg_ctor(const FunctionDecl* FD, const unsigned N,
                     std::ostringstream& typedefbuf, std::ostringstream& callbuf,
-                    const std::string& class_name, int indent_level,
-                    bool array = false) {
+                    const std::string& class_name, int indent_level) {
   // Make a code string that follows this pattern:
   //
   // ClassName(args...)
-  //    OR
-  // ClassName[nary] // array of objects
   //
 
-  if (array)
-    callbuf << class_name << "[nary]";
-  else
-    callbuf << class_name;
+  callbuf << class_name;
 
-  // We cannot pass initialization parameters if we call array new
-  if (N && !array) {
+  if (N) {
     callbuf << "(";
     for (unsigned i = 0U; i < N; ++i) {
       const ParmVarDecl* PVD = FD->getParamDecl(i);
@@ -4562,7 +4564,7 @@ void make_narg_ctor(const FunctionDecl* FD, const unsigned N,
   }
   // This can be zero or default-initialized
   else if (const auto* CD = dyn_cast<CXXConstructorDecl>(FD);
-           CD && CD->isDefaultConstructor() && !array) {
+           CD && CD->isDefaultConstructor()) {
     callbuf << "()";
   }
 }
@@ -4771,90 +4773,32 @@ void make_narg_ctor_with_return(const FunctionDecl* FD, const unsigned N,
                                 std::ostringstream& buf, int indent_level) {
   // Make a code string that follows this pattern:
   //
-  // Array new if nary has been passed, and nargs is 0 (must be default ctor)
-  // if (nary) {
-  //    (*(ClassName**)ret) = (obj) ? new (*(ClassName**)ret) ClassName[nary] :
-  //    new ClassName[nary];
-  //   }
-  // else {
-  //    (*(ClassName**)ret) = (obj) ? new (*(ClassName**)ret) ClassName(args...)
-  //    : new ClassName(args...);
-  //   }
-  {
-    std::ostringstream typedefbuf;
-    std::ostringstream callbuf;
-    //
-    //  Write the return value assignment part.
-    //
-    indent(callbuf, indent_level);
-    const auto* CD = dyn_cast<CXXConstructorDecl>(FD);
-
-    // Activate this block only if array new is possible
-    // if (nary) {
-    //    (*(ClassName**)ret) = (obj) ? new (*(ClassName**)ret) ClassName[nary]
-    //    : new ClassName[nary];
-    //   }
-    // else {
-    if (CD->isDefaultConstructor()) {
-      callbuf << "if (nary > 1) {\n";
-      indent(callbuf, indent_level);
-      callbuf << "(*(" << class_name << "**)ret) = ";
-      // Use ::new to construct in the arena: a class-scope operator new
-      // (e.g. a custom allocator with no matching placement form) would
-      // otherwise hide the global placement operator new.
-      callbuf << "(is_arena) ? ::new (*(" << class_name << "**)ret) ";
-      make_narg_ctor(FD, N, typedefbuf, callbuf, class_name, indent_level,
-                     true);
-
-      callbuf << ": new ";
-      //
-      //  Write the actual expression.
-      //
-      make_narg_ctor(FD, N, typedefbuf, callbuf, class_name, indent_level,
-                     true);
-      //
-      //  End the new expression statement.
-      //
-      callbuf << ";\n";
-      indent(callbuf, indent_level);
-      callbuf << "}\n";
-      callbuf << "else {\n";
-    }
-
-    // Standard branch:
-    // (*(ClassName**)ret) = (obj) ? new (*(ClassName**)ret) ClassName(args...)
-    // : new ClassName(args...);
-    indent(callbuf, indent_level);
-    callbuf << "(*(" << class_name << "**)ret) = ";
-    // ::new for the same reason as in the array branch above.
-    callbuf << "(is_arena) ? ::new (*(" << class_name << "**)ret) ";
-    make_narg_ctor(FD, N, typedefbuf, callbuf, class_name, indent_level);
-
-    callbuf << ": new ";
-    //
-    //  Write the actual expression.
-    //
-    make_narg_ctor(FD, N, typedefbuf, callbuf, class_name, indent_level);
-    //
-    //  End the new expression statement.
-    //
-    callbuf << ";\n";
-    indent(callbuf, --indent_level);
-    if (CD->isDefaultConstructor())
-      callbuf << "}\n";
+  // ClassName* __jc_obj = obj ? ::new (obj) ClassName(args...)
+  //                           : new ClassName(args...);
+  // if (ret)
+  //    (*(ClassName**)ret) = __jc_obj;
+  //
+  std::ostringstream typedefbuf;
+  std::ostringstream callbuf;
+  indent(callbuf, indent_level);
+  callbuf << class_name << "* __jc_obj = ";
+  // Use ::new to construct in the arena: a class-scope operator new
+  // (e.g. a custom allocator with no matching placement form) would
+  // otherwise hide the global placement operator new.
+  callbuf << "obj ? ::new (obj) ";
+  make_narg_ctor(FD, N, typedefbuf, callbuf, class_name, indent_level);
+  callbuf << " : new ";
+  make_narg_ctor(FD, N, typedefbuf, callbuf, class_name, indent_level);
+  callbuf << ";\n";
 #if __has_feature(memory_sanitizer)
-    // Outside the if/else so the array-new (nary > 1) and single-new
-    // branches are both covered.
-    indent(callbuf, indent_level);
-    callbuf << "__msan_unpoison(*(void**)ret, sizeof(" << class_name
-            << ") * (nary > 1 ? nary : 1));\n";
+  indent(callbuf, indent_level);
+  callbuf << "__msan_unpoison(__jc_obj, sizeof(" << class_name << "));\n";
 #endif
-
-    //
-    //  Output the whole new expression and return statement.
-    //
-    buf << typedefbuf.str() << callbuf.str();
-  }
+  indent(callbuf, indent_level);
+  callbuf << "if (ret)\n";
+  indent(callbuf, indent_level + 1);
+  callbuf << "(*(" << class_name << "**)ret) = __jc_obj;\n";
+  buf << typedefbuf.str() << callbuf.str();
 }
 
 // A wrapper can only name a type whose spelling is reachable from file
@@ -5388,15 +5332,8 @@ int get_wrapper_code(compat::Interpreter& I, const FunctionDecl* FD,
   // A C++23 explicit object parameter is bound via the `obj->` receiver of the
   // emitted member call, not from the args[] array, so it is excluded from the
   // wrapper's argument arity (see make_narg_call).
-  unsigned min_args = FD->getMinRequiredExplicitArguments();
+  unsigned min_args = getMinRequiredExplicitArguments(FD);
   unsigned num_params = FD->getNumNonObjectParams();
-  // Clang synthesizes an inheriting constructor without default arguments.
-  // Calls through it use those of the inherited constructor.
-  const auto* CD = dyn_cast<CXXConstructorDecl>(FD);
-  if (CD && CD->isInheritingConstructor())
-    min_args = CD->getInheritedConstructor()
-                   .getConstructor()
-                   ->getMinRequiredArguments();
   //
   //  Make the wrapper name.
   //
@@ -5428,13 +5365,8 @@ int get_wrapper_code(compat::Interpreter& I, const FunctionDecl* FD,
          "__attribute__((annotate(\"__cling__ptrcheck(off)\")))\n"
          "extern \"C\" void ";
   buf << wrapper_name;
-  if (Cpp::IsConstructor(wrap<ConstFuncRef>(FD))) {
-    buf << "(void* ret, __SIZE_TYPE__ nary, __SIZE_TYPE__ nargs, void** args, "
-           "void* is_arena)\n"
-           "{\n";
-  } else
-    buf << "(void* obj, __SIZE_TYPE__ nargs, void** args, void* ret)\n"
-           "{\n";
+  buf << "(void* obj, __SIZE_TYPE__ nargs, void** args, void* ret)\n"
+         "{\n";
 
   ++indent_level;
   if (min_args == num_params) {
@@ -5712,6 +5644,87 @@ static JitCall::DestructorCall make_dtor_wrapper(compat::Interpreter& interp,
                     << wrapper << "'\n");
   return (JitCall::DestructorCall)F;
 }
+
+// (obj, nary, ret)
+using CtorArrayCall = void (*)(void*, size_t, void*);
+
+CtorArrayCall make_ctor_array_wrapper(compat::Interpreter& interp,
+                                      const CXXRecordDecl* Class) {
+  // Make a code string that follows this pattern:
+  //
+  // void
+  // unique_wrapper_ddd(void* obj, __SIZE_TYPE__ nary, void* ret)
+  // {
+  //    ClassName* __jc_obj = obj ? ::new (obj) ClassName[nary]
+  //                              : new ClassName[nary];
+  //    (*(ClassName**)ret) = __jc_obj;
+  // }
+  //
+  auto& CtorArrayWrapperStore = getInterpInfo(&interp).CtorArrayWrapperStore;
+
+  auto I = CtorArrayWrapperStore.find(Class);
+  if (I != CtorArrayWrapperStore.end())
+    return (CtorArrayCall)I->second;
+
+  std::string class_name;
+  std::string wrapper_name =
+      PrepareStructorWrapper(Class, "__ctor_arr", class_name);
+  std::ostringstream buf;
+#if __has_feature(memory_sanitizer)
+  buf << "extern \"C\" void __msan_unpoison(const volatile void*, "
+         "unsigned long);\n";
+#endif
+  buf << "__attribute__((used)) ";
+  buf << "extern \"C\" void ";
+  buf << wrapper_name;
+  buf << "(void* obj, __SIZE_TYPE__ nary, void* ret)\n";
+  buf << "{\n";
+  // ::new for the reason given in make_narg_ctor_with_return.
+  buf << "  " << class_name << "* __jc_obj = obj ? ::new (obj) " << class_name
+      << "[nary] : new " << class_name << "[nary];\n";
+#if __has_feature(memory_sanitizer)
+  buf << "  __msan_unpoison(__jc_obj, sizeof(" << class_name << ") * nary);\n";
+#endif
+  buf << "  (*(" << class_name << "**)ret) = __jc_obj;\n";
+  buf << "}\n";
+  std::string wrapper(buf.str());
+  // A private default constructor is callable, as through make_wrapper.
+  void* F = compile_wrapper(interp, wrapper_name, wrapper,
+                            /*withAccessControl=*/false);
+  if (F) {
+    CtorArrayWrapperStore.insert(std::make_pair(Class, F));
+  } else {
+    llvm::errs() << "make_ctor_array_wrapper: Failed to compile\n"
+                 << "==== SOURCE BEGIN ====\n"
+                 << wrapper << "\n"
+                 << "==== SOURCE END ====\n";
+  }
+  LLVM_DEBUG(dbgs() << "Compiled '" << (F ? "" : "un") << "successfully:\n"
+                    << wrapper << "'\n");
+  return (CtorArrayCall)F;
+}
+
+// Returns the array wrapper of Ctor's class, or nullptr if Ctor cannot
+// construct an array.
+CtorArrayCall getCtorArrayWrapper(const CXXConstructorDecl* Ctor) {
+  // An inherited constructor is never called as a default constructor, see
+  // make_narg_call_with_return.
+  if (!Ctor->isDefaultConstructor() || Ctor->isInheritingConstructor()) {
+    assert(0 && "Array new needs the default constructor of the class");
+    return nullptr;
+  }
+  // The JitCall does not keep its interpreter.
+  auto& Interps = GetInterpreters();
+  const ASTContext& C = Ctor->getASTContext();
+  auto Owner = llvm::find_if(Interps, [&C](const InterpreterInfo& Info) {
+    return &Info.Interpreter->getCI()->getASTContext() == &C;
+  });
+  if (Owner == Interps.end()) {
+    assert(0 && "Array new needs an interpreter that owns the class");
+    return nullptr;
+  }
+  return make_ctor_array_wrapper(*Owner->Interpreter, Ctor->getParent());
+}
 #undef DEBUG_TYPE
 } // namespace
   // End of JitCall Helper Functions
@@ -5743,15 +5756,14 @@ CPPINTEROP_API JitCall MakeFunctionCallable(InterpRef I, ConstFuncRef func) {
     // A constructor inherited with `using Base::Base` constructs the class
     // that holds the using-declaration, so wrap that class's inheriting
     // constructor.
-    const FunctionDecl* WrapFD = Ctor;
     const auto* CUSD = dyn_cast<ConstructorUsingShadowDecl>(InputD);
     if (CUSD && !Ctor->isDeleted()) {
       compat::SynthesizingCodeRAII RAII(interp);
-      WrapFD = interp->getCI()->getSema().findInheritingConstructor(
+      Ctor = interp->getCI()->getSema().findInheritingConstructor(
           SourceLocation(), const_cast<CXXConstructorDecl*>(Ctor),
           const_cast<ConstructorUsingShadowDecl*>(CUSD));
     }
-    if (auto Wrapper = make_wrapper(*interp, WrapFD, isUsingShadow))
+    if (auto Wrapper = make_wrapper(*interp, Ctor, isUsingShadow))
       return INTEROP_RETURN(JitCall(JitCall::kConstructorCall, Wrapper,
                                     wrap<ConstFuncRef>(Ctor)));
     // FIXME: else error we failed to compile the wrapper.
@@ -5770,6 +5782,25 @@ CPPINTEROP_API JitCall MakeFunctionCallable(InterpRef I, ConstFuncRef func) {
 CPPINTEROP_API JitCall MakeFunctionCallable(ConstFuncRef func) {
   INTEROP_TRACE(func);
   return INTEROP_RETURN(MakeFunctionCallable(&getInterp(), func));
+}
+
+// Placement and array paths of JitCall::InvokeConstructor, reached via
+// DispatchRaw.
+void CppInterOpJitCallInvokeConstructorImpl(const JitCall* JC, void* result,
+                                            std::size_t nary, void** args,
+                                            std::size_t nargs, void* is_arena) {
+  // NOLINTBEGIN(*-type-union-access)
+  void* self = is_arena ? *static_cast<void**>(result) : nullptr;
+  if (nary <= 1) {
+    JC->m_GenericCall(self, nargs, args, result);
+    return;
+  }
+  const auto* Ctor = cast<CXXConstructorDecl>(unwrap<Decl>(JC->m_FD));
+  if (CtorArrayCall Wrapper = getCtorArrayWrapper(Ctor))
+    Wrapper(self, nary, result);
+  else
+    *static_cast<void**>(result) = nullptr;
+  // NOLINTEND(*-type-union-access)
 }
 
 namespace {
@@ -7082,3 +7113,13 @@ int Undo(unsigned N) {
 }
 
 } // namespace Cpp
+
+// libclangCppInterOp's own slot. Dispatch.h consumers carry per-DSO copies,
+// populated by LoadDispatchAPI.
+namespace CppInternal {
+namespace DispatchRaw {
+CPPINTEROP_API void (*CppInterOpJitCallInvokeConstructorImpl)(
+    const Cpp::JitCall*, void*, std::size_t, void**, std::size_t,
+    void*) = &Cpp::CppInterOpJitCallInvokeConstructorImpl;
+} // namespace DispatchRaw
+} // namespace CppInternal
