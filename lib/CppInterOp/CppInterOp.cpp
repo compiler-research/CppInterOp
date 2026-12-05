@@ -5429,11 +5429,11 @@ int get_wrapper_code(compat::Interpreter& I, const FunctionDecl* FD,
          "extern \"C\" void ";
   buf << wrapper_name;
   if (Cpp::IsConstructor(wrap<ConstFuncRef>(FD))) {
-    buf << "(void* ret, unsigned long nary, unsigned long nargs, void** args, "
+    buf << "(void* ret, __SIZE_TYPE__ nary, __SIZE_TYPE__ nargs, void** args, "
            "void* is_arena)\n"
            "{\n";
   } else
-    buf << "(void* obj, unsigned long nargs, void** args, void* ret)\n"
+    buf << "(void* obj, __SIZE_TYPE__ nargs, void** args, void* ret)\n"
            "{\n";
 
   ++indent_level;
@@ -5555,7 +5555,7 @@ static JitCall::DestructorCall make_dtor_wrapper(compat::Interpreter& interp,
   // Make a code string that follows this pattern:
   //
   // void
-  // unique_wrapper_ddd(void* obj, unsigned long nary, int withFree)
+  // unique_wrapper_ddd(void* obj, __SIZE_TYPE__ nary, int withFree)
   // {
   //    if (withFree) {
   //       if (!nary) {
@@ -5611,7 +5611,7 @@ static JitCall::DestructorCall make_dtor_wrapper(compat::Interpreter& interp,
   buf << "__attribute__((used)) ";
   buf << "extern \"C\" void ";
   buf << wrapper_name;
-  buf << "(void* obj, unsigned long nary, int withFree)\n";
+  buf << "(void* obj, __SIZE_TYPE__ nary, int withFree)\n";
   buf << "{\n";
   //    if (withFree) {
   //       __lsan_ignore_object(obj);          // ASan builds only
