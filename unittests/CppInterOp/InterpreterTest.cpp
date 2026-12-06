@@ -1154,4 +1154,85 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, Interpreter_DLMIsPerInterpreter) {
                        "path added on I1 must not leak. I2 found: '"
                     << R2 << "', pristine baseline: '" << R0 << "'";
 }
+
+TYPED_TEST(CPPINTEROP_TEST_MODE, Interpreter_WrapperSerialIsPerInterpreter) {
+  if (TypeParam::isOutOfProcess)
+    GTEST_SKIP() << "Test fails for OOP JIT builds";
+
+  auto I1 = TestFixture::CreateInterpreter();
+  ASSERT_TRUE(I1);
+  Cpp::ActivateInterpreter(I1);
+  Cpp::Declare("#include <new>\n"
+               "int fn1a(int a) { return a + 1; }\n"
+               "int fn1b(int a) { return a + 2; }");
+  auto Fn1a = Cpp::GetNamed("fn1a");
+  ASSERT_TRUE(Fn1a);
+  auto JC1a = Cpp::MakeFunctionCallable(Cpp::FuncRef{Fn1a.data});
+  ASSERT_TRUE(JC1a.isValid());
+  EXPECT_TRUE(Cpp::GetNamed("__jc_0"));
+  EXPECT_FALSE(Cpp::GetNamed("__jc_1"));
+
+  // A fresh interpreter's wrapper serial must start at 0 (__jc_0),
+  // independent of wrappers compiled in I1.
+  auto I2 = TestFixture::CreateInterpreter();
+  ASSERT_TRUE(I2);
+  Cpp::ActivateInterpreter(I2);
+  Cpp::Declare("#include <new>\n"
+               "int fn2(int a) { return a * 3; }");
+  auto Fn2 = Cpp::GetNamed("fn2");
+  ASSERT_TRUE(Fn2);
+  auto JC2 = Cpp::MakeFunctionCallable(Cpp::FuncRef{Fn2.data});
+  ASSERT_TRUE(JC2.isValid());
+  EXPECT_TRUE(Cpp::GetNamed("__jc_0"));
+  EXPECT_FALSE(Cpp::GetNamed("__jc_1"));
+
+  int x = 5;
+  int res = 0;
+  void* arg = &x;
+  JC2.Invoke(&res, {&arg, 1});
+  EXPECT_EQ(res, 15);
+
+  // Switching back to I1 (which moves InterpreterInfo in the deque) must
+  // preserve I1's serial at 1, producing __jc_1 rather than colliding or
+  // advancing by I2's count.
+  Cpp::ActivateInterpreter(I1);
+  auto Fn1b = Cpp::GetNamed("fn1b");
+  ASSERT_TRUE(Fn1b);
+  auto JC1b = Cpp::MakeFunctionCallable(Cpp::FuncRef{Fn1b.data});
+  ASSERT_TRUE(JC1b.isValid());
+  EXPECT_TRUE(Cpp::GetNamed("__jc_1"));
+  EXPECT_FALSE(Cpp::GetNamed("__jc_2"));
+}
+
+TYPED_TEST(CPPINTEROP_TEST_MODE, Interpreter_TemplateVarCountIsPerInterpreter) {
+  if (TypeParam::isOutOfProcess)
+    GTEST_SKIP() << "Test fails for OOP JIT builds";
+
+  auto I1 = TestFixture::CreateInterpreter();
+  ASSERT_TRUE(I1);
+  Cpp::ActivateInterpreter(I1);
+  Cpp::Declare("template <typename T> T tmpl_fn(T x) { return x; }");
+  ASSERT_TRUE(Cpp::InstantiateTemplateFunctionFromString("tmpl_fn<int>"));
+  ASSERT_TRUE(Cpp::InstantiateTemplateFunctionFromString("tmpl_fn<double>"));
+  EXPECT_TRUE(Cpp::GetNamed("__Cppyy_GetMethTmpl_0"));
+  EXPECT_TRUE(Cpp::GetNamed("__Cppyy_GetMethTmpl_1"));
+  EXPECT_FALSE(Cpp::GetNamed("__Cppyy_GetMethTmpl_2"));
+
+  // A fresh interpreter's template variable counter must start at 0,
+  // independent of instantiations performed in I1.
+  auto I2 = TestFixture::CreateInterpreter();
+  ASSERT_TRUE(I2);
+  Cpp::ActivateInterpreter(I2);
+  Cpp::Declare("template <typename T> T tmpl_fn(T x) { return x; }");
+  ASSERT_TRUE(Cpp::InstantiateTemplateFunctionFromString("tmpl_fn<int>"));
+  EXPECT_TRUE(Cpp::GetNamed("__Cppyy_GetMethTmpl_0"));
+  EXPECT_FALSE(Cpp::GetNamed("__Cppyy_GetMethTmpl_1"));
+  EXPECT_FALSE(Cpp::GetNamed("__Cppyy_GetMethTmpl_2"));
+
+  // Switching back to I1 must preserve I1's counter at 2.
+  Cpp::ActivateInterpreter(I1);
+  ASSERT_TRUE(Cpp::InstantiateTemplateFunctionFromString("tmpl_fn<long>"));
+  EXPECT_TRUE(Cpp::GetNamed("__Cppyy_GetMethTmpl_2"));
+  EXPECT_FALSE(Cpp::GetNamed("__Cppyy_GetMethTmpl_3"));
+}
 #endif // !EMSCRIPTEN

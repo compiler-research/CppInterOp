@@ -1860,7 +1860,7 @@ void DumpScope(ConstDeclRef DRef) {
 // for this: it ignores class members, which this entry point must also find.
 static DeclarationName getCXXOperatorDeclName(ASTContext& Ctx,
                                               llvm::StringRef name) {
-  static constexpr llvm::StringRef OperatorPrefix("operator");
+  constexpr llvm::StringRef OperatorPrefix("operator");
   if (!name.consume_front(OperatorPrefix) || name.empty() ||
       clang::isAsciiIdentifierContinue(
           static_cast<unsigned char>(name.front())))
@@ -4305,8 +4305,6 @@ TypeRef GetTypeFromScope(ConstDeclRef DRef) {
 // Internal functions that are not needed outside the library are
 // encompassed in an anonymous namespace as follows.
 namespace {
-static unsigned long long gWrapperSerial = 0LL;
-
 enum EReferenceType { kNotReference, kLValueReference, kRValueReference };
 
 // Start of JitCall Helper Functions
@@ -4316,7 +4314,7 @@ enum EReferenceType { kNotReference, kLValueReference, kRValueReference };
 // FIXME: Use that routine throughout CallFunc's port in places such as
 // make_narg_call.
 inline void indent(std::ostringstream& buf, int indent_level) {
-  static const std::string kIndentString("   ");
+  constexpr const char* kIndentString = "   ";
   for (int i = 0; i < indent_level; ++i)
     buf << kIndentString;
 }
@@ -4382,7 +4380,8 @@ void collect_type_info(const FunctionDecl* FD, QualType& QT,
                        std::ostringstream& typedefbuf,
                        std::ostringstream& callbuf, std::string& type_name,
                        EReferenceType& refType, bool& isPointer,
-                       int indent_level, bool forArgument) {
+                       int indent_level, bool forArgument,
+                       unsigned long long& WrapperSerial) {
   //
   //  Collect information about the TyRef of a function parameter
   //  needed for building the wrapper function.
@@ -4416,7 +4415,7 @@ void collect_type_info(const FunctionDecl* FD, QualType& QT,
     std::string fp_typedef_name;
     {
       std::ostringstream nm;
-      nm << "FP" << gWrapperSerial++;
+      nm << "FP" << WrapperSerial++;
       type_name = nm.str();
       raw_string_ostream OS(fp_typedef_name);
       NRQT.print(OS, Policy, type_name);
@@ -4436,7 +4435,7 @@ void collect_type_info(const FunctionDecl* FD, QualType& QT,
     std::string mp_typedef_name;
     {
       std::ostringstream nm;
-      nm << "MP" << gWrapperSerial++;
+      nm << "MP" << WrapperSerial++;
       type_name = nm.str();
       raw_string_ostream OS(mp_typedef_name);
       QT.print(OS, Policy, type_name);
@@ -4463,7 +4462,7 @@ void collect_type_info(const FunctionDecl* FD, QualType& QT,
     std::string ar_typedef_name;
     {
       std::ostringstream ar;
-      ar << "AR" << gWrapperSerial++;
+      ar << "AR" << WrapperSerial++;
       type_name = ar.str();
       raw_string_ostream OS(ar_typedef_name);
       QT.print(OS, Policy, type_name);
@@ -4503,7 +4502,7 @@ bool IsCopyConstructorDeleted(QualType QT) {
 void make_narg_ctor(const FunctionDecl* FD, const unsigned N,
                     std::ostringstream& typedefbuf, std::ostringstream& callbuf,
                     const std::string& class_name, int indent_level,
-                    bool array = false) {
+                    unsigned long long& WrapperSerial, bool array = false) {
   // Make a code string that follows this pattern:
   //
   // ClassName(args...)
@@ -4527,7 +4526,7 @@ void make_narg_ctor(const FunctionDecl* FD, const unsigned N,
       EReferenceType refType = kNotReference;
       bool isPointer = false;
       collect_type_info(FD, QT, typedefbuf, callbuf, type_name, refType,
-                        isPointer, indent_level, true);
+                        isPointer, indent_level, true, WrapperSerial);
       if (i) {
         callbuf << ',';
         if (i % 2) {
@@ -4579,7 +4578,7 @@ const DeclContext* get_non_transparent_decl_context(const FunctionDecl* FD) {
 void make_narg_call(const FunctionDecl* FD, const std::string& return_type,
                     const unsigned N, std::ostringstream& typedefbuf,
                     std::ostringstream& callbuf, const std::string& class_name,
-                    int indent_level) {
+                    int indent_level, unsigned long long& WrapperSerial) {
   //
   // Make a code string that follows this pattern:
   //
@@ -4722,7 +4721,7 @@ void make_narg_call(const FunctionDecl* FD, const std::string& return_type,
     EReferenceType refType = kNotReference;
     bool isPointer = false;
     collect_type_info(FD, QT, typedefbuf, callbuf, type_name, refType,
-                      isPointer, indent_level, true);
+                      isPointer, indent_level, true, WrapperSerial);
 
     if (i) {
       if (op_flag) {
@@ -4768,7 +4767,8 @@ void make_narg_call(const FunctionDecl* FD, const std::string& return_type,
 
 void make_narg_ctor_with_return(const FunctionDecl* FD, const unsigned N,
                                 const std::string& class_name,
-                                std::ostringstream& buf, int indent_level) {
+                                std::ostringstream& buf, int indent_level,
+                                unsigned long long& WrapperSerial) {
   // Make a code string that follows this pattern:
   //
   // Array new if nary has been passed, and nargs is 0 (must be default ctor)
@@ -4804,14 +4804,14 @@ void make_narg_ctor_with_return(const FunctionDecl* FD, const unsigned N,
       // otherwise hide the global placement operator new.
       callbuf << "(is_arena) ? ::new (*(" << class_name << "**)ret) ";
       make_narg_ctor(FD, N, typedefbuf, callbuf, class_name, indent_level,
-                     true);
+                     WrapperSerial, true);
 
       callbuf << ": new ";
       //
       //  Write the actual expression.
       //
       make_narg_ctor(FD, N, typedefbuf, callbuf, class_name, indent_level,
-                     true);
+                     WrapperSerial, true);
       //
       //  End the new expression statement.
       //
@@ -4828,13 +4828,15 @@ void make_narg_ctor_with_return(const FunctionDecl* FD, const unsigned N,
     callbuf << "(*(" << class_name << "**)ret) = ";
     // ::new for the same reason as in the array branch above.
     callbuf << "(is_arena) ? ::new (*(" << class_name << "**)ret) ";
-    make_narg_ctor(FD, N, typedefbuf, callbuf, class_name, indent_level);
+    make_narg_ctor(FD, N, typedefbuf, callbuf, class_name, indent_level,
+                   WrapperSerial);
 
     callbuf << ": new ";
     //
     //  Write the actual expression.
     //
-    make_narg_ctor(FD, N, typedefbuf, callbuf, class_name, indent_level);
+    make_narg_ctor(FD, N, typedefbuf, callbuf, class_name, indent_level,
+                   WrapperSerial);
     //
     //  End the new expression statement.
     //
@@ -4905,7 +4907,8 @@ QualType getWrapperSpellableType(QualType QT) {
 
 void make_narg_call_with_return(compat::Interpreter& I, const FunctionDecl* FD,
                                 const unsigned N, const std::string& class_name,
-                                std::ostringstream& buf, int indent_level) {
+                                std::ostringstream& buf, int indent_level,
+                                unsigned long long& WrapperSerial) {
   // Make a code string that follows this pattern:
   //
   // if (ret) {
@@ -4929,7 +4932,8 @@ void make_narg_call_with_return(compat::Interpreter& I, const FunctionDecl* FD,
         return;
       }
     }
-    make_narg_ctor_with_return(FD, N, class_name, buf, indent_level);
+    make_narg_ctor_with_return(FD, N, class_name, buf, indent_level,
+                               WrapperSerial);
     return;
   }
   QualType QT = getWrapperSpellableType(FD->getReturnType());
@@ -4937,8 +4941,8 @@ void make_narg_call_with_return(compat::Interpreter& I, const FunctionDecl* FD,
     std::ostringstream typedefbuf;
     std::ostringstream callbuf;
     indent(callbuf, indent_level);
-    make_narg_call(FD, "void", N, typedefbuf, callbuf, class_name,
-                   indent_level);
+    make_narg_call(FD, "void", N, typedefbuf, callbuf, class_name, indent_level,
+                   WrapperSerial);
     callbuf << ";\n";
     indent(callbuf, indent_level);
     callbuf << "return;\n";
@@ -4954,7 +4958,7 @@ void make_narg_call_with_return(compat::Interpreter& I, const FunctionDecl* FD,
     std::ostringstream callbuf;
 
     collect_type_info(FD, QT, typedefbuf, callbuf, type_name, refType,
-                      isPointer, indent_level, false);
+                      isPointer, indent_level, false, WrapperSerial);
 
     buf << typedefbuf.str();
 
@@ -4985,7 +4989,7 @@ void make_narg_call_with_return(compat::Interpreter& I, const FunctionDecl* FD,
       //  Write the actual function call.
       //
       make_narg_call(FD, type_name, N, typedefbuf, callbuf, class_name,
-                     indent_level);
+                     indent_level, WrapperSerial);
       //
       //  End the placement new.
       //
@@ -5013,7 +5017,7 @@ void make_narg_call_with_return(compat::Interpreter& I, const FunctionDecl* FD,
       indent(callbuf, indent_level);
       callbuf << "(void)(";
       make_narg_call(FD, type_name, N, typedefbuf, callbuf, class_name,
-                     indent_level);
+                     indent_level, WrapperSerial);
       callbuf << ");\n";
       indent(callbuf, indent_level);
       callbuf << "return;\n";
@@ -5026,7 +5030,8 @@ void make_narg_call_with_return(compat::Interpreter& I, const FunctionDecl* FD,
 }
 
 int get_wrapper_code(compat::Interpreter& I, const FunctionDecl* FD,
-                     std::string& wrapper_name, std::string& wrapper) {
+                     std::string& wrapper_name, std::string& wrapper,
+                     unsigned long long& WrapperSerial) {
   assert(FD && "generate_wrapper called without a function decl!");
   ASTContext& Context = FD->getASTContext();
   //
@@ -5407,7 +5412,7 @@ int get_wrapper_code(compat::Interpreter& I, const FunctionDecl* FD,
     // std::string mn;
     // fInterp->maybeMangleDeclName(ND, mn);
     // buf << '_' << mn;
-    buf << '_' << gWrapperSerial++;
+    buf << '_' << WrapperSerial++;
     wrapper_name = buf.str();
   }
   //
@@ -5439,8 +5444,8 @@ int get_wrapper_code(compat::Interpreter& I, const FunctionDecl* FD,
   ++indent_level;
   if (min_args == num_params) {
     // No parameters with defaults.
-    make_narg_call_with_return(I, FD, num_params, class_name, buf,
-                               indent_level);
+    make_narg_call_with_return(I, FD, num_params, class_name, buf, indent_level,
+                               WrapperSerial);
   } else {
     // We need one function call clause compiled for every
     // possible number of arguments per call.
@@ -5448,7 +5453,8 @@ int get_wrapper_code(compat::Interpreter& I, const FunctionDecl* FD,
       indent(buf, indent_level);
       buf << "if (nargs == " << N << ") {\n";
       ++indent_level;
-      make_narg_call_with_return(I, FD, N, class_name, buf, indent_level);
+      make_narg_call_with_return(I, FD, N, class_name, buf, indent_level,
+                                 WrapperSerial);
       --indent_level;
       indent(buf, indent_level);
       buf << "}\n";
@@ -5464,7 +5470,8 @@ int get_wrapper_code(compat::Interpreter& I, const FunctionDecl* FD,
 JitCall::GenericCall make_wrapper(compat::Interpreter& I,
                                   const FunctionDecl* FD,
                                   bool relaxAccessControl = false) {
-  auto& WrapperStore = getInterpInfo(&I).WrapperStore;
+  auto& Info = getInterpInfo(&I);
+  auto& WrapperStore = Info.WrapperStore;
 
   auto R = WrapperStore.find(FD);
   if (R != WrapperStore.end())
@@ -5473,7 +5480,8 @@ JitCall::GenericCall make_wrapper(compat::Interpreter& I,
   std::string wrapper_name;
   std::string wrapper_code;
 
-  if (get_wrapper_code(I, FD, wrapper_name, wrapper_code) == 0)
+  if (get_wrapper_code(I, FD, wrapper_name, wrapper_code, Info.WrapperSerial) ==
+      0)
     return 0;
 
   // Log the wrapper source for the crash reproducer.
@@ -5528,7 +5536,8 @@ JitCall::GenericCall make_wrapper(compat::Interpreter& I,
 // FIXME: Sink in the code duplication from get_wrapper_code.
 static std::string PrepareStructorWrapper(const Decl* D,
                                           const char* wrapper_prefix,
-                                          std::string& class_name) {
+                                          std::string& class_name,
+                                          unsigned long long& WrapperSerial) {
   ASTContext& Context = D->getASTContext();
   GetDeclName(D, Context, class_name);
 
@@ -5543,7 +5552,7 @@ static std::string PrepareStructorWrapper(const Decl* D,
     // string mn;
     // fInterp->maybeMangleDeclName(ND, mn);
     // buf << '_dtor_' << mn;
-    buf << '_' << gWrapperSerial++;
+    buf << '_' << WrapperSerial++;
     wrapper_name = buf.str();
   }
 
@@ -5580,7 +5589,8 @@ static JitCall::DestructorCall make_dtor_wrapper(compat::Interpreter& interp,
   //
   //--
 
-  auto& DtorWrapperStore = getInterpInfo(&interp).DtorWrapperStore;
+  auto& Info = getInterpInfo(&interp);
+  auto& DtorWrapperStore = Info.DtorWrapperStore;
 
   auto I = DtorWrapperStore.find(D);
   if (I != DtorWrapperStore.end())
@@ -5590,7 +5600,8 @@ static JitCall::DestructorCall make_dtor_wrapper(compat::Interpreter& interp,
   //  Make the wrapper name.
   //
   std::string class_name;
-  std::string wrapper_name = PrepareStructorWrapper(D, "__dtor", class_name);
+  std::string wrapper_name =
+      PrepareStructorWrapper(D, "__dtor", class_name, Info.WrapperSerial);
   //
   //  Write the wrapper code.
   //
@@ -6598,8 +6609,8 @@ FuncRef InstantiateTemplateFunctionFromString(const char* function_template) {
   // resolution handling and template instantiation selection.
 
   // Try to force template instantiation and overload resolution.
-  static unsigned long long var_count = 0;
-  std::string id = "__Cppyy_GetMethTmpl_" + std::to_string(var_count++);
+  std::string id = "__Cppyy_GetMethTmpl_" +
+                   std::to_string(getInterpInfo().TemplateVarCount++);
   std::string instance = "auto " + id + " = " + function_template + ";\n";
 
   if (!Cpp::Declare(instance.c_str(), /*silent=*/false)) {
