@@ -136,7 +136,15 @@ if (CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
 endif()
 
 add_subdirectory(TestSharedLib)
+add_dependencies(CppInterOpTests TestSharedLib)
 add_dependencies(DynamicLibraryManagerTests TestSharedLib)
+if(EMSCRIPTEN)
+  set(TEST_SHARED_LIBRARY_PATH "${CMAKE_CURRENT_BINARY_DIR}/bin/$<CONFIG>/")
+  string(REPLACE "@" "@@" ESCAPED_TEST_SHARED_LIBRARY_PATH "${TEST_SHARED_LIBRARY_PATH}")
+  target_link_options(CppInterOpTests PRIVATE
+    "SHELL:--preload-file ${ESCAPED_TEST_SHARED_LIBRARY_PATH}/libTestSharedLib.so@/libTestSharedLib.so"
+  )
+endif()
 
 # Cross-TU VTableOverlay perf check, built as part of the test suite.
 # Standalone-only (its Google Benchmark dependency is provisioned only then;
