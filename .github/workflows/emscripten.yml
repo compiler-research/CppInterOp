@@ -102,16 +102,32 @@ jobs:
         clang_runtime: ${{ matrix.clang-runtime }}
         wasm: ${{ matrix.wasm }}
 
+    # If the author of a PR has a xeus-cpp branch of the same name in their fork,
+    # test the two together.
+    - name: Find matching xeus-cpp branch
+      id: pair
+      if: ${{ github.event_name == 'pull_request' && github.head_ref != 'main' }}
+      shell: bash
+      env:
+        AUTHOR: ${{ github.event.pull_request.user.login }}
+        BRANCH: ${{ github.head_ref }}
+        GIT_TERMINAL_PROMPT: 0
+      run: echo "sha=$(git ls-remote "https://github.com/${AUTHOR}/xeus-cpp" "refs/heads/${BRANCH}" | cut -f1)" >> "$GITHUB_OUTPUT"
+
+    - name: Checkout xeus-cpp
+      if: ${{ !(github.event_name == 'pull_request' && matrix.skip-in-prs == 'true') }}
+      uses: actions/checkout@v6
+      with:
+        repository: compiler-research/xeus-cpp
+        ref: ${{ steps.pair.outputs.sha || 'main' }}
+        path: xeus-cpp
+
     - name: Build xeus-cpp on Unix Systems
       if: ${{ runner.os != 'windows' && !(github.event_name == 'pull_request' && matrix.skip-in-prs == 'true') }}
       shell: bash -l {0}
       run: |
         set -e
         micromamba activate CppInterOp-wasm
-        # Track xeus-cpp's cppinterop-v2.0 branch: the post-typing API
-        # introduced by the strong-typing change is not yet on xeus-cpp main.
-        git clone --depth=1 --branch cppinterop-v2.0 \
-          https://github.com/compiler-research/xeus-cpp.git
         cd ./xeus-cpp
         mkdir build
         cd build
@@ -131,10 +147,6 @@ jobs:
       shell: powershell
       run: |
         micromamba activate CppInterOp-wasm
-        # Track xeus-cpp's cppinterop-v2.0 branch: the post-typing API
-        # introduced by the strong-typing change is not yet on xeus-cpp main.
-        git clone --depth=1 --branch cppinterop-v2.0 `
-          https://github.com/compiler-research/xeus-cpp.git
         cd .\xeus-cpp
         mkdir build
         cd build
