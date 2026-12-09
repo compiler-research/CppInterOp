@@ -116,7 +116,7 @@ jobs:
 
     - name: Checkout xeus-cpp
       if: ${{ !(github.event_name == 'pull_request' && matrix.skip-in-prs == 'true') }}
-      uses: actions/checkout@v6
+      uses: actions/checkout@v7
       with:
         repository: compiler-research/xeus-cpp
         ref: ${{ steps.pair.outputs.sha || 'main' }}
