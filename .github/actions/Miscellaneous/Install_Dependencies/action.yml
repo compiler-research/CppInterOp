@@ -49,7 +49,9 @@ runs:
 
     - name: Install dependencies on Windows
       if: runner.os == 'Windows'
-      shell: powershell
+      shell: pwsh
       run: |
+        # A program that fails stops the step, as `set -e` does in bash.
+        $PSNativeCommandUseErrorActionPreference = $true
         choco install findutils
         $env:PATH="C:\Program Files (x86)\GnuWin32\bin;$env:PATH"
