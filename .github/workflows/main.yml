@@ -232,3 +232,17 @@ jobs:
             flavor: system
             coverage: true
     steps: *build_steps
+
+  # The check of this workflow to require, for example for auto-merge. Not
+  # `!cancelled()`: a skipped required check counts as passed. After a cancel
+  # it only reports the cancellation.
+  all-passed:
+    name: CI passed
+    if: always()
+    needs: [build, prepare-dell, build-selfhost]
+    permissions:
+      actions: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: compiler-research/ci-workflows/actions/all-passed@main

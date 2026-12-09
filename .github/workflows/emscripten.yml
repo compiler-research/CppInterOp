@@ -201,3 +201,17 @@ jobs:
           micromamba create -n xeus-lite-host jupyterlite-core jupyterlite-xeus jupyter_server jupyterlab notebook python-libarchive-c -c conda-forge -q --strict-channel-priority
           micromamba activate xeus-lite-host
           jupyter lite build --XeusAddon.prefix=${{ env.PREFIX }} --contents notebooks/xeus-cpp-lite-demo.ipynb --contents notebooks/tinyraytracer.ipynb --contents notebooks/images/marie.png --contents notebooks/audio/audio.wav --output-dir dist
+
+  # The check of this workflow to require, for example for auto-merge. Not
+  # `!cancelled()`: a skipped required check counts as passed. After a cancel
+  # it only reports the cancellation.
+  all-passed:
+    name: WASM passed
+    if: always()
+    needs: [build]
+    permissions:
+      actions: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: compiler-research/ci-workflows/actions/all-passed@main
