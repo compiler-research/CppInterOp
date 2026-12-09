@@ -3817,8 +3817,8 @@ intptr_t GetVariableOffset(compat::Interpreter& I, Decl* D,
     void* address = llvm::sys::DynamicLibrary::SearchForAddressOfSymbol(
         mangledName.c_str());
 
-    // Instantiate an available inline definition before a lookup can invoke
-    // the library autoloader. Leave externally supplied template variables
+    // Instantiate an available inline definition before a lookup falls back
+    // the heavier library symbol resolution. Leave externally supplied template variables
     // on the normal lookup path, including explicit instantiation declarations.
     // This address request odr-uses this member, not the other member
     // definitions.
