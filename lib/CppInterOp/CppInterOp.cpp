@@ -3818,10 +3818,10 @@ intptr_t GetVariableOffset(compat::Interpreter& I, Decl* D,
         mangledName.c_str());
 
     // Instantiate an available inline definition before a lookup falls back
-    // the heavier library symbol resolution. Leave externally supplied template variables
-    // on the normal lookup path, including explicit instantiation declarations.
-    // This address request odr-uses this member, not the other member
-    // definitions.
+    // to the heavier library symbol resolution. Leave externally supplied
+    // template variables on the normal lookup path, including explicit
+    // instantiation declarations. This address request odr-uses this member,
+    // not the other member definitions.
     if (!address && !VD->hasInit()) {
       if (VarDecl* Def = VD->getDefinition(); Def && Def->hasInit()) {
         VD = Def;
