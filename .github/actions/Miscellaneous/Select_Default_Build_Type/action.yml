@@ -28,8 +28,10 @@ runs:
 
     - name: Select default build type on Windows
       if: runner.os == 'Windows'
-      shell: powershell
+      shell: pwsh
       run: |
+        # A program that fails stops the step, as `set -e` does in bash.
+        $PSNativeCommandUseErrorActionPreference = $true
         echo "BUILD_TYPE=Release" >> $env:GITHUB_ENV
         echo "CODE_COVERAGE=0" >>  $env:GITHUB_ENV
         $env:ncpus=$([Environment]::ProcessorCount)

@@ -87,8 +87,10 @@ jobs:
 
     - name: micromamba shell hook
       if: ${{ runner.os == 'Windows' && !(github.event_name == 'pull_request' && matrix.skip-in-prs == 'true') }}
-      shell: powershell
+      shell: pwsh
       run: |
+        # A program that fails stops the step, as `set -e` does in bash.
+        $PSNativeCommandUseErrorActionPreference = $true
         micromamba shell hook -s cmd.exe --root-prefix C:\Users\runneradmin\micromamba-root
 
     - name: Set up MSVC developer environment
@@ -128,8 +130,9 @@ jobs:
 
     - name: Build xeus-cpp on Windows systems
       if: ${{ runner.os == 'windows' && !(github.event_name == 'pull_request' && matrix.skip-in-prs == 'true') }}
-      shell: powershell
+      shell: pwsh
       run: |
+        $PSNativeCommandUseErrorActionPreference = $true
         micromamba activate CppInterOp-wasm
         # Track xeus-cpp's cppinterop-v2.0 branch: the post-typing API
         # introduced by the strong-typing change is not yet on xeus-cpp main.
@@ -160,28 +163,17 @@ jobs:
 
     - name: Test xeus-cpp C++ Emscripten on Windows Systems
       if: ${{ runner.os == 'windows' && !(github.event_name == 'pull_request' && matrix.skip-in-prs == 'true') }}
-      shell: powershell
+      shell: pwsh
       run: |
-        function Error-OnFailure {
-          param (
-              [Parameter(Mandatory)]
-              [ScriptBlock]$Command
-          )
-
-         & $Command
-
-         if ($LASTEXITCODE -ne 0) {
-            exit $LASTEXITCODE
-         }
-        }
+        $PSNativeCommandUseErrorActionPreference = $true
         micromamba activate CppInterOp-wasm
         cd .\xeus-cpp\build\test
         node test_xeus_cpp.js
         echo "Running test_xeus_cpp in Firefox"
 
-        Error-OnFailure { python.exe $env:EMSDK/upstream/emscripten/emrun.py --browser="firefox.exe" --kill_exit --timeout 90 --browser-args="--headless"  test_xeus_cpp.html }
+        python.exe $env:EMSDK/upstream/emscripten/emrun.py --browser="firefox.exe" --kill_exit --timeout 90 --browser-args="--headless"  test_xeus_cpp.html
         echo "Running test_xeus_cpp in Chromium"
-        Error-OnFailure { python.exe $env:EMSDK/upstream/emscripten/emrun.py --browser="chrome.exe" --kill_exit --timeout 90 --browser-args="--headless --no-sandbox"  test_xeus_cpp.html }
+        python.exe $env:EMSDK/upstream/emscripten/emrun.py --browser="chrome.exe" --kill_exit --timeout 90 --browser-args="--headless --no-sandbox"  test_xeus_cpp.html
 
 
     - name: Jupyter Lite integration
@@ -195,8 +187,9 @@ jobs:
 
     - name: Jupyter Lite integration
       if: ${{ runner.os == 'windows' && !(github.event_name == 'pull_request' && matrix.skip-in-prs == 'true')}}
-      shell: powershell
+      shell: pwsh
       run: |
+          $PSNativeCommandUseErrorActionPreference = $true
           cd .\xeus-cpp\
           micromamba create -n xeus-lite-host jupyterlite-core jupyterlite-xeus jupyter_server jupyterlab notebook python-libarchive-c -c conda-forge -q --strict-channel-priority
           micromamba activate xeus-lite-host
