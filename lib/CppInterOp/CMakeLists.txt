@@ -150,7 +150,7 @@ if(CPPINTEROP_TABLEGEN_EXE AND NOT TARGET "${CPPINTEROP_TABLEGEN_EXE}")
   # Cross-compilation: use the provided native binary.
   set(CPPINTEROP_TBLGEN_CMD ${CPPINTEROP_TABLEGEN_EXE})
   set(CPPINTEROP_TBLGEN_DEPS ${CPPINTEROP_TD_DEPS})
-elseif(CMAKE_CROSSCOMPILING AND TARGET cppinterop-tblgen AND NOT EMSCRIPTEN
+elseif(CMAKE_CROSSCOMPILING AND TARGET cppinterop-tblgen
        AND NOT CMAKE_CROSSCOMPILING_EMULATOR)
   # The cppinterop-tblgen built here is for the target and cannot run.
   message(FATAL_ERROR
