@@ -522,20 +522,21 @@ TYPED_TEST(CPPINTEROP_TEST_MODE,
   GTEST_SKIP() << "This test observes native ORC symbol lookup";
 #endif
   TestFixture::CreateInterpreter({"-std=c++17"});
+  // A literal class type stands in for podio's std::string_view typeName.
   ASSERT_EQ(Cpp::Declare(R"(
-    #include <string_view>
+    struct ProbeName { const char* str; unsigned long size; };
     template <class T> struct TemplateProbe {
-      static constexpr std::string_view typeName = "TemplateProbe";
+      static constexpr ProbeName typeName = {"TemplateProbe", 13};
       static constexpr int unused = sizeof(typename T::missing);
       void unusedMethod() { typename T::missing value; }
     };
     template <class T> struct OutOfLineTemplateProbe {
-      static constexpr std::string_view typeName = "TemplateProbe";
+      static constexpr ProbeName typeName = {"TemplateProbe", 13};
       static constexpr int unused = sizeof(typename T::missing);
       void unusedMethod() { typename T::missing value; }
     };
     template <class T>
-    constexpr std::string_view OutOfLineTemplateProbe<T>::typeName;
+    constexpr ProbeName OutOfLineTemplateProbe<T>::typeName;
   )"),
             0);
 
@@ -584,8 +585,8 @@ TYPED_TEST(CPPINTEROP_TEST_MODE,
       continue;
 
     std::string QualifiedName = std::string(Name) + "<int>::typeName";
-    EXPECT_TRUE(Cpp::Evaluate((QualifiedName + " == \"TemplateProbe\"").c_str())
-                    .unbox<bool>());
+    EXPECT_TRUE(
+        Cpp::Evaluate((QualifiedName + ".size == 13").c_str()).unbox<bool>());
     EXPECT_TRUE(Cpp::Evaluate(("(__INTPTR_TYPE__)&" + QualifiedName +
                                " == " + std::to_string(Address))
                                   .c_str())
@@ -601,6 +602,8 @@ TYPED_TEST(CPPINTEROP_TEST_MODE,
   // Non-template, non-integral in-class constexpr members, initialized from
   // namespace-scope constants (the shape of dd4hep::dd4hep_units). They are
   // exported by no binary and are not served by the integral fast path.
+  // outOfLine's in-class declaration is not a definition: its initializer is
+  // on the out-of-line inline definition.
   TestFixture::CreateInterpreter({"-std=c++17"});
   ASSERT_EQ(Cpp::Declare(R"(
     namespace FloatUnits {
@@ -611,7 +614,9 @@ TYPED_TEST(CPPINTEROP_TEST_MODE,
       static constexpr double millimeter = FloatUnits::mm;
       static constexpr double meter = FloatUnits::meter;
       static constexpr float half = 0.5f;
+      static const double outOfLine;
     };
+    inline const double FloatUnitsProbe::outOfLine = 2.5;
   )"),
             0);
   Cpp::DeclRef Klass = Cpp::GetNamed("FloatUnitsProbe");
@@ -646,6 +651,9 @@ TYPED_TEST(CPPINTEROP_TEST_MODE,
   Check("millimeter", 1.);
   Check("meter", 1000.);
   Check("half", 0.5F);
+  ASSERT_FALSE(Cpp::unwrap<VarDecl>(Cpp::GetNamed("outOfLine", Klass))
+                   ->isThisDeclarationADefinition());
+  Check("outOfLine", 2.5);
 }
 
 TYPED_TEST(CPPINTEROP_TEST_MODE,
@@ -655,9 +663,8 @@ TYPED_TEST(CPPINTEROP_TEST_MODE,
 #endif
   TestFixture::CreateInterpreter({"-std=c++17"});
   ASSERT_EQ(Cpp::Declare(R"(
-    #include <string_view>
     struct UndoProbe {
-      inline static const std::string_view name = "UndoProbe";
+      inline static const double name = 1.5;
     };
   )"),
             0);
