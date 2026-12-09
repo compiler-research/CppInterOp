@@ -219,9 +219,8 @@ GetInterpreters(bool SetCrashHandler = true) {
     if (getenv("CPPINTEROP_LOG") != nullptr)
       CppInterOp::Tracing::InitTracing();
 
-    // Initialize the native target, and NVPTX for CUDA if it is linked (see
-    // BakedArgs.h). Unlike llvm::InitializeAll*(), this does not pull every
-    // backend of the LLVM into the link.
+    // Only the native target, and NVPTX for CUDA: llvm::InitializeAll*() would
+    // link in every backend.
     llvm::InitializeNativeTarget();
     llvm::InitializeNativeTargetAsmParser();
     llvm::InitializeNativeTargetAsmPrinter();

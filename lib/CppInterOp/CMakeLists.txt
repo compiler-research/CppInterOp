@@ -447,7 +447,7 @@ if(_clang_resource_dir)
   _baked_string_define(_baked_defines CPPINTEROP_CLANG_RESOURCE_DIR
     "${_clang_resource_dir}")
 endif()
-# Lets CppInterOp.cpp initialize NVPTX (for CUDA) only when it is linked.
+# NVPTX is needed for CUDA.
 if("NVPTX" IN_LIST LLVM_TARGETS_TO_BUILD)
   string(APPEND _baked_defines "#define CPPINTEROP_WITH_NVPTX 1\n")
 endif()
