@@ -637,9 +637,10 @@ TYPED_TEST(CPPINTEROP_TEST_MODE,
     ASSERT_NE(Address, 0);
     EXPECT_EQ(Recorder.getMisses(), 0U);
     // Out of process, the address belongs to the executor.
-    if (!TypeParam::isOutOfProcess)
+    if (!TypeParam::isOutOfProcess) {
       EXPECT_EQ(*reinterpret_cast<const decltype(Expected)*>(Address),
                 Expected);
+    }
     EXPECT_EQ(Cpp::GetVariableOffset(Member), Address);
     EXPECT_EQ(Recorder.getMisses(), 0U);
     EXPECT_FALSE(Cpp::unwrap<Decl>(Member)->hasAttr<clang::UsedAttr>());
