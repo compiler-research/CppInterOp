@@ -370,7 +370,7 @@ To do this on Windows x86 execute the following
 
 .. code:: powershell
 
-   curl.exe -o chrome-win64.zip "https://storage.googleapis.com/chrome-for-testing-public/159.0.8154.59/win64/chrome-win64.zip" 
+   curl.exe -o chrome-win64.zip "https://storage.googleapis.com/chrome-for-testing-public/159.0.8154.59/win64/chrome-win64.zip"
    Expand-Archive -Path "$PWD\chrome-win.zip" -DestinationPath "$PWD" -Force -Verbose
    Invoke-WebRequest -Uri "https://download.mozilla.org/?product=firefox-latest-ssl&os=win64&lang=en-US" -OutFile "firefox-setup.exe" -Verbose
    & "C:\Program Files\7-Zip\7z.exe" x "firefox-setup.exe"
