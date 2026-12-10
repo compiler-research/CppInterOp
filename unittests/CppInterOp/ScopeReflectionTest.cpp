@@ -8,6 +8,7 @@
 #include "clang/AST/ASTDumper.h"
 #include "clang/AST/Decl.h"
 #include "clang/AST/DeclBase.h"
+#include "clang/AST/DeclTemplate.h"
 #include "clang/AST/ExternalASTSource.h"
 #include "clang/AST/GlobalDecl.h"
 #include "clang/AST/Type.h"
@@ -17,6 +18,7 @@
 #include "clang/Sema/Sema.h"
 
 #include "llvm/ADT/IntrusiveRefCntPtr.h"
+#include "llvm/Support/Casting.h"
 
 #include "gtest/gtest.h"
 
@@ -1603,6 +1605,254 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, ScopeReflection_InstantiateNNTPClassTemplate) {
   Cpp::TypeRef IntTy = C.IntTy.getAsOpaquePtr();
   std::vector<Cpp::TemplateArgInfo> args1 = {{IntTy.data, "5"}};
   EXPECT_TRUE(Cpp::InstantiateTemplate(Decls[0], args1));
+}
+
+TYPED_TEST(CPPINTEROP_TEST_MODE,
+           ScopeReflection_InstantiateTemplateNamedNTTPArg) {
+  EXPECT_TRUE(Cpp::SupportsNamedTemplateArguments());
+
+  std::vector<Decl*> Decls;
+  std::string code = R"(
+    template <int N> struct WithIntArg {};
+    template <const char* S> struct WithCharPtrArg {};
+    constexpr int IntVal = 42;
+    namespace Nested { constexpr int QualVal = 7; }
+    enum Colors { kRed = 1, kGreen = 2 };
+    constexpr char Greeting[] = "arg";
+  )";
+
+  GetAllTopLevelDecls(code, Decls);
+  ASTContext& C = Interp->getCI()->getASTContext();
+  Cpp::TypeRef IntTy = C.IntTy.getAsOpaquePtr();
+
+  // Non-numeric values name constant entities.
+  std::vector<Cpp::TemplateArgInfo> args1 = {{IntTy.data, "IntVal"}};
+  Cpp::DeclRef Inst1 = Cpp::InstantiateTemplate(Decls[0], args1);
+  EXPECT_TRUE(Inst1);
+  auto* CTSD1 =
+      llvm::cast<ClassTemplateSpecializationDecl>(Cpp::unwrap<Decl>(Inst1));
+  EXPECT_EQ(CTSD1->getTemplateArgs()[0].getAsIntegral(), 42);
+
+  std::vector<Cpp::TemplateArgInfo> args2 = {{IntTy.data, "Nested::QualVal"}};
+  Cpp::DeclRef Inst2 = Cpp::InstantiateTemplate(Decls[0], args2);
+  EXPECT_TRUE(Inst2);
+  auto* CTSD2 =
+      llvm::cast<ClassTemplateSpecializationDecl>(Cpp::unwrap<Decl>(Inst2));
+  EXPECT_EQ(CTSD2->getTemplateArgs()[0].getAsIntegral(), 7);
+
+  std::vector<Cpp::TemplateArgInfo> args3 = {{IntTy.data, "kGreen"}};
+  Cpp::DeclRef Inst3 = Cpp::InstantiateTemplate(Decls[0], args3);
+  EXPECT_TRUE(Inst3);
+  auto* CTSD3 =
+      llvm::cast<ClassTemplateSpecializationDecl>(Cpp::unwrap<Decl>(Inst3));
+  EXPECT_EQ(CTSD3->getTemplateArgs()[0].getAsIntegral(), 2);
+
+  // Array-to-pointer decay; m_Type is unused for named arguments.
+  std::vector<Cpp::TemplateArgInfo> args4 = {{IntTy.data, "Greeting"}};
+  Cpp::DeclRef Inst4 = Cpp::InstantiateTemplate(Decls[1], args4);
+  EXPECT_TRUE(Inst4);
+
+  // Unknown names fail cleanly.
+  std::vector<Cpp::TemplateArgInfo> args5 = {{IntTy.data, "NoSuchName"}};
+  EXPECT_FALSE(Cpp::InstantiateTemplate(Decls[0], args5));
+
+  // Negative literals stay on the numeric path.
+  std::vector<Cpp::TemplateArgInfo> args6 = {{IntTy.data, "-3"}};
+  Cpp::DeclRef Inst6 = Cpp::InstantiateTemplate(Decls[0], args6);
+  EXPECT_TRUE(Inst6);
+  auto* CTSD6 =
+      llvm::cast<ClassTemplateSpecializationDecl>(Cpp::unwrap<Decl>(Inst6));
+  EXPECT_EQ(CTSD6->getTemplateArgs()[0].getAsIntegral(), -3);
+
+  // A missing intermediate scope stops the "::" walk.
+  std::vector<Cpp::TemplateArgInfo> missing_scope = {
+      {IntTy.data, "NoSuchScope::QualVal"}};
+  EXPECT_FALSE(Cpp::InstantiateTemplate(Decls[0], missing_scope));
+
+  // A name that resolves to something other than a value is rejected.
+  std::vector<Cpp::TemplateArgInfo> not_a_value = {{IntTy.data, "Nested"}};
+  EXPECT_FALSE(Cpp::InstantiateTemplate(Decls[0], not_a_value));
+}
+
+TYPED_TEST(CPPINTEROP_TEST_MODE,
+           ScopeReflection_InstantiateTemplateTemplateArg) {
+  std::vector<Decl*> Decls;
+  std::string code = R"(
+    template <template <typename> typename TT> struct WithTemplateArg {};
+    template <typename T> struct PlainTmpl {};
+    namespace Nested { template <typename T> struct QualTmpl {}; }
+    template <typename T> using AliasTmpl = PlainTmpl<T>;
+    int NotAScope = 0;
+  )";
+
+  GetAllTopLevelDecls(code, Decls);
+
+  // m_Type is null for template-template args; the name carries everything.
+  std::vector<Cpp::TemplateArgInfo> args1 = {{nullptr, "PlainTmpl"}};
+  Cpp::DeclRef Inst1 = Cpp::InstantiateTemplate(Decls[0], args1);
+  EXPECT_TRUE(Inst1);
+  auto* CTSD1 =
+      llvm::cast<ClassTemplateSpecializationDecl>(Cpp::unwrap<Decl>(Inst1));
+  EXPECT_EQ(CTSD1->getTemplateArgs()[0].getKind(), TemplateArgument::Template);
+
+  std::vector<Cpp::TemplateArgInfo> args2 = {{nullptr, "Nested::QualTmpl"}};
+  EXPECT_TRUE(Cpp::InstantiateTemplate(Decls[0], args2));
+
+  std::vector<Cpp::TemplateArgInfo> args3 = {{nullptr, "AliasTmpl"}};
+  EXPECT_TRUE(Cpp::InstantiateTemplate(Decls[0], args3));
+
+  // Unknown template names fail cleanly, as does a null type with no value.
+  std::vector<Cpp::TemplateArgInfo> args4 = {{nullptr, "NoSuchTmpl"}};
+  EXPECT_FALSE(Cpp::InstantiateTemplate(Decls[0], args4));
+  // A qualifier that is not a scope does not fall back to the global scope.
+  std::vector<Cpp::TemplateArgInfo> args6 = {{nullptr, "NotAScope::PlainTmpl"}};
+  EXPECT_FALSE(Cpp::InstantiateTemplate(Decls[0], args6));
+  std::vector<Cpp::TemplateArgInfo> args5 = {{nullptr, nullptr}};
+  EXPECT_FALSE(Cpp::InstantiateTemplate(Decls[0], args5));
+}
+
+TYPED_TEST(CPPINTEROP_TEST_MODE,
+           ScopeReflection_InstantiateTemplateUnreferenceableNamedArg) {
+  std::vector<Decl*> Decls;
+  std::string code = R"(
+    template <void (*F)()> struct WithFnPtrArg {};
+    void DeletedFn() = delete;
+  )";
+
+  GetAllTopLevelDecls(code, Decls);
+
+  // The parser rejects the reference; the argument never reaches Sema.
+  testing::internal::CaptureStderr();
+  std::vector<Cpp::TemplateArgInfo> args1 = {{nullptr, "DeletedFn"}};
+  Cpp::DeclRef Inst1 = Cpp::InstantiateTemplate(Decls[0], args1);
+  std::string Diagnostics = testing::internal::GetCapturedStderr();
+
+  EXPECT_FALSE(Inst1);
+  EXPECT_EQ(Diagnostics, "");
+}
+
+TYPED_TEST(CPPINTEROP_TEST_MODE,
+           ScopeReflection_InstantiateTemplateValueExprArg) {
+  std::vector<Decl*> Decls;
+  std::string code = R"(
+    template <int N> struct WithIntArg {};
+    template <char C> struct WithCharArg {};
+    template <bool B> struct WithBoolArg {};
+    template <const int* P> struct WithPtrArg {
+      static int get() { return *P; }
+    };
+    template <typename T> struct Outer {
+      static constexpr int kVal = sizeof(T) * 10;
+    };
+    struct Holder { static constexpr int kStatic = 11; };
+    constexpr int N = 4;
+    int obj = 3;
+    template <typename T> constexpr int kVarTmpl = sizeof(T) + 1;
+    template <typename T> struct OutOfLine { static const int kVal; };
+    template <typename T> const int OutOfLine<T>::kVal = sizeof(T) + 2;
+  )";
+
+  GetAllTopLevelDecls(code, Decls);
+  ASTContext& C = Interp->getCI()->getASTContext();
+  Cpp::TypeRef IntTy = C.IntTy.getAsOpaquePtr();
+
+  auto Instantiate = [&](Decl* Tmpl, const char* Value) {
+    std::vector<Cpp::TemplateArgInfo> args = {{IntTy.data, Value}};
+    return llvm::cast_or_null<ClassTemplateSpecializationDecl>(
+        Cpp::unwrap<Decl>(Cpp::InstantiateTemplate(Tmpl, args)));
+  };
+  auto IntArg = [&](Decl* Tmpl, const char* Value) -> int64_t {
+    auto* CTSD = Instantiate(Tmpl, Value);
+    if (!CTSD)
+      return INT64_MIN;
+    return CTSD->getTemplateArgs()[0].getAsIntegral().getExtValue();
+  };
+
+  EXPECT_EQ(IntArg(Decls[0], "Holder::kStatic"), 11);
+  // Outer<int> is not instantiated before this call.
+  EXPECT_EQ(IntArg(Decls[0], "Outer<int>::kVal"), 40);
+  // These initializers are instantiated only on demand.
+  EXPECT_EQ(IntArg(Decls[0], "kVarTmpl<short>"), 3);
+  EXPECT_EQ(IntArg(Decls[0], "OutOfLine<short>::kVal"), 4);
+  EXPECT_EQ(IntArg(Decls[0], "N + 1"), 5);
+  EXPECT_EQ(IntArg(Decls[0], "N +\n1"), 5);
+  // Text after a complete argument is an error, also on a new line.
+  EXPECT_EQ(IntArg(Decls[0], "1)\n+ (2"), INT64_MIN);
+  EXPECT_EQ(IntArg(Decls[0], "-N"), -4);
+  EXPECT_EQ(IntArg(Decls[0], "sizeof(int)"), 4);
+  EXPECT_EQ(IntArg(Decls[0], "0x10"), 16);
+  EXPECT_EQ(IntArg(Decls[1], "'a'"), 'a');
+  EXPECT_EQ(IntArg(Decls[2], "true"), 1);
+
+  auto* NullInst = Instantiate(Decls[3], "nullptr");
+  ASSERT_TRUE(NullInst);
+  EXPECT_EQ(NullInst->getTemplateArgs()[0].getKind(),
+            TemplateArgument::NullPtr);
+
+  auto* AddrInst = Instantiate(Decls[3], "&obj");
+  ASSERT_TRUE(AddrInst);
+  EXPECT_EQ(AddrInst->getTemplateArgs()[0].getKind(),
+            TemplateArgument::Declaration);
+  EXPECT_EQ(AddrInst->getTemplateArgs()[0].getAsDecl(), Decls[7]);
+  // The specialization from the call is usable in later inputs.
+  EXPECT_EQ(Cpp::Process("obj = 9;"), 0);
+  EXPECT_EQ(Cpp::Evaluate("WithPtrArg<&obj>::get()").unbox<int>(), 9);
+}
+
+TYPED_TEST(CPPINTEROP_TEST_MODE,
+           ScopeReflection_InstantiateTemplateValueArgBetweenInputs) {
+  std::vector<Decl*> Decls;
+  GetAllTopLevelDecls("template <int N> struct WithIntArg {};", Decls);
+  ASTContext& C = Interp->getCI()->getASTContext();
+  Cpp::TypeRef IntTy = C.IntTy.getAsOpaquePtr();
+
+  auto IntArg = [&](const std::string& Value) -> int64_t {
+    std::vector<Cpp::TemplateArgInfo> args = {{IntTy.data, Value.c_str()}};
+    Cpp::DeclRef Inst = Cpp::InstantiateTemplate(Decls[0], args);
+    if (!Inst)
+      return INT64_MIN;
+    return llvm::cast<ClassTemplateSpecializationDecl>(Cpp::unwrap<Decl>(Inst))
+        ->getTemplateArgs()[0]
+        .getAsIntegral()
+        .getExtValue();
+  };
+
+  // A bad value fails silently and leaves no error behind.
+  testing::internal::CaptureStderr();
+  EXPECT_EQ(IntArg("NoSuchName + 1"), INT64_MIN);
+  EXPECT_EQ(IntArg("1 +"), INT64_MIN);
+  EXPECT_EQ(IntArg("2) + (3"), INT64_MIN);
+  EXPECT_EQ(testing::internal::GetCapturedStderr(), "");
+  EXPECT_EQ(Cpp::Declare("int AfterBad = 1;"), 0);
+  // Sema reports a value that is not a constant.
+  testing::internal::CaptureStderr();
+  EXPECT_EQ(IntArg("AfterBad * 0 + 2"), INT64_MIN);
+  EXPECT_NE(testing::internal::GetCapturedStderr(), "");
+  EXPECT_EQ(IntArg("2"), 2);
+
+  for (int i = 0; i < 20; ++i) {
+    std::string Var = "Val" + std::to_string(i);
+    std::string Def = "constexpr int " + Var;
+    Def += " = " + std::to_string(i) + ";";
+    std::string Copy = "int Copy" + Var;
+    Copy += " = " + Var + ";";
+    EXPECT_EQ(Cpp::Declare(Def.c_str()), 0);
+    EXPECT_EQ(IntArg(Var + " * 2"), 2 * i);
+    if (i % 5 == 0) {
+      EXPECT_EQ(IntArg("NoSuchName"), INT64_MIN);
+    }
+    EXPECT_EQ(Cpp::Process(Copy.c_str()), 0);
+  }
+  EXPECT_EQ(Cpp::Evaluate("CopyVal19 + Val7").unbox<int>(), 26);
+
+#ifndef __EMSCRIPTEN__ // No Undo.
+  EXPECT_EQ(Cpp::Declare("int UndoMe = 1;"), 0);
+  EXPECT_EQ(IntArg("Val3 + 1"), 4);
+  EXPECT_EQ(Cpp::Undo(), 0);
+  EXPECT_EQ(Cpp::Declare("int UndoMe = 2;"), 0);
+  EXPECT_EQ(Cpp::Evaluate("UndoMe").unbox<int>(), 2);
+  EXPECT_EQ(IntArg("Val3 + 1"), 4);
+#endif
 }
 
 TYPED_TEST(CPPINTEROP_TEST_MODE, ScopeReflection_InstantiateVarTemplate) {
