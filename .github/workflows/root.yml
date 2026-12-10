@@ -164,6 +164,9 @@ jobs:
         # ROOT-default initialization is preserved for non-CI builds.
         sed -i '/CPPINTEROP_ENABLE_TESTING.*Enable gtest in CppInterOp/s/ FORCE)/)/' \
           root/interpreter/CMakeLists.txt
+        # FIXME: Drop this once ROOT uses the name CppInterOp for the target.
+        sed -i 's/clangCppInterOp/CppInterOp/g' root/interpreter/CMakeLists.txt \
+          root/core/metacling/src/CMakeLists.txt
 
     - name: Configure ROOT
       shell: bash

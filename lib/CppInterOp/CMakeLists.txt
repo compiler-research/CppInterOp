@@ -248,7 +248,7 @@ set(_cppinterop_lib_install_args)
 if(NOT CPPINTEROP_INSTALL)
   list(APPEND _cppinterop_lib_install_args BUILDTREE_ONLY)
 endif()
-add_llvm_library(clangCppInterOp
+add_llvm_library(CppInterOp
   ${_cppinterop_lib_install_args}
   DISABLE_LLVM_LINK_LLVM_DYLIB
   CppInterOp.cpp
@@ -266,15 +266,15 @@ add_llvm_library(clangCppInterOp
 # llvm_add_library() stamps LLVM's VERSION/SOVERSION on shared libraries on
 # ELF platforms; unsetting them ships one unversioned file, as on Darwin.
 if(NOT CPPINTEROP_SHARED_LIBRARY_VERSIONING)
-  set_property(TARGET clangCppInterOp PROPERTY VERSION)
-  set_property(TARGET clangCppInterOp PROPERTY SOVERSION)
+  set_property(TARGET CppInterOp PROPERTY VERSION)
+  set_property(TARGET CppInterOp PROPERTY SOVERSION)
 endif()
 
 # The link interface CppInterOpConfig.cmake gives a static Emscripten
-# clangCppInterOp; empty otherwise. A cache entry, so the configure_file()
+# CppInterOp; empty otherwise. A cache entry, so the configure_file()
 # in the parent directory sees it.
 set(CPPINTEROP_CONFIG_INTERFACE_LIBS "" CACHE INTERNAL
-  "Link interface of the static Emscripten clangCppInterOp")
+  "Link interface of the static Emscripten CppInterOp")
 if(EMSCRIPTEN)
   if(BUILD_SHARED_LIBS)
   # FIXME: When dynamically linking the Emscripten shared library to the
@@ -286,11 +286,11 @@ if(EMSCRIPTEN)
   # Replace newlines with spaces
   string(REPLACE "\n" " " SYMBOLS_LIST "${SYMBOLS_LIST}")
 
-  target_compile_options(clangCppInterOp
+  target_compile_options(CppInterOp
     PRIVATE "SHELL: ${CPPINTEROP_LIBRARY_WASM_FLAGS}"
     PRIVATE "SHELL: ${CPPINTEROP_EXTRA_WASM_FLAGS}"
   )
-  target_link_options(clangCppInterOp
+  target_link_options(CppInterOp
     PRIVATE "SHELL: ${SYMBOLS_LIST}"
     PRIVATE "SHELL: ${CPPINTEROP_LIBRARY_WASM_FLAGS}"
     PRIVATE "SHELL: ${CPPINTEROP_EXTRA_WASM_FLAGS}"
@@ -300,17 +300,17 @@ if(EMSCRIPTEN)
     # expected to be in the same folder as the compiled Javascript. Relative to
     # this directory, which is where it is standalone and as an LLVM external
     # project alike.
-    add_custom_command(TARGET clangCppInterOp POST_BUILD
-      COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_FILE:clangCppInterOp>
+    add_custom_command(TARGET CppInterOp POST_BUILD
+      COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_FILE:CppInterOp>
               ${CMAKE_CURRENT_BINARY_DIR}/../../unittests/CppInterOp/
     )
   endif(CPPINTEROP_ENABLE_TESTING)
   else()
-  target_compile_options(clangCppInterOp
+  target_compile_options(CppInterOp
     PRIVATE "SHELL: ${CPPINTEROP_LIBRARY_WASM_FLAGS}"
     PRIVATE "SHELL: ${CPPINTEROP_EXTRA_WASM_FLAGS}"
   )
-  target_link_options(clangCppInterOp
+  target_link_options(CppInterOp
       PRIVATE "SHELL: ${CPPINTEROP_LIBRARY_WASM_FLAGS}"
       PRIVATE "SHELL: ${CPPINTEROP_EXTRA_WASM_FLAGS}"
   )
@@ -372,14 +372,13 @@ if(EMSCRIPTEN)
   get_recursive_interface_libs(_cppinterop_interface_libs ${link_libs})
   set(CPPINTEROP_CONFIG_INTERFACE_LIBS
     "INTERFACE_LINK_LIBRARIES \"${_cppinterop_interface_libs}\"" CACHE INTERNAL
-    "Link interface of the static Emscripten clangCppInterOp")
+    "Link interface of the static Emscripten CppInterOp")
   endif(BUILD_SHARED_LIBS)
 endif(EMSCRIPTEN)
 
 if(TARGET CppInterOpTableGen)
-  add_dependencies(clangCppInterOp CppInterOpTableGen)
+  add_dependencies(CppInterOp CppInterOpTableGen)
 endif()
-target_compile_definitions(clangCppInterOp PUBLIC "_CINDEX_LIB_") # workaround for the use of `CINDEX_LINKAGE`
 
 # Where clang keeps its builtin headers. MakeResourcesPath() derives this
 # from LLVM_BINARY_DIR at runtime, which misses wherever clang's headers are
