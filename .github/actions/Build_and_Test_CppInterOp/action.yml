@@ -654,9 +654,7 @@ runs:
         # per file extracted, which can slow these down many times. Spelt
         # curl.exe because `curl` is an alias of Invoke-WebRequest here.
         Error-OnFailure { curl.exe -o chrome-win64.zip "https://storage.googleapis.com/chrome-for-testing-public/159.0.8154.59/win64/chrome-win64.zip" }
-        # Windows' own bsdtar, which reads zip: the tar.exe first on PATH
-        # is Git's GNU tar, which does not.
-        Error-OnFailure { & "$env:SystemRoot\System32\tar.exe" -xf chrome-win.zip }
+        Error-OnFailure { Expand-Archive -Path "$PWD\chrome-win.zip" -DestinationPath "$PWD" }
         Error-OnFailure { curl.exe -fsSL -o firefox-setup.exe "https://download.mozilla.org/?product=firefox-latest-ssl&os=win64&lang=en-US" }
         & "C:\Program Files\7-Zip\7z.exe" x "firefox-setup.exe"
         $env:PATH="$PWD\core;$PWD\chrome-win;$env:PATH"
