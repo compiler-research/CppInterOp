@@ -5865,6 +5865,247 @@ static bool exec(const char* cmd, std::vector<std::string>& outputs) {
   return true;
 }
 
+namespace {
+struct LinkerLibRequest {
+  std::string Name;
+  bool Lookup;
+  bool Required;
+};
+} // namespace
+
+static bool isTwoTokenCompilerFlag(llvm::StringRef Arg) {
+  return Arg == "-resource-dir" || Arg == "-isysroot" || Arg == "-Xclang" ||
+         Arg == "-mllvm" || Arg == "-I" || Arg == "-isystem" ||
+         Arg == "-cxx-isystem" || Arg == "-include" || Arg == "-D" ||
+         Arg == "-U" || Arg == "-o";
+}
+
+static bool isVersionedSharedLib(llvm::StringRef Filename) {
+  size_t Pos = Filename.find(".so.");
+  if (Pos == llvm::StringRef::npos)
+    return false;
+  llvm::StringRef Suffix = Filename.drop_front(Pos + 4);
+  if (Suffix.empty() || Suffix.front() == '.' || Suffix.back() == '.')
+    return false;
+  return llvm::all_of(
+      Suffix, [](char C) { return (C >= '0' && C <= '9') || C == '.'; });
+}
+
+static bool isDirectSharedLibPath(llvm::StringRef Arg) {
+  llvm::StringRef Filename = llvm::sys::path::filename(Arg);
+  return Filename.ends_with(".so") || Filename.ends_with(".dylib") ||
+         Filename.ends_with_insensitive(".dll") ||
+         isVersionedSharedLib(Filename);
+}
+
+static bool isStaticArchivePath(llvm::StringRef Arg) {
+  llvm::StringRef Filename = llvm::sys::path::filename(Arg);
+  return Filename.ends_with(".a") || Filename.ends_with_insensitive(".lib");
+}
+
+static bool extractLinkerFlags(const std::vector<const char*>& Argv,
+                               std::vector<const char*>& CompilerArgv,
+                               std::vector<std::string>& SearchPaths,
+                               std::vector<LinkerLibRequest>& LibsToLoad) {
+  CompilerArgv.clear();
+  if (!Argv.empty())
+    CompilerArgv.push_back(Argv.front());
+
+  std::string OpenMPRuntime;
+  for (size_t I = 1; I < Argv.size(); ++I) {
+    const char* RawArg = Argv.at(I);
+    llvm::StringRef Arg(RawArg);
+    if (Arg.empty())
+      continue;
+
+    if (isTwoTokenCompilerFlag(Arg)) {
+      CompilerArgv.push_back(RawArg);
+      if (I + 1 < Argv.size())
+        CompilerArgv.push_back(Argv.at(++I));
+      continue;
+    }
+
+    if (Arg == "-L") {
+      if (I + 1 >= Argv.size() || llvm::StringRef(Argv.at(I + 1)).empty()) {
+        llvm::errs() << "[CreateInterpreter]: missing directory after '-L'\n";
+        return false;
+      }
+      SearchPaths.emplace_back(Argv.at(++I));
+      continue;
+    }
+    if (Arg.starts_with("-L")) {
+      SearchPaths.push_back(Arg.drop_front(2).str());
+      continue;
+    }
+
+    if (Arg == "-l") {
+      if (I + 1 >= Argv.size() || llvm::StringRef(Argv.at(I + 1)).empty()) {
+        llvm::errs()
+            << "[CreateInterpreter]: missing library name after '-l'\n";
+        return false;
+      }
+      LibsToLoad.push_back({Argv.at(++I), /*Lookup=*/true, /*Required=*/true});
+      continue;
+    }
+    if (Arg.starts_with("-l")) {
+      LibsToLoad.push_back(
+          {Arg.drop_front(2).str(), /*Lookup=*/true, /*Required=*/true});
+      continue;
+    }
+
+    if (Arg.starts_with("-Wl,")) {
+      llvm::SmallVector<llvm::StringRef, 8> RawParts;
+      Arg.drop_front(4).split(RawParts, ',');
+      std::vector<llvm::StringRef> Parts(RawParts.begin(), RawParts.end());
+      for (size_t J = 0; J < Parts.size(); ++J) {
+        llvm::StringRef Part = Parts.at(J);
+        if (Part.empty())
+          continue;
+        if (Part == "-rpath" || Part == "--rpath") {
+          llvm::StringRef Dir;
+          if (J + 1 < Parts.size()) {
+            Dir = Parts.at(++J);
+          } else if (I + 1 < Argv.size() &&
+                     llvm::StringRef(Argv.at(I + 1)).starts_with("-Wl,")) {
+            llvm::SmallVector<llvm::StringRef, 4> NextParts;
+            llvm::StringRef(Argv.at(++I)).drop_front(4).split(NextParts, ',');
+            if (!NextParts.empty()) {
+              Dir = NextParts.front();
+              for (llvm::StringRef NP : llvm::drop_begin(NextParts))
+                Parts.push_back(NP);
+            }
+          }
+          if (Dir.empty()) {
+            llvm::errs() << "[CreateInterpreter]: missing directory after '-Wl,"
+                         << Part << "'\n";
+            return false;
+          }
+          SearchPaths.push_back(Dir.str());
+          continue;
+        }
+        if (Part.starts_with("-rpath=") || Part.starts_with("--rpath=")) {
+          llvm::StringRef Dir =
+              Part.drop_front(Part.starts_with("--rpath=") ? 8 : 7);
+          if (Dir.empty()) {
+            llvm::errs() << "[CreateInterpreter]: missing directory after '-Wl,"
+                         << Part << "'\n";
+            return false;
+          }
+          SearchPaths.push_back(Dir.str());
+          continue;
+        }
+        if (Part.starts_with("-L")) {
+          llvm::StringRef Dir;
+          if (Part.size() > 2)
+            Dir = Part.drop_front(2);
+          else if (J + 1 < Parts.size())
+            Dir = Parts.at(++J);
+          if (Dir.empty()) {
+            llvm::errs()
+                << "[CreateInterpreter]: missing directory after '-Wl,-L'\n";
+            return false;
+          }
+          SearchPaths.push_back(Dir.str());
+          continue;
+        }
+        if (Part.starts_with("-l")) {
+          llvm::StringRef Lib;
+          if (Part.size() > 2)
+            Lib = Part.drop_front(2);
+          else if (J + 1 < Parts.size())
+            Lib = Parts.at(++J);
+          if (Lib.empty()) {
+            llvm::errs()
+                << "[CreateInterpreter]: missing library name after '-Wl,-l'\n";
+            return false;
+          }
+          LibsToLoad.push_back({Lib.str(), /*Lookup=*/true, /*Required=*/true});
+          continue;
+        }
+      }
+      continue;
+    }
+
+    if (Arg == "-fopenmp" || Arg == "-fopenmp=libomp") {
+      OpenMPRuntime = "omp";
+      CompilerArgv.push_back(RawArg);
+      continue;
+    }
+    if (Arg == "-fopenmp=libgomp") {
+      OpenMPRuntime = "gomp";
+      CompilerArgv.push_back(RawArg);
+      continue;
+    }
+    if (Arg == "-fopenmp=libiomp5") {
+      OpenMPRuntime = "iomp5";
+      CompilerArgv.push_back(RawArg);
+      continue;
+    }
+    if (Arg == "-fno-openmp") {
+      OpenMPRuntime.clear();
+      CompilerArgv.push_back(RawArg);
+      continue;
+    }
+
+    if (!Arg.starts_with("-")) {
+      if (isStaticArchivePath(Arg)) {
+        llvm::errs() << "[CreateInterpreter]: static archive '" << Arg
+                     << "' is not supported\n";
+        return false;
+      }
+      if (isDirectSharedLibPath(Arg)) {
+        LibsToLoad.push_back({Arg.str(), /*Lookup=*/false, /*Required=*/true});
+        continue;
+      }
+    }
+
+    CompilerArgv.push_back(RawArg);
+  }
+
+  if (!OpenMPRuntime.empty())
+    LibsToLoad.push_back({OpenMPRuntime, /*Lookup=*/true, /*Required=*/false});
+
+  return true;
+}
+
+static std::string
+resolveWasmLibrary(llvm::StringRef LibName,
+                   const std::vector<std::string>& SearchPaths,
+                   llvm::StringRef ResourceDir) {
+  std::vector<std::string> Dirs = SearchPaths;
+  if (!ResourceDir.empty()) {
+    llvm::SmallString<256> ResLib(ResourceDir);
+    llvm::sys::path::append(ResLib, "lib");
+    Dirs.push_back(ResLib.str().str());
+  }
+  Dirs.emplace_back("/");
+
+  for (const std::string& Dir : Dirs) {
+    if (Dir.empty())
+      continue;
+    if (!LibName.starts_with("lib") && !LibName.ends_with(".so")) {
+      llvm::SmallString<256> Cand(Dir);
+      llvm::sys::path::append(Cand, ("lib" + LibName + ".so").str());
+      if (llvm::sys::fs::exists(Cand))
+        return Cand.str().str();
+    }
+    if (!LibName.ends_with(".so")) {
+      llvm::SmallString<256> Cand(Dir);
+      llvm::sys::path::append(Cand, (LibName + ".so").str());
+      if (llvm::sys::fs::exists(Cand))
+        return Cand.str().str();
+    }
+    llvm::SmallString<256> Cand(Dir);
+    llvm::sys::path::append(Cand, LibName);
+    if (llvm::sys::fs::exists(Cand))
+      return Cand.str().str();
+  }
+
+  if (!LibName.starts_with("lib") && !LibName.ends_with(".so"))
+    return ("lib" + LibName + ".so").str();
+  return LibName.str();
+}
+
 InterpRef CreateInterpreter(const std::vector<const char*>& Args /*={}*/,
                             const std::vector<const char*>& GpuArgs /*={}*/) {
   INTEROP_TRACE(Args, GpuArgs);
@@ -5895,7 +6136,7 @@ InterpRef CreateInterpreter(const std::vector<const char*>& Args /*={}*/,
   // location. Prioritising it over detecting it within CppInterOp. Extracting
   // the resource-dir from the arguments is required because we set the
   // necessary library search location explicitly below. Because by default,
-  // linker flags are ignored in repl (issue #748)
+  // linker flags are ignored in repl (issue #784)
   // The embedder's -resource-dir wins over any baked one.
   std::string ResourceDir = ExtractArgument(Args, "-resource-dir");
   if (ResourceDir.empty())
@@ -5999,25 +6240,32 @@ InterpRef CreateInterpreter(const std::vector<const char*>& Args /*={}*/,
     }
   }
 
+  std::vector<const char*> CompilerArgv;
+  std::vector<std::string> LinkerSearchPaths;
+  std::vector<LinkerLibRequest> LinkerLibs;
+  if (!extractLinkerFlags(ClingArgv, CompilerArgv, LinkerSearchPaths,
+                          LinkerLibs))
+    return INTEROP_RETURN(nullptr);
+
   // Force global process initialization.
   (void)GetInterpreters();
 
 #ifdef CPPINTEROP_USE_CLING
-  auto I = new compat::Interpreter(ClingArgv.size(), &ClingArgv[0]);
+  auto Interp = std::make_unique<compat::Interpreter>(CompilerArgv.size(),
+                                                      &CompilerArgv[0]);
 #else
-  auto Interp =
-      compat::Interpreter::create(static_cast<int>(ClingArgv.size()),
-                                  ClingArgv.data(), nullptr, {}, nullptr, true);
+  auto Interp = compat::Interpreter::create(
+      static_cast<int>(CompilerArgv.size()), CompilerArgv.data(), nullptr, {},
+      nullptr, true);
   if (!Interp)
     return INTEROP_RETURN(nullptr);
-  auto* I = Interp.release();
 #endif
 
   // Honor -mllvm.
   //
   // FIXME: Remove this, one day.
   // This should happen AFTER plugins have been loaded!
-  const CompilerInstance* Clang = I->getCI();
+  const CompilerInstance* Clang = Interp->getCI();
   if (!Clang->getFrontendOpts().LLVMArgs.empty()) {
     unsigned NumArgs = Clang->getFrontendOpts().LLVMArgs.size();
     auto Args = std::make_unique<const char*[]>(NumArgs + 2);
@@ -6028,11 +6276,60 @@ InterpRef CreateInterpreter(const std::vector<const char*>& Args /*={}*/,
     llvm::cl::ParseCommandLineOptions(NumArgs + 1, Args.get());
   }
 
-  if (!T.isWasm())
-    AddLibrarySearchPaths(ResourceDir, I);
+  if (!T.isWasm()) {
+    AddLibrarySearchPaths(ResourceDir, Interp.get());
+    auto* DLM = Interp->getDynamicLibraryManager();
+    for (auto It = LinkerSearchPaths.rbegin(); It != LinkerSearchPaths.rend();
+         ++It)
+      DLM->addSearchPath(*It, /*isUser=*/true, /*prepend=*/true);
 
-  if (GetLanguage(I) != InterpreterLanguage::C) {
-    I->declare(R"(
+    for (const LinkerLibRequest& Lib : LinkerLibs) {
+      std::string Err;
+#ifdef CPPINTEROP_USE_CLING
+      bool Loaded = Interp->loadLibrary(Lib.Name, Lib.Lookup) ==
+                    compat::Interpreter::kSuccess;
+#else
+      bool Loaded = Interp->loadLibrary(Lib.Name, Lib.Lookup, &Err) ==
+                    compat::Interpreter::kSuccess;
+#endif
+      if (!Loaded) {
+        llvm::errs() << "[CreateInterpreter]: failed to load library '"
+                     << Lib.Name << "'";
+        if (!Err.empty())
+          llvm::errs() << ": " << Err;
+        llvm::errs() << "\n";
+        if (Lib.Required)
+          return INTEROP_RETURN(nullptr);
+      }
+    }
+  } else {
+    for (const LinkerLibRequest& Lib : LinkerLibs) {
+      std::string TargetLib =
+          Lib.Lookup
+              ? resolveWasmLibrary(Lib.Name, LinkerSearchPaths, ResourceDir)
+              : Lib.Name;
+      std::string Err;
+#ifdef CPPINTEROP_USE_CLING
+      bool Loaded = Interp->loadLibrary(TargetLib, /*lookup=*/false) ==
+                    compat::Interpreter::kSuccess;
+#else
+      bool Loaded = Interp->loadLibrary(TargetLib, /*lookup=*/false, &Err) ==
+                    compat::Interpreter::kSuccess;
+#endif
+      if (!Loaded) {
+        llvm::errs() << "[CreateInterpreter]: failed to load library '"
+                     << Lib.Name << "'";
+        if (!Err.empty())
+          llvm::errs() << ": " << Err;
+        llvm::errs() << "\n";
+        if (Lib.Required)
+          return INTEROP_RETURN(nullptr);
+      }
+    }
+  }
+
+  if (GetLanguage(Interp.get()) != InterpreterLanguage::C) {
+    Interp->declare(R"(
     namespace __internal_CppInterOp {
     template <typename Signature>
     struct function;
@@ -6044,6 +6341,7 @@ InterpRef CreateInterpreter(const std::vector<const char*>& Args /*={}*/,
   )");
   }
 
+  auto* I = Interp.release();
   RegisterInterpreter(I, /*Owned=*/true, std::move(ArgvStorage));
 
 // Define runtime symbols in the JIT dylib for clang-repl
