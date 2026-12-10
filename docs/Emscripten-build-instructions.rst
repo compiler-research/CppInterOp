@@ -370,7 +370,7 @@ To do this on Windows x86 execute the following
 
 .. code:: powershell
 
-   Invoke-WebRequest -Uri "https://commondatastorage.googleapis.com/chromium-browser-snapshots/Win/1767716/chrome-win.zip" -OutFile "$PWD\chrome-win.zip" -Verbose
+   curl.exe -o chrome-win64.zip "https://storage.googleapis.com/chrome-for-testing-public/159.0.8154.59/win64/chrome-win64.zip" 
    Expand-Archive -Path "$PWD\chrome-win.zip" -DestinationPath "$PWD" -Force -Verbose
    Invoke-WebRequest -Uri "https://download.mozilla.org/?product=firefox-latest-ssl&os=win64&lang=en-US" -OutFile "firefox-setup.exe" -Verbose
    & "C:\Program Files\7-Zip\7z.exe" x "firefox-setup.exe"
@@ -379,9 +379,9 @@ To do this on Windows x86 execute the following
    python.exe $env:EMSDK/upstream/emscripten/emrun.py --browser="firefox.exe" --kill_exit --timeout 60 --browser-args="--headless"  CppInterOpTests.html
    echo "Running DynamicLibraryManagerTests in Firefox"
    python.exe $env:EMSDK/upstream/emscripten/emrun.py --browser="firefox.exe" --kill_exit --timeout 60 --browser-args="--headless"  DynamicLibraryManagerTests.html
-   echo "Running CppInterOpTests in Chromium"
+   echo "Running CppInterOpTests in Chrome"
    python.exe $env:EMSDK/upstream/emscripten/emrun.py --browser="chrome.exe" --kill_exit --timeout 60 --browser-args="--headless --no-sandbox"  CppInterOpTests.html
-   echo "Running DynamicLibraryManagerTests in Chromium"
+   echo "Running DynamicLibraryManagerTests in Chrome"
    python.exe $env:EMSDK/upstream/emscripten/emrun.py --browser="chrome.exe" --kill_exit --timeout 60 --browser-args="--headless --no-sandbox"  DynamicLibraryManagerTests.html
 
 Assuming it passes all test you can install by executing the following. 

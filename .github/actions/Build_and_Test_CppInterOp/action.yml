@@ -653,7 +653,7 @@ runs:
         # Windows PowerShell redraws a progress bar per chunk downloaded and
         # per file extracted, which can slow these down many times. Spelt
         # curl.exe because `curl` is an alias of Invoke-WebRequest here.
-        Error-OnFailure { curl.exe -fsSL -o chrome-win.zip "https://commondatastorage.googleapis.com/chromium-browser-snapshots/Win/1767716/chrome-win.zip" }
+        Error-OnFailure { curl.exe -o chrome-win64.zip "https://storage.googleapis.com/chrome-for-testing-public/159.0.8154.59/win64/chrome-win64.zip" }
         # Windows' own bsdtar, which reads zip: the tar.exe first on PATH
         # is Git's GNU tar, which does not.
         Error-OnFailure { & "$env:SystemRoot\System32\tar.exe" -xf chrome-win.zip }
@@ -666,9 +666,9 @@ runs:
         Error-OnFailure { python.exe $env:EMSDK/upstream/emscripten/emrun.py --browser="firefox.exe" --kill_exit --timeout 90 --browser-args="--headless"  CppInterOpTests.html }
         echo "Running DynamicLibraryManagerTests in Firefox"
         Error-OnFailure { python.exe $env:EMSDK/upstream/emscripten/emrun.py --browser="firefox.exe" --kill_exit --timeout 90 --browser-args="--headless"  DynamicLibraryManagerTests.html }
-        echo "Running CppInterOpTests in Chromium"
+        echo "Running CppInterOpTests in Chrome"
         Error-OnFailure { python.exe $env:EMSDK/upstream/emscripten/emrun.py --browser="chrome.exe" --kill_exit --timeout 90 --browser-args="--headless --no-sandbox"  CppInterOpTests.html }
-        echo "Running DynamicLibraryManagerTests in Chromium"
+        echo "Running DynamicLibraryManagerTests in Chrome"
         Error-OnFailure { python.exe $env:EMSDK/upstream/emscripten/emrun.py --browser="chrome.exe" --kill_exit --timeout 90 --browser-args="--headless --no-sandbox"  DynamicLibraryManagerTests.html }
         cd ..\..
         Error-OnFailure { emmake ninja install }
@@ -736,7 +736,7 @@ runs:
         Error-OnFailure { python.exe $env:EMSDK/upstream/emscripten/emrun.py --browser="firefox.exe" --kill_exit --timeout 90 --browser-args="--headless"  CppInterOpTests.html }
         echo "Running DynamicLibraryManagerTests in Firefox"
         Error-OnFailure { python.exe $env:EMSDK/upstream/emscripten/emrun.py --browser="firefox.exe" --kill_exit --timeout 90 --browser-args="--headless"  DynamicLibraryManagerTests.html }
-        echo "Running CppInterOpTests in Chromium"
+        echo "Running CppInterOpTests in Chrome"
         Error-OnFailure { python.exe $env:EMSDK/upstream/emscripten/emrun.py --browser="chrome.exe" --kill_exit --timeout 90 --browser-args="--headless --no-sandbox"  CppInterOpTests.html }
-        echo "Running DynamicLibraryManagerTests in Chromium"
+        echo "Running DynamicLibraryManagerTests in Chrome"
         Error-OnFailure{ python.exe $env:EMSDK/upstream/emscripten/emrun.py --browser="chrome.exe" --kill_exit --timeout 90 --browser-args="--headless --no-sandbox"  DynamicLibraryManagerTests.html }
