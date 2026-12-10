@@ -95,8 +95,10 @@ jobs:
       with:
         compiler: ${{ matrix.compiler }}
 
-    - name: Install dependencies
-      uses: ./.github/actions/Miscellaneous/Install_Dependencies
+    - name: Install libedit for cling asan job
+      if: ${{ runner.os == 'Linux' && matrix.sanitizer == 'Address' && matrix.cling == 'On' }}
+      run: |
+        sudo apt-get install -y --no-install-recommends libedit-dev
 
     # One step replaces the old Restore-cache + Build_LLVM +
     # Setup-recipe + cling-on-top + Save-cache trio. flavor selects
