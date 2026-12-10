@@ -235,8 +235,10 @@ runs:
 
     - name: Build and Test/Install CppInterOp on Windows systems (native static library build)
       if: ${{ runner.os == 'Windows' && inputs.wasm != 'true' }}
-      shell: powershell
+      shell: pwsh
       run: |
+        # A program that fails stops the step, as `set -e` does in bash.
+        $PSNativeCommandUseErrorActionPreference = $true
         $env:PWD_DIR= $PWD.Path
 
         # Mirrors the bash branch: setup-llvm's $LLVM_DIR is the cmake-
@@ -552,8 +554,9 @@ runs:
 
     - name: Emscripten build of CppInterOp on Windows systems (shared library)
       if: ${{ runner.os == 'Windows' && inputs.wasm == 'true' }}
-      shell: powershell
+      shell: pwsh
       run: |
+        $PSNativeCommandUseErrorActionPreference = $true
         micromamba create -f environment-wasm.yml --platform=emscripten-wasm32 -c https://prefix.dev/emscripten-forge/6x -c https://prefix.dev/conda-forge
         $env:PWD_DIR= $PWD.Path.Replace('\', '/')
         $env:SYSROOT_PATH="$env:PWD_DIR/emsdk-cache/emsdk-main/upstream/emscripten/cache/sysroot"
@@ -635,60 +638,41 @@ runs:
                 -DCPPINTEROP_TABLEGEN_EXE="$env:CPPINTEROP_TBLGEN_EXE" `
                 ..\
         }
-        function Error-OnFailure {
-          param (
-              [Parameter(Mandatory)]
-              [ScriptBlock]$Command
-          )
-
-         & $Command
-
-         if ($LASTEXITCODE -ne 0) {
-            exit $LASTEXITCODE
-         }
-        }
-        Error-OnFailure{ emmake ninja check-cppinterop }
+        emmake ninja check-cppinterop
         cd .\unittests\CppInterOp\
         # curl.exe and tar.exe, not Invoke-WebRequest and Expand-Archive:
-        # Windows PowerShell redraws a progress bar per chunk downloaded and
-        # per file extracted, which can slow these down many times. Spelt
-        # curl.exe because `curl` is an alias of Invoke-WebRequest here.
-        Error-OnFailure { curl.exe -fsSL -o chrome-win.zip "https://commondatastorage.googleapis.com/chromium-browser-snapshots/Win/1411573/chrome-win.zip" }
+        # PowerShell redraws a progress bar per chunk downloaded and per file
+        # extracted, which can slow these down many times.
+        curl.exe -fsSL -o chrome-win.zip "https://commondatastorage.googleapis.com/chromium-browser-snapshots/Win/1411573/chrome-win.zip"
         # Windows' own bsdtar, which reads zip: the tar.exe first on PATH
         # is Git's GNU tar, which does not.
-        Error-OnFailure { & "$env:SystemRoot\System32\tar.exe" -xf chrome-win.zip }
-        Error-OnFailure { curl.exe -fsSL -o firefox-setup.exe "https://download.mozilla.org/?product=firefox-latest-ssl&os=win64&lang=en-US" }
+        & "$env:SystemRoot\System32\tar.exe" -xf chrome-win.zip
+        curl.exe -fsSL -o firefox-setup.exe "https://download.mozilla.org/?product=firefox-latest-ssl&os=win64&lang=en-US"
+        # 7-Zip exits 1 for a warning: it does not know the checksum of the
+        # installer. Only 2 and above are errors.
+        $PSNativeCommandUseErrorActionPreference = $false
         & "C:\Program Files\7-Zip\7z.exe" x "firefox-setup.exe"
+        if ($LASTEXITCODE -gt 1) { exit $LASTEXITCODE }
+        $PSNativeCommandUseErrorActionPreference = $true
         $env:PATH="$PWD\core;$PWD\chrome-win;$env:PATH"
         echo "PATH=$env:PATH"
         echo "PATH=$env:PATH" >> $env:GITHUB_ENV
         echo "Running CppInterOpTests in Firefox"
-        Error-OnFailure { python.exe $env:EMSDK/upstream/emscripten/emrun.py --browser="firefox.exe" --kill_exit --timeout 90 --browser-args="--headless"  CppInterOpTests.html }
+        python.exe $env:EMSDK/upstream/emscripten/emrun.py --browser="firefox.exe" --kill_exit --timeout 90 --browser-args="--headless"  CppInterOpTests.html
         echo "Running DynamicLibraryManagerTests in Firefox"
-        Error-OnFailure { python.exe $env:EMSDK/upstream/emscripten/emrun.py --browser="firefox.exe" --kill_exit --timeout 90 --browser-args="--headless"  DynamicLibraryManagerTests.html }
+        python.exe $env:EMSDK/upstream/emscripten/emrun.py --browser="firefox.exe" --kill_exit --timeout 90 --browser-args="--headless"  DynamicLibraryManagerTests.html
         echo "Running CppInterOpTests in Chromium"
-        Error-OnFailure { python.exe $env:EMSDK/upstream/emscripten/emrun.py --browser="chrome.exe" --kill_exit --timeout 90 --browser-args="--headless --no-sandbox"  CppInterOpTests.html }
+        python.exe $env:EMSDK/upstream/emscripten/emrun.py --browser="chrome.exe" --kill_exit --timeout 90 --browser-args="--headless --no-sandbox"  CppInterOpTests.html
         echo "Running DynamicLibraryManagerTests in Chromium"
-        Error-OnFailure { python.exe $env:EMSDK/upstream/emscripten/emrun.py --browser="chrome.exe" --kill_exit --timeout 90 --browser-args="--headless --no-sandbox"  DynamicLibraryManagerTests.html }
+        python.exe $env:EMSDK/upstream/emscripten/emrun.py --browser="chrome.exe" --kill_exit --timeout 90 --browser-args="--headless --no-sandbox"  DynamicLibraryManagerTests.html
         cd ..\..
-        Error-OnFailure { emmake ninja install }
+        emmake ninja install
 
     - name: Emscripten build of CppInterOp on Windows systems (static library)
       if: ${{ runner.os == 'Windows' && inputs.wasm == 'true' && env.BUILD_STATIC_LIBRARY == 'On' }}
-      shell: powershell
+      shell: pwsh
       run: |
-        function Error-OnFailure {
-          param (
-              [Parameter(Mandatory)]
-              [ScriptBlock]$Command
-          )
-
-         & $Command
-
-         if ($LASTEXITCODE -ne 0) {
-            exit $LASTEXITCODE
-         }
-        }
+        $PSNativeCommandUseErrorActionPreference = $true
 
         # Build CppInterOp next to cling and llvm-project.
         # See bash sites above re: stale build/ on local repro paths.
@@ -729,14 +713,14 @@ runs:
                 ..\
         }
         $env:EMCC_CORES=2
-        Error-OnFailure { emmake ninja check-cppinterop -j 2 }
+        emmake ninja check-cppinterop -j 2
         $EMCC_CORES=4
         cd .\unittests\CppInterOp\
         echo "Running CppInterOpTests in Firefox"
-        Error-OnFailure { python.exe $env:EMSDK/upstream/emscripten/emrun.py --browser="firefox.exe" --kill_exit --timeout 90 --browser-args="--headless"  CppInterOpTests.html }
+        python.exe $env:EMSDK/upstream/emscripten/emrun.py --browser="firefox.exe" --kill_exit --timeout 90 --browser-args="--headless"  CppInterOpTests.html
         echo "Running DynamicLibraryManagerTests in Firefox"
-        Error-OnFailure { python.exe $env:EMSDK/upstream/emscripten/emrun.py --browser="firefox.exe" --kill_exit --timeout 90 --browser-args="--headless"  DynamicLibraryManagerTests.html }
+        python.exe $env:EMSDK/upstream/emscripten/emrun.py --browser="firefox.exe" --kill_exit --timeout 90 --browser-args="--headless"  DynamicLibraryManagerTests.html
         echo "Running CppInterOpTests in Chromium"
-        Error-OnFailure { python.exe $env:EMSDK/upstream/emscripten/emrun.py --browser="chrome.exe" --kill_exit --timeout 90 --browser-args="--headless --no-sandbox"  CppInterOpTests.html }
+        python.exe $env:EMSDK/upstream/emscripten/emrun.py --browser="chrome.exe" --kill_exit --timeout 90 --browser-args="--headless --no-sandbox"  CppInterOpTests.html
         echo "Running DynamicLibraryManagerTests in Chromium"
-        Error-OnFailure{ python.exe $env:EMSDK/upstream/emscripten/emrun.py --browser="chrome.exe" --kill_exit --timeout 90 --browser-args="--headless --no-sandbox"  DynamicLibraryManagerTests.html }
+        python.exe $env:EMSDK/upstream/emscripten/emrun.py --browser="chrome.exe" --kill_exit --timeout 90 --browser-args="--headless --no-sandbox"  DynamicLibraryManagerTests.html
