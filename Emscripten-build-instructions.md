@@ -349,10 +349,10 @@ To do this on Windows x86 execute the following
 
 ```powershell
 curl.exe -o chrome-win64.zip "https://storage.googleapis.com/chrome-for-testing-public/159.0.8154.59/win64/chrome-win64.zip"
-Expand-Archive -Path "$PWD\chrome-win.zip" -DestinationPath "$PWD" -Force -Verbose
+Expand-Archive -Path "$PWD\chrome-win64.zip" -DestinationPath "$PWD" -Force -Verbose
 Invoke-WebRequest -Uri "https://download.mozilla.org/?product=firefox-latest-ssl&os=win64&lang=en-US" -OutFile "firefox-setup.exe" -Verbose
 & "C:\Program Files\7-Zip\7z.exe" x "firefox-setup.exe"
-$env:PATH="$PWD\core;$PWD\chrome-win;$env:PATH"
+$env:PATH="$PWD\core;$PWD\chrome-win64;$env:PATH"
 echo "Running CppInterOpTests in Firefox"
 python.exe $env:EMSDK/upstream/emscripten/emrun.py --browser="firefox.exe" --kill_exit --timeout 60 --browser-args="--headless"  CppInterOpTests.html
 echo "Running DynamicLibraryManagerTests in Firefox"
