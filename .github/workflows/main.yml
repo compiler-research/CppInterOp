@@ -70,7 +70,7 @@ jobs:
           # MacOS Arm
           - { name: osx26-arm-clang-llvm23-cov, os: macos-26, compiler: clang, clang-runtime: '23', coverage: true }
           - { name: osx26-arm-clang-llvm22, os: macos-26, compiler: clang, clang-runtime: '22', flavor: system }
-          - { name: osx26-arm-clang-cling, os: macos-26, compiler: clang, clang-runtime: *cling_llvm_major, cling: 'On', flavor: cling, cling-patches: ROOT }
+          - { name: osx26-arm-clang-cling, os: macos-26, compiler: clang, clang-runtime: *cling_llvm_major, cling: 'On', flavor: cling, cling-patches: cling }
           # No Intel macOS rows: Homebrew no longer has prebuilt packages
           # for it, so installing the compiler there takes hours, and
           # Apple and GitHub are retiring it.
@@ -81,7 +81,7 @@ jobs:
           # .libs once `arch: arm64` lands in install-build-deps and the
           # poisoned arm64 cache entry is purged; restore the row then.
           - { name: win2025-msvc-llvm22, os: windows-2025, compiler: msvc, clang-runtime: '22' }
-          - { name: win2025-msvc-cling, os: windows-2025, compiler: msvc, clang-runtime: *cling_llvm_major, cling: 'On', flavor: cling, cling-patches: ROOT }
+          - { name: win2025-msvc-cling, os: windows-2025, compiler: msvc, clang-runtime: *cling_llvm_major, cling: 'On', flavor: cling, cling-patches: cling }
 
     steps: &build_steps
     - uses: actions/checkout@v6
