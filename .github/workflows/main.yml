@@ -52,6 +52,10 @@ jobs:
           # Ubuntu X86
           - { name: ubu24-x86-gcc12-llvm23, os: ubuntu-24.04, compiler: gcc-12, clang-runtime: '23' }
           - { name: ubu24-x86-gcc12-llvm22, os: ubuntu-24.04, compiler: gcc-12, clang-runtime: '22' }
+          # The oldest LLVM we support. No cell carries it, and Homebrew
+          # no longer has prebuilt packages for Intel macOS, where this
+          # row was: apt.llvm.org has it.
+          - { name: ubu24-x86-gcc12-llvm21, os: ubuntu-24.04, compiler: gcc-12, clang-runtime: '21', flavor: system }
           - { name: ubu24-x86-clang23-llvm23-asan-ubsan, os: ubuntu-24.04, compiler: clang-23, clang-runtime: '23', sanitizer: "Address;Undefined", flavor: asan }
           - { name: ubu24-x86-clang23-llvm23-msan, os: ubuntu-24.04, compiler: clang-23, clang-runtime: '23', sanitizer: "Memory", flavor: msan }
           - { name: ubu24-x86-gcc12-llvm23-vg, os: ubuntu-24.04, compiler: gcc-12, clang-runtime: '23', Valgrind: On }
@@ -67,9 +71,9 @@ jobs:
           - { name: osx26-arm-clang-llvm23-cov, os: macos-26, compiler: clang, clang-runtime: '23', coverage: true }
           - { name: osx26-arm-clang-llvm22, os: macos-26, compiler: clang, clang-runtime: '22', flavor: system }
           - { name: osx26-arm-clang-cling, os: macos-26, compiler: clang, clang-runtime: *cling_llvm_major, cling: 'On', flavor: cling, cling-patches: ROOT }
-          # MacOS X86
-          - { name: osx26-x86-clang-llvm21, os: macos-26-intel, compiler: clang, clang-runtime: '21', flavor: system }
-          - { name: osx26-x86-clang-cling, os: macos-26-intel, compiler: clang, clang-runtime: *cling_llvm_major, cling: 'On', flavor: cling, cling-patches: ROOT }
+          # No Intel macOS rows: Homebrew no longer has prebuilt packages
+          # for it, so installing the compiler there takes hours, and
+          # Apple and GitHub are retiring it.
           # Windows
           # No windows-11-arm row: x86 (win2025-msvc-llvm22) covers the
           # same MSVC+LLVM22 surface, and the arm runner ships an x64
