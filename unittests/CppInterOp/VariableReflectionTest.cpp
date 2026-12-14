@@ -1,5 +1,6 @@
 #include "Utils.h"
 
+#include "../../lib/CppInterOp/Compatibility.h"
 #include "../../lib/CppInterOp/Unwrap.h"
 
 #include "CppInterOp/CppInterOp.h"
@@ -7,17 +8,27 @@
 
 #include "clang/AST/ASTContext.h"
 #include "clang/AST/Attr.h"
-#include "clang/Basic/Version.h"
+#include "clang/AST/Decl.h"
 #include "clang/Frontend/CompilerInstance.h"
 #include "clang/Sema/Sema.h"
 
+#include "llvm/Config/llvm-config.h"
+#include "llvm/ExecutionEngine/Orc/Core.h"
+#include "llvm/ExecutionEngine/Orc/LLJIT.h"
+#include "llvm/ExecutionEngine/Orc/SymbolStringPool.h"
 #include "llvm/Support/Error.h"
+
+// LLVM 23 split SymbolLookupSet out of Core.h.
+#if LLVM_VERSION_MAJOR > 22
+#include "llvm/ExecutionEngine/Orc/SymbolLookupSet.h"
+#endif
 
 #include "gtest/gtest.h"
 
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <string>
 #include <utility>
 #include <vector>
@@ -25,6 +36,31 @@
 using namespace TestUtils;
 using namespace llvm;
 using namespace clang;
+
+namespace {
+// Returning the right value is insufficient: a failed lookup can first
+// invoke ROOT's autoloader and scan every library on its search path.
+class MemberLookupRecorder final : public llvm::orc::DefinitionGenerator {
+  llvm::orc::SymbolStringPtr Symbol;
+  unsigned Misses = 0;
+
+public:
+  explicit MemberLookupRecorder(llvm::orc::SymbolStringPtr Symbol)
+      : Symbol(std::move(Symbol)) {}
+
+  [[nodiscard]] unsigned getMisses() const { return Misses; }
+
+  llvm::Error
+  tryToGenerate(llvm::orc::LookupState&, llvm::orc::LookupKind,
+                llvm::orc::JITDylib&, llvm::orc::JITDylibLookupFlags,
+                const llvm::orc::SymbolLookupSet& Symbols) override {
+    for (const auto& Entry : Symbols)
+      if (Entry.first == Symbol)
+        ++Misses;
+    return llvm::Error::success();
+  }
+};
+} // namespace
 
 TYPED_TEST(CPPINTEROP_TEST_MODE, VariableReflection_GetDatamembers) {
   std::vector<Decl*> Decls;
@@ -354,6 +390,26 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, VariableReflection_GetVariableOffset) {
   EXPECT_TRUE(var);
 
   EXPECT_TRUE(Cpp::GetVariableOffset(var));
+
+  // A non-inline, non-constexpr definition is not instantiated before the JIT
+  // lookup, only after the lookup misses.
+  Cpp::Declare(R"(
+    template <typename T> struct ClassWithConstStatic {
+      static T const ref_value;
+    };
+    template <typename T> T const ClassWithConstStatic<T>::ref_value = 43;
+  )");
+  Cpp::DeclRef const_klass = Cpp::InstantiateTemplate(
+      Cpp::GetNamed("ClassWithConstStatic"), template_args);
+  EXPECT_TRUE(const_klass);
+  Cpp::DeclRef const_var = Cpp::GetNamed("ref_value", const_klass);
+  EXPECT_TRUE(const_var);
+  intptr_t const_addr = Cpp::GetVariableOffset(const_var);
+  EXPECT_TRUE(const_addr);
+  if (const_addr && !TypeParam::isOutOfProcess) {
+    // NOLINTNEXTLINE(performance-no-int-to-ptr)
+    EXPECT_EQ(*reinterpret_cast<const int*>(const_addr), 43);
+  }
 }
 
 TYPED_TEST(CPPINTEROP_TEST_MODE,
@@ -390,6 +446,20 @@ TYPED_TEST(CPPINTEROP_TEST_MODE,
   Cpp::DeclRef var2 = Cpp::GetNamed("missing", klass2);
   EXPECT_TRUE(var2);
   EXPECT_FALSE(Cpp::GetVariableOffset(var2));
+
+  // Defined out-of-line as inline without an initializer: there is no
+  // initializer to evaluate, so the definition itself is looked up.
+  Cpp::Declare(R"(
+    struct InlineNoInit {
+      static int value;
+    };
+    inline int InlineNoInit::value;
+  )");
+  Cpp::DeclRef klass3 = Cpp::GetNamed("InlineNoInit");
+  EXPECT_TRUE(klass3);
+  Cpp::DeclRef var3 = Cpp::GetNamed("value", klass3);
+  EXPECT_TRUE(var3);
+  EXPECT_TRUE(Cpp::GetVariableOffset(var3));
 }
 
 TYPED_TEST(CPPINTEROP_TEST_MODE,
@@ -474,6 +544,178 @@ TYPED_TEST(CPPINTEROP_TEST_MODE,
   EXPECT_EQ(Cpp::GetEnumConstantValue(Cpp::GetNamed("kS1", Cpp::GetNamed("InClassScopedEnum"))), -3);
   // NOLINTEND(cppcoreguidelines-pro-type-reinterpret-cast,
   //           performance-no-int-to-ptr)
+}
+
+TYPED_TEST(CPPINTEROP_TEST_MODE,
+           VariableReflection_GetVariableOffset_ConstexprTemplateNoAutoload) {
+#ifdef __EMSCRIPTEN__
+  GTEST_SKIP() << "This test observes native ORC symbol lookup";
+#endif
+  TestFixture::CreateInterpreter({"-std=c++17"});
+  // A literal class type stands in for podio's std::string_view typeName.
+  ASSERT_EQ(Cpp::Declare(R"(
+    struct ProbeName { const char* str; unsigned long size; };
+    template <class T> struct TemplateProbe {
+      static constexpr ProbeName typeName = {"TemplateProbe", 13};
+      static constexpr int unused = sizeof(typename T::missing);
+      void unusedMethod() { typename T::missing value; }
+    };
+    template <class T> struct OutOfLineTemplateProbe {
+      static constexpr ProbeName typeName = {"TemplateProbe", 13};
+      static constexpr int unused = sizeof(typename T::missing);
+      void unusedMethod() { typename T::missing value; }
+    };
+    template <class T>
+    constexpr ProbeName OutOfLineTemplateProbe<T>::typeName;
+  )"),
+            0);
+
+  auto* Jit = compat::getExecutionEngine(*Interp);
+  ASSERT_TRUE(Jit);
+  auto CountAnchors = [] {
+    unsigned Count = 0;
+    while (Cpp::GetNamed("__cppinterop_odr_use_v" + std::to_string(Count)))
+      ++Count;
+    return Count;
+  };
+  for (const char* Name : {"TemplateProbe", "OutOfLineTemplateProbe"}) {
+    SCOPED_TRACE(Name);
+    Cpp::DeclRef Tmpl = Cpp::GetNamed(Name);
+    ASSERT_TRUE(Tmpl);
+    std::vector<Cpp::TemplateArgInfo> Args = {
+        {Interp->getCI()->getASTContext().IntTy.getAsOpaquePtr()},
+    };
+    Cpp::DeclRef Klass = Cpp::InstantiateTemplate(Tmpl, Args);
+    ASSERT_TRUE(Klass);
+    Cpp::DeclRef Member = Cpp::GetNamed("typeName", Klass);
+    ASSERT_TRUE(Member);
+
+    std::string MangledName;
+    compat::maybeMangleDeclName(GlobalDecl(Cpp::unwrap<VarDecl>(Member)),
+                                MangledName);
+    auto& Recorder = Jit->getMainJITDylib().addGenerator(
+        std::make_unique<MemberLookupRecorder>(
+            Jit->mangleAndIntern(MangledName)));
+    intptr_t Address = Cpp::GetVariableOffset(Member);
+    ASSERT_NE(Address, 0);
+    EXPECT_EQ(Recorder.getMisses(), 0U);
+    const unsigned Anchors = CountAnchors();
+    EXPECT_EQ(Cpp::GetVariableOffset(Member), Address);
+    EXPECT_EQ(Recorder.getMisses(), 0U);
+    EXPECT_EQ(CountAnchors(), Anchors);
+
+    // Taking this member's address must not instantiate the other, deliberately
+    // ill-formed member definitions, just as in compiled C++.
+    Cpp::DeclRef Unused = Cpp::GetNamed("unused", Klass);
+    ASSERT_TRUE(Unused);
+    EXPECT_FALSE(Cpp::unwrap<VarDecl>(Unused)->hasInit());
+
+    EXPECT_FALSE(Cpp::unwrap<Decl>(Member)->hasAttr<clang::UsedAttr>());
+    if (TypeParam::isOutOfProcess)
+      continue;
+
+    std::string QualifiedName = std::string(Name) + "<int>::typeName";
+    EXPECT_TRUE(
+        Cpp::Evaluate((QualifiedName + ".size == 13").c_str()).unbox<bool>());
+    EXPECT_TRUE(Cpp::Evaluate(("(__INTPTR_TYPE__)&" + QualifiedName +
+                               " == " + std::to_string(Address))
+                                  .c_str())
+                    .unbox<bool>());
+  }
+}
+
+TYPED_TEST(CPPINTEROP_TEST_MODE,
+           VariableReflection_GetVariableOffset_ConstexprFloatNoAutoload) {
+#ifdef __EMSCRIPTEN__
+  GTEST_SKIP() << "This test observes native ORC symbol lookup";
+#endif
+  // Non-template, non-integral in-class constexpr members, initialized from
+  // namespace-scope constants (the shape of dd4hep::dd4hep_units). They are
+  // exported by no binary and are not served by the integral fast path.
+  // outOfLine's in-class declaration is not a definition: its initializer is
+  // on the out-of-line inline definition.
+  TestFixture::CreateInterpreter({"-std=c++17"});
+  ASSERT_EQ(Cpp::Declare(R"(
+    namespace FloatUnits {
+      constexpr double mm = 1.;
+      constexpr double meter = 1000. * mm;
+    }
+    struct FloatUnitsProbe {
+      static constexpr double millimeter = FloatUnits::mm;
+      static constexpr double meter = FloatUnits::meter;
+      static constexpr float half = 0.5f;
+      static const double outOfLine;
+    };
+    inline const double FloatUnitsProbe::outOfLine = 2.5;
+  )"),
+            0);
+  Cpp::DeclRef Klass = Cpp::GetNamed("FloatUnitsProbe");
+  ASSERT_TRUE(Klass);
+
+  auto* Jit = compat::getExecutionEngine(*Interp);
+  ASSERT_TRUE(Jit);
+  // GetVariableOffset returns addresses as intptr_t; dereferencing them is
+  // the point of these assertions.
+  // NOLINTBEGIN(cppcoreguidelines-pro-type-reinterpret-cast,
+  //             performance-no-int-to-ptr)
+  auto Check = [&](const char* Name, auto Expected) {
+    SCOPED_TRACE(Name);
+    Cpp::DeclRef Member = Cpp::GetNamed(Name, Klass);
+    ASSERT_TRUE(Member);
+    std::string MangledName;
+    compat::maybeMangleDeclName(GlobalDecl(Cpp::unwrap<VarDecl>(Member)),
+                                MangledName);
+    auto& Recorder = Jit->getMainJITDylib().addGenerator(
+        std::make_unique<MemberLookupRecorder>(
+            Jit->mangleAndIntern(MangledName)));
+    intptr_t Address = Cpp::GetVariableOffset(Member);
+    ASSERT_NE(Address, 0);
+    EXPECT_EQ(Recorder.getMisses(), 0U);
+    // Out of process, the address belongs to the executor.
+    if (!TypeParam::isOutOfProcess) {
+      EXPECT_EQ(*reinterpret_cast<const decltype(Expected)*>(Address),
+                Expected);
+    }
+    EXPECT_EQ(Cpp::GetVariableOffset(Member), Address);
+    EXPECT_EQ(Recorder.getMisses(), 0U);
+    EXPECT_FALSE(Cpp::unwrap<Decl>(Member)->hasAttr<clang::UsedAttr>());
+  };
+  // NOLINTEND(cppcoreguidelines-pro-type-reinterpret-cast,
+  //           performance-no-int-to-ptr)
+  Check("millimeter", 1.);
+  Check("meter", 1000.);
+  Check("half", 0.5F);
+  ASSERT_FALSE(Cpp::unwrap<VarDecl>(Cpp::GetNamed("outOfLine", Klass))
+                   ->isThisDeclarationADefinition());
+  Check("outOfLine", 2.5);
+}
+
+TYPED_TEST(CPPINTEROP_TEST_MODE,
+           VariableReflection_GetVariableOffset_OdrUseAfterUndo) {
+#ifdef __EMSCRIPTEN__
+  GTEST_SKIP() << "This test requires native JIT module removal";
+#endif
+  TestFixture::CreateInterpreter({"-std=c++17"});
+  ASSERT_EQ(Cpp::Declare(R"(
+    struct UndoProbe {
+      inline static const double name = 1.5;
+    };
+  )"),
+            0);
+  Cpp::DeclRef Klass = Cpp::GetNamed("UndoProbe");
+  ASSERT_TRUE(Klass);
+  Cpp::DeclRef Member = Cpp::GetNamed("name", Klass);
+  ASSERT_TRUE(Member);
+  ASSERT_NE(Cpp::GetVariableOffset(Member), 0);
+  ASSERT_EQ(Cpp::Undo(), 0);
+  intptr_t Address = Cpp::GetVariableOffset(Member);
+  ASSERT_NE(Address, 0);
+  if (!TypeParam::isOutOfProcess) {
+    EXPECT_TRUE(Cpp::Evaluate(("(__INTPTR_TYPE__)&UndoProbe::name == " +
+                               std::to_string(Address))
+                                  .c_str())
+                    .unbox<bool>());
+  }
 }
 
 TYPED_TEST(CPPINTEROP_TEST_MODE,
