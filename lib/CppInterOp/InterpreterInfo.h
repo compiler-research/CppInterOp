@@ -57,6 +57,13 @@ struct InterpreterInfo {
   // per-interpreter so a fresh interpreter's AST does not depend on
   // sibling interpreters' query history.
   unsigned OdrUseCounter = 0;
+  // Serial counter for synthesized JitCall wrappers (__jc_N, __dtor_N) and
+  // helper typedefs (FPn, MPn, ARn); per-interpreter so wrapper names do not
+  // depend on sibling interpreters' compilation history.
+  unsigned long long WrapperSerial = 0;
+  // Counter for synthesized helper variables (__Cppyy_GetMethTmpl_N) in
+  // InstantiateTemplateFunctionFromString.
+  unsigned long long TemplateVarCount = 0;
 
   InterpreterInfo(compat::Interpreter* I, bool Owned,
                   std::vector<std::string> ArgvStrs = {})
@@ -65,7 +72,9 @@ struct InterpreterInfo {
   InterpreterInfo(InterpreterInfo&& Other) noexcept
       : Interpreter(Other.Interpreter), isOwned(Other.isOwned),
         ArgvStorage(std::move(Other.ArgvStorage)),
-        OdrUseCounter(Other.OdrUseCounter) {
+        OdrUseCounter(Other.OdrUseCounter),
+        WrapperSerial(std::exchange(Other.WrapperSerial, 0)),
+        TemplateVarCount(std::exchange(Other.TemplateVarCount, 0)) {
     Other.Interpreter = nullptr;
     Other.isOwned = false;
   }
@@ -77,6 +86,8 @@ struct InterpreterInfo {
       isOwned = Other.isOwned;
       ArgvStorage = std::move(Other.ArgvStorage);
       OdrUseCounter = Other.OdrUseCounter;
+      WrapperSerial = std::exchange(Other.WrapperSerial, 0);
+      TemplateVarCount = std::exchange(Other.TemplateVarCount, 0);
       Other.Interpreter = nullptr;
       Other.isOwned = false;
     }
