@@ -390,6 +390,26 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, VariableReflection_GetVariableOffset) {
   EXPECT_TRUE(var);
 
   EXPECT_TRUE(Cpp::GetVariableOffset(var));
+
+  // A non-inline, non-constexpr definition is not instantiated before the JIT
+  // lookup, only after the lookup misses.
+  Cpp::Declare(R"(
+    template <typename T> struct ClassWithConstStatic {
+      static T const ref_value;
+    };
+    template <typename T> T const ClassWithConstStatic<T>::ref_value = 43;
+  )");
+  Cpp::DeclRef const_klass = Cpp::InstantiateTemplate(
+      Cpp::GetNamed("ClassWithConstStatic"), template_args);
+  EXPECT_TRUE(const_klass);
+  Cpp::DeclRef const_var = Cpp::GetNamed("ref_value", const_klass);
+  EXPECT_TRUE(const_var);
+  intptr_t const_addr = Cpp::GetVariableOffset(const_var);
+  EXPECT_TRUE(const_addr);
+  if (const_addr && !TypeParam::isOutOfProcess) {
+    // NOLINTNEXTLINE(performance-no-int-to-ptr)
+    EXPECT_EQ(*reinterpret_cast<const int*>(const_addr), 43);
+  }
 }
 
 TYPED_TEST(CPPINTEROP_TEST_MODE,
@@ -426,6 +446,20 @@ TYPED_TEST(CPPINTEROP_TEST_MODE,
   Cpp::DeclRef var2 = Cpp::GetNamed("missing", klass2);
   EXPECT_TRUE(var2);
   EXPECT_FALSE(Cpp::GetVariableOffset(var2));
+
+  // Defined out-of-line as inline without an initializer: there is no
+  // initializer to evaluate, so the definition itself is looked up.
+  Cpp::Declare(R"(
+    struct InlineNoInit {
+      static int value;
+    };
+    inline int InlineNoInit::value;
+  )");
+  Cpp::DeclRef klass3 = Cpp::GetNamed("InlineNoInit");
+  EXPECT_TRUE(klass3);
+  Cpp::DeclRef var3 = Cpp::GetNamed("value", klass3);
+  EXPECT_TRUE(var3);
+  EXPECT_TRUE(Cpp::GetVariableOffset(var3));
 }
 
 TYPED_TEST(CPPINTEROP_TEST_MODE,
