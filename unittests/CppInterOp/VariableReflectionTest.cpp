@@ -23,7 +23,6 @@
 #include "llvm/ExecutionEngine/Orc/SymbolLookupSet.h"
 #endif
 
-
 #include "gtest/gtest.h"
 
 #include <array>
