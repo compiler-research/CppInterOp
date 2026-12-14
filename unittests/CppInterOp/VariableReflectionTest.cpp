@@ -12,15 +12,17 @@
 #include "clang/Frontend/CompilerInstance.h"
 #include "clang/Sema/Sema.h"
 
+#include "llvm/Config/llvm-config.h"
 #include "llvm/ExecutionEngine/Orc/Core.h"
 #include "llvm/ExecutionEngine/Orc/LLJIT.h"
 #include "llvm/ExecutionEngine/Orc/SymbolStringPool.h"
 #include "llvm/Support/Error.h"
 
-// Newer LLVM versions split SymbolLookupSet out of Core.h.
-#if __has_include("llvm/ExecutionEngine/Orc/SymbolLookupSet.h")
+// LLVM 23 split SymbolLookupSet out of Core.h.
+#if LLVM_VERSION_MAJOR > 22
 #include "llvm/ExecutionEngine/Orc/SymbolLookupSet.h"
 #endif
+
 
 #include "gtest/gtest.h"
 
