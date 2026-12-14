@@ -31,7 +31,7 @@ jobs:
       # No `path:` -> CppInterOp is $GITHUB_WORKSPACE; cppyy is cloned alongside
       # it so the local_path_override (../cppyy/bazel) resolves.
       - name: Checkout CppInterOp
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Clone cppyy sibling (provides the cppyy_bazel module)
         run: |

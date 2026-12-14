@@ -38,17 +38,17 @@ jobs:
           - { name: win2025-x86-emscr-llvm23, os: windows-2025,     arch: x86_64, clang-runtime: *clang_rt, wasm: 'true' }
 
     steps:
-    - uses: actions/checkout@v6
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       if: ${{ !(github.event_name == 'pull_request' && matrix.skip-in-prs == 'true') }}
 
     - name: Setup cache
       id: cache-system-libraries
-      uses: actions/cache@v6
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: ${{env.EM_CACHE_FOLDER}}
         key: ${{env.EM_VERSION}}-${{ matrix.os }}
 
-    - uses: emscripten-core/setup-emsdk@v16
+    - uses: emscripten-core/setup-emsdk@4528d102f7230f0e7b276855c01ea1159be0e984 # v16
       with:
         version: ${{env.EM_VERSION}}
         actions-cache-folder: ${{env.EM_CACHE_FOLDER}}
