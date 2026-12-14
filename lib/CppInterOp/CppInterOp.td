@@ -49,6 +49,20 @@ def DeleteInterpreter : CppInterOpAPI {
   let Args = [Arg<"InterpRef", "I", "nullptr">];
 }
 
+def TakeInterpreter : CppInterOpAPI {
+  let Doc = [{Releases ownership of an interpreter instance without destroying it
+and removes it from CppInterOp's tracked stack.
+\note Under Cling, instances created by \c CreateInterpreter retain raw argv
+      references in \c CompilerOptions::Remaining, so \c TakeInterpreter is
+      primarily intended for clang-repl or externally created interpreters.
+\param[in] I - the interpreter to release, if nullptr, releases the last.
+\returns the released interpreter handle, or nullptr on failure or if \c I
+         is not tracked in the stack.}];
+
+  let ReturnType = "InterpRef";
+  let Args = [Arg<"InterpRef", "I", "nullptr">];
+}
+
 def Process : CppInterOpAPI {
   let Doc = [{Declares and executes a code snippet in \c code.
 \returns 0 on success}];

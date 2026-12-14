@@ -1,7 +1,9 @@
 
 #include "Utils.h"
 
+#include "../../lib/CppInterOp/Compatibility.h"
 #include "../../lib/CppInterOp/CompatibilityGLIBC.h"
+#include "../../lib/CppInterOp/Unwrap.h"
 
 #include "CppInterOp/CppInterOp.h"
 
@@ -18,6 +20,7 @@
 #include "llvm/ADT/SmallString.h"
 #include "llvm/Config/llvm-config.h"
 #include "llvm/Support/BuryPointer.h"
+#include "llvm/Support/Error.h"
 #include "llvm/Support/FileSystem.h"
 #include "llvm/Support/Path.h"
 
@@ -25,8 +28,11 @@
 #include "gtest/gtest.h"
 
 #include <algorithm>
+#include <cassert>
 #include <csignal>
 #include <cstdlib>
+#include <memory>
+#include <vector>
 
 #ifndef _WIN32
 #include <sys/wait.h>
@@ -314,6 +320,142 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, Interpreter_DeleteInterpreter) {
   EXPECT_TRUE(Cpp::DeleteInterpreter(I1));
   EXPECT_EQ(I2, Cpp::GetInterpreter()) << "I2 is not active";
 }
+
+template <typename Fixture>
+static void RunTakeInterpreterBody(bool CaptureChildStderr) {
+  int UntrackedSentinel = 0;
+  Cpp::InterpRef Untracked{&UntrackedSentinel};
+  EXPECT_FALSE(Cpp::TakeInterpreter(Untracked));
+
+  auto I1 = Fixture::CreateInterpreter();
+  auto I2 = Fixture::CreateInterpreter();
+  auto I3 = Fixture::CreateInterpreter();
+  ASSERT_TRUE(I1 && I2 && I3) << "Failed to create interpreters";
+
+  auto Taken3 = Cpp::TakeInterpreter();
+  EXPECT_EQ(Taken3, I3);
+  EXPECT_EQ(Cpp::GetInterpreter(), I2);
+  EXPECT_FALSE(Cpp::DeleteInterpreter(I3));
+  EXPECT_FALSE(Cpp::TakeInterpreter(I3));
+
+  auto Taken1 = Cpp::TakeInterpreter(I1);
+  EXPECT_EQ(Taken1, I1);
+  EXPECT_EQ(Cpp::GetInterpreter(), I2);
+  EXPECT_FALSE(Cpp::TakeInterpreter(I1));
+
+#ifndef CPPINTEROP_USE_CLING
+  // Verify CppInteropDiagConsumer was uninstalled and the released interpreter
+  // can parse valid and ill-formed code without dereferencing freed state.
+  auto* TakenInterp = Cpp::unwrap<compat::Interpreter>(Taken3);
+  if (auto PTU = TakenInterp->Parse("int take_interp_ok = 7;")) {
+    EXPECT_FALSE(TakenInterp->getCI()->getDiagnostics().hasErrorOccurred());
+  } else {
+    llvm::consumeError(PTU.takeError());
+    ADD_FAILURE() << "Valid parse failed on taken interpreter";
+  }
+  if (CaptureChildStderr)
+    testing::internal::CaptureStderr();
+  auto ErrPTU = TakenInterp->Parse("int take_interp_err = ;");
+  if (CaptureChildStderr)
+    testing::internal::GetCapturedStderr();
+  EXPECT_FALSE(static_cast<bool>(ErrPTU));
+  if (!ErrPTU)
+    llvm::consumeError(ErrPTU.takeError());
+#endif
+
+  // Under Cling, CreateInterpreter-created instances lose their ArgvStorage on
+  // TakeInterpreter; bury the raw handles rather than deleting or wrapping in
+  // unique_ptr<compat::Interpreter> (which pulls ~DynamicLibraryManager on
+  // Emscripten builds).
+  llvm::BuryPointer(Taken3.data);
+  llvm::BuryPointer(Taken1.data);
+}
+
+TYPED_TEST(CPPINTEROP_TEST_MODE, Interpreter_TakeInterpreter) {
+  if (TypeParam::isOutOfProcess)
+    GTEST_SKIP() << "Test fails for OOP JIT builds";
+
+#if defined(GTEST_HAS_DEATH_TEST) && !defined(__EMSCRIPTEN__)
+  // Isolate in a child process so SkipShutDown = true does not affect
+  // subsequent shutdown tests in the parent process. EXPECT_EXIT already
+  // captures stderr in the child, so avoid nesting CaptureStderr().
+  EXPECT_EXIT(
+      {
+        RunTakeInterpreterBody<TestFixture>(/*CaptureChildStderr=*/false);
+        std::exit(::testing::Test::HasFailure() ? 1 : 0);
+      },
+      ::testing::ExitedWithCode(0), "");
+#else
+  RunTakeInterpreterBody<TestFixture>(/*CaptureChildStderr=*/true);
+#endif
+}
+
+#if defined(GTEST_HAS_DEATH_TEST) && !defined(__EMSCRIPTEN__)
+template <typename Fixture> static void RunTakeAndReuseChild() {
+  // Drain inherited parent-process interpreters into non-freed static storage:
+  // llvm::BuryPointer caps at 16 slots, so draining a full test suite into it
+  // overflows and triggers LeakSanitizer on the unburied tail.
+  // NOLINTNEXTLINE(cppcoreguidelines-owning-memory)
+  static auto* DrainedInterps = new std::vector<void*>();
+  while (auto Old = Cpp::TakeInterpreter())
+    DrainedInterps->push_back(Old.data);
+  EXPECT_EQ(Cpp::GetInterpreter(), nullptr);
+  EXPECT_FALSE(Cpp::TakeInterpreter());
+
+  Cpp::InterpRef RoundTripI = nullptr;
+#ifdef CPPINTEROP_USE_CLING
+  std::string MainExecutableName =
+      llvm::sys::fs::getMainExecutable(nullptr, nullptr);
+  llvm::SmallString<128> P(LLVM_BINARY_DIR);
+  llvm::sys::path::append(P, CLANG_INSTALL_LIBDIR_BASENAME, "clang",
+                          CLANG_VERSION_MAJOR_STRING);
+  std::string ResourceDir = std::string(P.str());
+  std::vector<const char*> ClingArgv = {MainExecutableName.c_str(),
+                                        "-resource-dir", ResourceDir.c_str(),
+                                        "-std=c++14"};
+  auto* Ext = new compat::Interpreter(ClingArgv.size(), ClingArgv.data());
+  Cpp::UseExternalInterpreter(Ext);
+  RoundTripI = Cpp::GetInterpreter();
+#else
+  RoundTripI = Fixture::CreateInterpreter();
+  ASSERT_TRUE(RoundTripI);
+  EXPECT_EQ(Cpp::TakeInterpreter(RoundTripI), RoundTripI);
+  EXPECT_EQ(Cpp::GetInterpreter(), nullptr);
+  Cpp::UseExternalInterpreter(RoundTripI);
+#endif
+  EXPECT_EQ(Cpp::GetInterpreter(), RoundTripI);
+  EXPECT_EQ(Cpp::Process("int roundtrip_a = 1;"), 0);
+  EXPECT_EQ(Cpp::TakeInterpreter(RoundTripI), RoundTripI);
+  EXPECT_EQ(Cpp::GetInterpreter(), nullptr);
+
+  Cpp::UseExternalInterpreter(RoundTripI);
+  EXPECT_EQ(Cpp::GetInterpreter(), RoundTripI);
+  EXPECT_EQ(Cpp::Process("int roundtrip_b = roundtrip_a + 1;"), 0);
+  EXPECT_EQ(Cpp::TakeInterpreter(), RoundTripI);
+  EXPECT_EQ(Cpp::GetInterpreter(), nullptr);
+
+#ifdef CPPINTEROP_USE_CLING
+  delete Cpp::unwrap<compat::Interpreter>(RoundTripI);
+#else
+  llvm::BuryPointer(RoundTripI.data);
+#endif
+}
+
+TYPED_TEST(CPPINTEROP_TEST_MODE, Interpreter_TakeAndReuseExternalInterpreter) {
+  if (TypeParam::isOutOfProcess)
+    GTEST_SKIP() << "Test fails for OOP JIT builds";
+
+  // Run in an isolated child process so draining inherited interpreters and
+  // toggling SkipShutDown via UseExternalInterpreter do not perturb sibling
+  // tests in the parent process.
+  EXPECT_EXIT(
+      {
+        RunTakeAndReuseChild<TestFixture>();
+        std::exit(::testing::Test::HasFailure() ? 1 : 0);
+      },
+      ::testing::ExitedWithCode(0), "");
+}
+#endif // defined(GTEST_HAS_DEATH_TEST) && !defined(__EMSCRIPTEN__)
 
 TYPED_TEST(CPPINTEROP_TEST_MODE, Interpreter_StaticDtorsRunOnDelete) {
 #ifdef __EMSCRIPTEN__

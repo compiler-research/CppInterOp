@@ -255,6 +255,12 @@ public:
   void HandleDiagnostic(clang::DiagnosticsEngine::Level Level,
                         const clang::Diagnostic& Info) override;
 
+  void restorePrevious(clang::DiagnosticsEngine& Diag) {
+    const bool OwnedPrev = static_cast<bool>(Owned);
+    Diag.setClient(OwnedPrev ? Owned.release() : Raw, OwnedPrev);
+    Raw = nullptr;
+  }
+
 private:
   InterpreterInfo* II;
   std::unique_ptr<clang::DiagnosticConsumer> Owned;
@@ -314,11 +320,31 @@ CPPINTEROP_API void InstallDiagConsumer(InterpreterInfo* II) {
   // ShouldOwnClient=false, so takeClient returns null there and we
   // forward through the raw pointer instead. getClient still returns
   // the original between takeClient and setClient.
-  clang::DiagnosticsEngine& Diag = II->Interpreter->getCI()->getDiagnostics();
-  std::unique_ptr<clang::DiagnosticConsumer> PrevOwned = Diag.takeClient();
-  clang::DiagnosticConsumer* PrevRaw = Diag.getClient();
-  auto* New = new CppInteropDiagConsumer(II, std::move(PrevOwned), PrevRaw);
-  Diag.setClient(New, /*ShouldOwnClient=*/true);
+  if (const auto* CI =
+          II && II->Interpreter ? II->Interpreter->getCI() : nullptr) {
+    clang::DiagnosticsEngine& Diag = CI->getDiagnostics();
+    std::unique_ptr<clang::DiagnosticConsumer> PrevOwned = Diag.takeClient();
+    clang::DiagnosticConsumer* PrevRaw = Diag.getClient();
+    auto* New = new CppInteropDiagConsumer(II, std::move(PrevOwned), PrevRaw);
+    II->DiagConsumer = New;
+    Diag.setClient(New, /*ShouldOwnClient=*/true);
+  }
+}
+
+CPPINTEROP_API void UninstallDiagConsumer(InterpreterInfo* II) {
+  if (const auto* CI = (II && II->Interpreter && II->DiagConsumer)
+                           ? II->Interpreter->getCI()
+                           : nullptr) {
+    clang::DiagnosticsEngine& Diag = CI->getDiagnostics();
+    if (Diag.getClient() == II->DiagConsumer) {
+      std::unique_ptr<clang::DiagnosticConsumer> Ours = Diag.takeClient();
+      if (Ours.get() == II->DiagConsumer)
+        // NOLINTNEXTLINE(cppcoreguidelines-pro-type-static-cast-downcast)
+        static_cast<CppInteropDiagConsumer*>(Ours.get())->restorePrevious(Diag);
+    }
+  }
+  if (II)
+    II->DiagConsumer = nullptr;
 }
 
 CPPINTEROP_API void DrainPendingInto(InterpreterInfo* II, ErrorSlice* S) {

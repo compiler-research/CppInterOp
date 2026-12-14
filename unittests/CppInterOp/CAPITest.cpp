@@ -5,6 +5,8 @@
 
 #include "CppInterOp/CXCppInterOp.h"
 
+#include "llvm/Support/BuryPointer.h"
+
 #include "gtest/gtest.h"
 
 #include <array>
@@ -383,4 +385,34 @@ TYPED_TEST(CppInterOpTest, CAPI_OpaqueHandleTypes) {
   // Cpp::unwrap<void>(decl) compiles — correct kind
   // But passing TypeRef where DeclRef is expected would not compile
   // once the API signatures use the typed handles.
+}
+
+template <typename Fixture> static void RunCAPITakeInterpreter() {
+  auto I = Fixture::CreateInterpreter();
+  ASSERT_TRUE(I);
+
+  CppInterpRef Taken = cppinterop_TakeInterpreter(I);
+  EXPECT_EQ(Taken.data, I.data);
+  EXPECT_EQ(cppinterop_TakeInterpreter(I).data, nullptr);
+  EXPECT_FALSE(cppinterop_DeleteInterpreter(I));
+
+  llvm::BuryPointer(Taken.data);
+}
+
+TYPED_TEST(CppInterOpTest, CAPI_TakeInterpreter) {
+  if (TypeParam::isOutOfProcess)
+    GTEST_SKIP() << "Test fails for OOP JIT builds";
+
+#if defined(GTEST_HAS_DEATH_TEST) && !defined(__EMSCRIPTEN__)
+  // Isolate in a child process so SkipShutDown = true does not affect
+  // subsequent shutdown tests in the parent process.
+  EXPECT_EXIT(
+      {
+        RunCAPITakeInterpreter<TestFixture>();
+        std::exit(::testing::Test::HasFailure() ? 1 : 0);
+      },
+      ::testing::ExitedWithCode(0), "");
+#else
+  RunCAPITakeInterpreter<TestFixture>();
+#endif
 }

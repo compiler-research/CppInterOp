@@ -31,6 +31,10 @@
 #include <utility>
 #include <vector>
 
+namespace clang {
+class DiagnosticConsumer;
+} // namespace clang
+
 namespace Cpp {
 
 struct InterpreterInfo {
@@ -53,6 +57,10 @@ struct InterpreterInfo {
   // Owns the string arguments passed to clang during creation, since the
   // interpreter keeps the raw argv pointers for its whole lifetime
   std::vector<std::string> ArgvStorage;
+  // Non-owning pointer to the CppInteropDiagConsumer installed on this
+  // interpreter's DiagnosticsEngine, so TakeInterpreter can verify and
+  // uninstall it without RTTI.
+  clang::DiagnosticConsumer* DiagConsumer = nullptr;
   // Names the synthesized odr-use anchors (EmitVariableViaOdrUse);
   // per-interpreter so a fresh interpreter's AST does not depend on
   // sibling interpreters' query history.
@@ -65,6 +73,7 @@ struct InterpreterInfo {
   InterpreterInfo(InterpreterInfo&& Other) noexcept
       : Interpreter(Other.Interpreter), isOwned(Other.isOwned),
         ArgvStorage(std::move(Other.ArgvStorage)),
+        DiagConsumer(std::exchange(Other.DiagConsumer, nullptr)),
         OdrUseCounter(Other.OdrUseCounter) {
     Other.Interpreter = nullptr;
     Other.isOwned = false;
@@ -76,6 +85,7 @@ struct InterpreterInfo {
       Interpreter = Other.Interpreter;
       isOwned = Other.isOwned;
       ArgvStorage = std::move(Other.ArgvStorage);
+      DiagConsumer = std::exchange(Other.DiagConsumer, nullptr);
       OdrUseCounter = Other.OdrUseCounter;
       Other.Interpreter = nullptr;
       Other.isOwned = false;
@@ -100,6 +110,7 @@ CPPINTEROP_API InterpreterInfo* GetInterpInfo(InterpRef I = nullptr);
 /// DiagnosticsEngine so parser/sema diagnostics flow into II->StoredDiags
 /// and continue forwarding to whatever consumer Clang already had.
 CPPINTEROP_API void InstallDiagConsumer(InterpreterInfo* II);
+CPPINTEROP_API void UninstallDiagConsumer(InterpreterInfo* II);
 
 } // namespace Cpp
 
