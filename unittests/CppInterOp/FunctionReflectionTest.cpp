@@ -4,6 +4,7 @@
 #include "../../lib/CppInterOp/Unwrap.h"
 
 #include "clang/AST/ASTContext.h"
+#include "clang/AST/DeclTemplate.h"
 #include "clang/AST/PrettyPrinter.h"
 #include "clang/Basic/Version.h"
 #include "clang/Frontend/CompilerInstance.h"
@@ -3774,6 +3775,96 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, FunctionReflection_JitCallAdvanced) {
   EXPECT_TRUE(object) << "Failed to call the ctor.";
   // Building a wrapper with a typedef decl must be possible.
   EXPECT_TRUE(Cpp::Destruct(object, Decls[1]));
+}
+
+// The functions that no wrapper is made for, and what is reported for each.
+TYPED_TEST(CPPINTEROP_TEST_MODE, FunctionReflection_JitCallNoWrapper) {
+  TestFixture::CreateInterpreter();
+  ASSERT_EQ(Cpp::Declare(R"(
+    void deleted_fn() = delete;
+    template <class T> T declared_tmpl(T);
+    template <class T> T defined_tmpl(T t) { return t; }
+    template <class T> struct Tmpl {
+      void deleted_member() = delete;
+      template <class U> void member_tmpl(U);
+      template <> void member_tmpl<int>(int) = delete;
+    };
+    template <class T> T declares_local(T t) { T local_fn(T); return t; }
+    template int declares_local<int>(int);
+    int local_fn(int);
+  )"),
+            0);
+
+  // Expects no wrapper for D, and Reason in what is reported.
+  auto ExpectNoWrapper = [](const Decl* D, const char* Reason) {
+    testing::internal::CaptureStderr();
+    Cpp::JitCall JC = Cpp::MakeFunctionCallable(D);
+    std::string Err = testing::internal::GetCapturedStderr();
+    EXPECT_EQ(JC.getKind(), Cpp::JitCall::kUnknown) << Reason;
+    EXPECT_NE(Err.find(Reason), std::string::npos) << Err;
+  };
+  auto Named = [](const char* Name, Cpp::ConstDeclRef Scope = nullptr) {
+    return Cpp::unwrap<Decl>(Cpp::GetNamed(Name, Scope));
+  };
+  // The class that the class template called Name is the template of.
+  auto Templated = [&](const char* Name) -> Decl* {
+    auto* CTD = dyn_cast_or_null<ClassTemplateDecl>(Named(Name));
+    return CTD ? CTD->getTemplatedDecl() : nullptr;
+  };
+
+  ExpectNoWrapper(Named("deleted_fn"),
+                  "Cannot make wrapper for a deleted function!");
+
+  // A function template is not a function, whether it is defined or not.
+  for (const char* Name : {"declared_tmpl", "defined_tmpl"}) {
+    std::vector<Cpp::FuncRef> Found;
+    Cpp::GetClassTemplatedMethods(Name, Cpp::GetGlobalScope(), Found);
+    ASSERT_EQ(Found.size(), 1);
+    auto* FTD = cast<FunctionTemplateDecl>(Cpp::unwrap<Decl>(Found[0]));
+    ExpectNoWrapper(FTD->getTemplatedDecl(),
+                    "Cannot make wrapper for a function template!");
+  }
+
+  std::vector<Cpp::TemplateArgInfo> IntArg = {Cpp::GetType("int").data};
+  Cpp::DeclRef TmplInt =
+      Cpp::InstantiateTemplate(Cpp::GetNamed("Tmpl"), IntArg);
+  ASSERT_TRUE(TmplInt);
+  ExpectNoWrapper(
+      Named("deleted_member", TmplInt),
+      "Cannot make wrapper for a deleted member function of a specialization!");
+
+  // The members of Tmpl itself: its injected class name, deleted_member,
+  // member_tmpl and the specialization of member_tmpl. In a template, the
+  // specialization is a dependent one.
+  std::vector<Decl*> Members;
+  GetAllSubDecls(Templated("Tmpl"), Members);
+  ASSERT_EQ(Members.size(), 4);
+  ExpectNoWrapper(Members[3], "Cannot make wrapper for a deleted dependent "
+                              "function template specialization!");
+
+  // GetNamed returns the first declaration of local_fn, the one in the body of
+  // declares_local<int>. Clang gives such a declaration a kind of its own,
+  // TK_DependentNonTemplate.
+  auto* LocalFn = dyn_cast_or_null<FunctionDecl>(Named("local_fn"));
+  ASSERT_TRUE(LocalFn);
+  ExpectNoWrapper(LocalFn, "Unhandled template kind!");
+
+  // No definition has that kind, so make the declaration pass for one.
+  LocalFn->setWillHaveBody();
+  ExpectNoWrapper(LocalFn, "Unhandled template kind!");
+  LocalFn->setWillHaveBody(false);
+
+#ifndef _WIN32
+  // Delayed template parsing, the default of MSVC targets before C++20, leaves
+  // the body of Late<T>::late_member unparsed. On Windows, CreateInterpreter
+  // turns it off to work around asserts in Sema::PushDeclContext.
+  TestFixture::CreateInterpreter({"-fdelayed-template-parsing"});
+  ASSERT_EQ(
+      Cpp::Declare("template <class T> struct Late { void late_member() {} };"),
+      0);
+  ExpectNoWrapper(Named("late_member", Templated("Late")),
+                  "Cannot make wrapper for a late template parsed function!");
+#endif
 }
 
 #if !defined(NDEBUG) && GTEST_HAS_DEATH_TEST
