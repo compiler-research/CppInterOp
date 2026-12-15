@@ -44,3 +44,17 @@ jobs:
       llvm-flavor-version: ${{ matrix.flavor == 'cling' && format('cling-llvm{0}', matrix.llvm) || '' }}
       python-version: '3.14'
       valgrind: ${{ matrix.vg || false }}
+
+  # The check of this workflow to require, for example for auto-merge. Not
+  # `!cancelled()`: a skipped required check counts as passed. After a cancel
+  # it only reports the cancellation.
+  all-passed:
+    name: cppjit passed
+    if: always()
+    needs: [test-cppjit]
+    permissions:
+      actions: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: compiler-research/ci-workflows/actions/all-passed@main

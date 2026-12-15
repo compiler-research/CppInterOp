@@ -237,3 +237,17 @@ jobs:
       shell: bash
       run: |
         cmake --build root-build --target check-cppinterop --parallel ${{ env.ncpus }}
+
+  # The check of this workflow to require, for example for auto-merge. Not
+  # `!cancelled()`: a skipped required check counts as passed. After a cancel
+  # it only reports the cancellation.
+  all-passed:
+    name: ROOT passed
+    if: always()
+    needs: [build-root]
+    permissions:
+      actions: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: compiler-research/ci-workflows/actions/all-passed@main

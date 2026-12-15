@@ -1390,14 +1390,9 @@ private:
 };
 
 // Unqualified lookup of `Name` from a synthesized point inside `Within`
-// ([basic.lookup.unqual]). Honours using-directives reachable from
-// Within, which Sema::LookupQualifiedName does not.
-//
-// FIXME: longer-term we want two distinct routes — one wrapping
-// LookupQualifiedName and one this — exposed as separate operations so
-// callers can pick the C++ semantics they actually want. For now
-// GetNamed gates this behind a qualified-lookup-miss + reachable
-// using-directive check, so the common case stays on the cheap path.
+// ([basic.lookup.unqual]). Unlike the qualified lookup in GetNamed, it
+// also searches the scopes enclosing Within and the using-directives
+// reachable from them.
 clang::NamedDecl* LookupUnqualified(clang::Sema& S,
                                     const clang::DeclarationName& Name,
                                     clang::DeclContext* Within) {
@@ -1414,29 +1409,14 @@ clang::NamedDecl* LookupUnqualified(clang::Sema& S,
   S.LookupName(R, Chain.get());
   // Match LookupResult2Decl from CppInterOpInterpreter.h (clang-repl-only
   // header, not included in CPPINTEROP_USE_CLING builds). Empty -> null;
-  // single -> found decl; multi -> (D*)-1 sentinel that GetNamed treats
-  // as "ambiguous, give up".
+  // single -> found decl; multi -> (D*)-1 sentinel, which IsVisibleName
+  // still counts as visible.
   if (R.empty())
     return nullptr;
   R.resolveKind();
   if (R.isSingleResult())
     return llvm::dyn_cast<clang::NamedDecl>(R.getFoundDecl());
   return (clang::NamedDecl*)-1;
-}
-
-// Cheap probe: does any namespace from `DC` up to TU carry at least
-// one using-directive? Gates the synthetic-DRef-chain build below so
-// the common case (no using-directives anywhere on the path) doesn't
-// pay the heap-allocation tax.
-bool HasReachableUsingDirective(const clang::DeclContext* DC) {
-  for (; DC && !DC->isTranslationUnit(); DC = DC->getParent()) {
-    if (const auto* NS = llvm::dyn_cast<clang::NamespaceDecl>(DC)) {
-      auto UDs = NS->using_directives();
-      if (UDs.begin() != UDs.end())
-        return true;
-    }
-  }
-  return false;
 }
 } // namespace
 
@@ -1451,52 +1431,45 @@ DeclRef GetNamed(const std::string& name, ConstDeclRef parent /*= nullptr*/) {
   if (Within)
     Within->getPrimaryContext()->buildLookup();
 
-  // Fast path: qualified lookup. Cheap, no DRef-chain allocation, and
-  // resolves every name not brought into `Within` via a using-directive.
-  // Lookup::Named falls back to LookupName(R, TUScope) when Within is
-  // null, so TU-level using-directives are already handled there.
+  // Fast path: redeclaration-style qualified lookup, which resolves every
+  // name declared in `Within` itself. Lookup::Named falls back to
+  // LookupName(R, TUScope) when Within is null, so TU-level
+  // using-directives are already handled there.
   auto* ND = CppInternal::utils::Lookup::Named(&getSema(), name, Within);
   if (ND && ND != (clang::NamedDecl*)-1)
     return INTEROP_RETURN(ND->getCanonicalDecl());
 
-  // Redeclaration-style lookup stops at the class itself; [class.qual]
-  // member lookup also searches the bases. Retry accordingly.
-  // FIXME: GetNamed should only return decls that are named and reachable
-  // within the provided decl context — the same contract question as the
-  // LookupUnqualified FIXME above: expose distinct lookup routes so callers
-  // pick the semantics they want, instead of GetNamed approximating both.
-  if (!ND && Within) {
-    if (auto* RD = llvm::dyn_cast<clang::CXXRecordDecl>(Within)) {
-      auto* Def = GetCXXRecordDefinition(RD);
-      if (!Def)
-        return INTEROP_RETURN(nullptr);
-      auto& S = getSema();
-      clang::DeclarationName DName = &S.Context.Idents.get(name);
-      clang::LookupResult R(S, DName, clang::SourceLocation(),
-                            clang::Sema::LookupOrdinaryName,
-                            RedeclarationKind::NotForRedeclaration);
-      R.suppressDiagnostics();
-      S.LookupQualifiedName(R, Def);
-      if (R.empty())
-        return INTEROP_RETURN(nullptr);
-      R.resolveKind();
-      if (!R.isSingleResult())
-        return INTEROP_RETURN(nullptr);
-      return INTEROP_RETURN(R.getFoundDecl()->getCanonicalDecl());
-    }
+  // Redeclaration-style lookup stops at `Within` itself. Qualified name
+  // lookup also searches the bases of a class ([class.qual]) and the
+  // namespaces nominated by the using-directives of a namespace
+  // ([namespace.qual]). Retry accordingly. The scopes enclosing `Within`
+  // are not searched: N::x must not find a global x.
+  //
+  // The retry also runs when the fast path found several declarations.
+  // Unlike qualified lookup, it finds hidden friends, so a function with
+  // a hidden friend of the same name looks like an overload set to it.
+  if (Within) {
+    clang::DeclContext* LookupCtx = nullptr;
+    if (auto* RD = llvm::dyn_cast<clang::CXXRecordDecl>(Within))
+      LookupCtx = GetCXXRecordDefinition(RD);
+    else if (llvm::isa<clang::NamespaceDecl>(Within))
+      LookupCtx = Within->getPrimaryContext();
+    if (!LookupCtx)
+      return INTEROP_RETURN(nullptr);
+    auto& S = getSema();
+    clang::DeclarationName DName = &S.Context.Idents.get(name);
+    clang::LookupResult R(S, DName, clang::SourceLocation(),
+                          clang::Sema::LookupOrdinaryName,
+                          RedeclarationKind::NotForRedeclaration);
+    R.suppressDiagnostics();
+    S.LookupQualifiedName(R, LookupCtx);
+    if (R.empty())
+      return INTEROP_RETURN(nullptr);
+    R.resolveKind();
+    if (!R.isSingleResult())
+      return INTEROP_RETURN(nullptr);
+    return INTEROP_RETURN(R.getFoundDecl()->getCanonicalDecl());
   }
-
-  // Slow path: only when qualified lookup missed AND `Within` is a
-  // namespace whose enclosing chain carries at least one using-directive
-  // (the only reason qualified-vs-unqualified disagree at namespace
-  // DRef per [basic.lookup.unqual] vs [basic.lookup.qual]).
-  if (!Within || !llvm::isa<clang::NamespaceDecl>(Within) ||
-      !HasReachableUsingDirective(Within))
-    return INTEROP_RETURN(nullptr);
-  clang::DeclarationName DName = &getSema().Context.Idents.get(name);
-  ND = LookupUnqualified(getSema(), DName, Within);
-  if (ND && ND != (clang::NamedDecl*)-1)
-    return INTEROP_RETURN(ND->getCanonicalDecl());
 
   return INTEROP_RETURN(nullptr);
 }
@@ -3817,16 +3790,36 @@ intptr_t GetVariableOffset(compat::Interpreter& I, Decl* D,
     void* address = llvm::sys::DynamicLibrary::SearchForAddressOfSymbol(
         mangledName.c_str());
 
+    // Instantiate an available inline definition before a lookup falls back
+    // to the heavier library symbol resolution. Leave externally supplied
+    // template variables on the normal lookup path, including explicit
+    // instantiation declarations. This address request odr-uses this member,
+    // not the other member definitions.
+    if (!address && !VD->hasInit()) {
+      if (VarDecl* Def = VD->getDefinition(); Def && Def->hasInit()) {
+        VD = Def;
+      } else if (VarDecl* Pattern = VD->getTemplateInstantiationPattern()) {
+        const VarDecl* PatternDef = Pattern->getDefinition();
+        if (PatternDef &&
+            (PatternDef->isInline() || PatternDef->isConstexpr()) &&
+            VD->getTemplateSpecializationKindForInstantiation() !=
+                TSK_ExplicitInstantiationDeclaration) {
+          {
+            compat::SynthesizingCodeRAII RAII(&I);
+            I.getSema().InstantiateVariableDefinition(SourceLocation(), VD);
+          }
+          if (VarDecl* Def = VD->getDefinition())
+            VD = Def;
+        }
+      }
+    }
+
     // A const variable whose constant initializer is in the AST: serve the
     // evaluated value before the JIT lookup. This must stay *after* the
     // search in the loaded binaries above: a symbol that a binary does
     // export keeps its real address. A missed lookup falls through to the
     // symbol autoloader, which scans and parses every library on the
-    // search path (over a thousand file opens with ROOT, ~0.5 s), only to
-    // end up in the evaluate fallback below anyway: in-class initialized
-    // static members like TString::kNPOS are exported by no binary. Unlike
-    // that fallback, don't instantiate templates here, so no Sema work is
-    // added for variables the lookup would have found.
+    // search path, even for members that can be resolved from the AST.
     if (!address) {
       const VarDecl* InitVD = VD->hasInit() ? VD : VD->getDefinition();
       if (InitVD && InitVD->hasInit() &&
@@ -3843,7 +3836,22 @@ intptr_t GetVariableOffset(compat::Interpreter& I, Decl* D,
       }
     }
 
-    if (!address)
+    // Non-integral constexpr members (e.g. std::string_view) need real
+    // storage. Emit an available discardable-ODR definition before asking
+    // the JIT for its address, rather than searching libraries for a symbol
+    // whose definition is still deferred. The helper's transaction must
+    // commit before the lookup below.
+    bool EmittedBeforeLookup = false;
+    if (!address && VD->getDefinition() &&
+        !getInterpInfo(&I).MaterializedODRVariables.contains(
+            VD->getCanonicalDecl()) &&
+        C.GetGVALinkageForVariable(VD) == GVA_DiscardableODR)
+      EmittedBeforeLookup = EmitVariableViaOdrUse(I, VD);
+
+    // Leave the emitted definition to the final lookup below: inside an open
+    // transaction (e.g. ROOT's) it is not committed yet, so looking it up
+    // here would miss and invoke the autoloader.
+    if (!address && !EmittedBeforeLookup)
       address = I.getAddressOfGlobal(GD);
     if (!address) {
       if (!VD->hasInit()) {
@@ -3857,8 +3865,8 @@ intptr_t GetVariableOffset(compat::Interpreter& I, Decl* D,
         if (VarDecl* Def = VD->getDefinition()) {
           VD = Def;
         } else if (VD->getTemplateInstantiationPattern()) {
-          compat::SynthesizingCodeRAII RAII(&getInterp());
-          getSema().InstantiateVariableDefinition(SourceLocation(), VD);
+          compat::SynthesizingCodeRAII RAII(&I);
+          I.getSema().InstantiateVariableDefinition(SourceLocation(), VD);
           if (VarDecl* Inst = VD->getDefinition())
             VD = Inst;
         }
@@ -3872,7 +3880,7 @@ intptr_t GetVariableOffset(compat::Interpreter& I, Decl* D,
         }
       }
     }
-    if (!address) {
+    if (!address && !EmittedBeforeLookup) {
       auto Linkage = C.GetGVALinkageForVariable(VD);
       // Odr-use emission only for discardable-ODR entities (inline/constexpr
       // statics) — the class the used-list crash traced to. Internal-linkage
@@ -3890,6 +3898,8 @@ intptr_t GetVariableOffset(compat::Interpreter& I, Decl* D,
                                   "Failed to GetVariableOffset:");
       return 0;
     }
+    if (EmittedBeforeLookup)
+      getInterpInfo(&I).MaterializedODRVariables.insert(VD->getCanonicalDecl());
     return (intptr_t)jitTargetAddressToPointer<void*>(VDAorErr.get());
   }
 
@@ -7371,6 +7381,7 @@ void CodeComplete(std::vector<std::string>& Results, const char* code,
 int Undo(unsigned N) {
   INTEROP_TRACE(N);
   compat::SynthesizingCodeRAII RAII(&getInterp());
+  getInterpInfo().MaterializedODRVariables.clear();
 #ifdef CPPINTEROP_USE_CLING
   getInterp().unload(N);
   return INTEROP_RETURN(compat::Interpreter::kSuccess);
