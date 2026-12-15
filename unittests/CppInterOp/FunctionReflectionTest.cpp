@@ -2828,6 +2828,138 @@ TYPED_TEST(CPPINTEROP_TEST_MODE,
 }
 
 TYPED_TEST(CPPINTEROP_TEST_MODE,
+           FunctionReflection_BestOverloadFunctionMatchHiddenFriends) {
+  std::vector<Decl*> Decls;
+  std::string code = R"(
+  namespace HF {
+  struct ToB {};
+  struct B {
+    B(const ToB&) {}
+    friend bool operator==(const B&, const B&) { return true; }
+  };
+  struct ToW {};
+  template <typename T> struct W {
+    W() = default;
+    W(const ToW&) {}
+    friend bool operator==(const W&, const W&) { return true; }
+  };
+  W<int> w;
+  struct C {};
+  bool operator==(const C&, const C&) { return true; }
+  struct ToD {};
+  struct D {
+    D(const ToD&) {}
+    friend bool operator==(const D&, const D&) { return true; }
+  };
+  bool operator==(const D&, const D&);
+  struct ToR {};
+  struct R;
+  bool operator==(const R&, const R&);
+  struct R {
+    R(const ToR&) {}
+    friend bool operator==(const R&, const R&) { return true; }
+  };
+  struct ToBase {};
+  struct Base {
+    Base() = default;
+    Base(const ToBase&) {}
+    friend bool operator==(const Base&, const Base&) { return true; }
+  };
+  struct Derived : Base {};
+  template <typename T> struct Box {};
+  struct G {
+    template <typename T> G(const Box<T>&) {}
+    friend bool operator==(const G&, const G&) { return true; }
+  };
+  Box<G> bg;
+  struct ToTF {};
+  struct TF {
+    TF() = default;
+    TF(const ToTF&) {}
+    template <typename U> friend bool operator==(const TF&, const U&) {
+      return true;
+    }
+  };
+  struct Y {
+    friend bool operator==(const Y&, const Y&) { return true; }
+  };
+  struct X {
+    friend bool operator==(const Y&, const Y&);
+  };
+  struct O {
+    struct I {};
+    friend bool operator==(const I&, const I&) { return true; }
+  };
+  O::I oi;
+  struct ToF {};
+  struct F {
+    F(const ToF&) {}
+    friend bool operator==(const F&, const F&) { return true; }
+  };
+  }
+  )";
+  GetAllTopLevelDecls(code, Decls);
+
+  Cpp::DeclRef HF = Cpp::GetScope("HF");
+  std::vector<Cpp::FuncRef> operators;
+  Cpp::GetOperator(HF, Cpp::Operator::OP_EqualEqual, operators);
+  // One per function: the declarations of the operator== of D, of R and of Y
+  // (also declared in X) are each found once.
+  EXPECT_EQ(operators.size(), 11);
+
+  auto type = [&](const char* name) {
+    return Cpp::TemplateArgInfo(
+        Cpp::GetTypeFromScope(Cpp::GetNamed(name, HF)).data);
+  };
+  // The type of the first parameter of the best match, "" if there is none.
+  auto best = [&](const char* lhs, const char* rhs) -> std::string {
+    std::vector<Cpp::FuncRef> ambiguous_candidates;
+    Cpp::FuncRef fn = Cpp::BestOverloadFunctionMatch(
+        operators, {}, {type(lhs), type(rhs)}, ambiguous_candidates, true);
+    if (!fn)
+      return "";
+    return Cpp::GetTypeAsString(Cpp::GetFunctionArgType(fn, 0));
+  };
+
+  // Hidden friends are found when their class is an associated class of an
+  // argument, as through ADL.
+  EXPECT_EQ(best("B", "B"), "const HF::B &");
+  EXPECT_EQ(best("w", "w"), "const HF::W<int> &");
+  EXPECT_EQ(best("C", "C"), "const HF::C &");
+  // B is an associated class of one of the arguments.
+  EXPECT_EQ(best("B", "ToB"), "const HF::B &");
+  EXPECT_EQ(best("ToB", "B"), "const HF::B &");
+  // Base classes are associated classes.
+  EXPECT_EQ(best("Derived", "Derived"), "const HF::Base &");
+  // So are the classes of the template arguments.
+  EXPECT_EQ(best("bg", "bg"), "const HF::G &");
+  // Friend function templates.
+  EXPECT_EQ(best("TF", "C"), "const HF::TF &");
+  // The friend declaration in X is the most recent one, but the one in Y is
+  // found by ADL.
+  EXPECT_EQ(best("Y", "Y"), "const HF::Y &");
+  // The class of which a nested class is a member is an associated class.
+  EXPECT_EQ(best("oi", "oi"), "const HF::O::I &");
+
+  // Hidden friends are not visible for unrelated classes, even if these
+  // convert to the class of the friend: e.g. b == b does not compile for two
+  // ToB objects.
+  EXPECT_EQ(best("ToB", "ToB"), "");
+  EXPECT_EQ(best("ToW", "ToW"), "");
+  EXPECT_EQ(best("ToBase", "ToBase"), "");
+  EXPECT_EQ(best("ToTF", "C"), "");
+  // Friends also declared in the namespace, after or before, are visible.
+  EXPECT_EQ(best("ToD", "ToD"), "const HF::D &");
+  EXPECT_EQ(best("ToR", "ToR"), "const HF::R &");
+
+  // A later declaration in the namespace makes a hidden friend visible, also
+  // through a candidate found before that declaration.
+  EXPECT_EQ(best("ToF", "ToF"), "");
+  Cpp::Declare("namespace HF { bool operator==(const F&, const F&); }");
+  EXPECT_EQ(best("ToF", "ToF"), "const HF::F &");
+}
+
+TYPED_TEST(CPPINTEROP_TEST_MODE,
            FunctionReflection_BestOverloadFunctionMatch1) {
   std::vector<Decl*> Decls;
   std::string code = R"(

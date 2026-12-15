@@ -1235,6 +1235,12 @@ is the type of the object the function is called on, and the remaining
 entries are the call arguments. With \c is_operator set, the call is
 resolved as an operator call.
 
+For any call, as with argument-dependent lookup, a friend function declared
+only inside a class (a hidden friend, which \c GetOperator returns for a
+namespace) is only considered if that class is an associated class of one of
+the types in \c arg_types, including the type of the object for a member
+function call.
+
 \returns the best match, or nullptr if there is none. If the call is
 ambiguous, the best viable candidates are appended to
 \c ambiguous_candidates.}];
