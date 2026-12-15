@@ -39,8 +39,10 @@ runs:
 
     - name: Save PR Info on Windows systems
       if: runner.os == 'Windows'
-      shell: powershell
+      shell: pwsh
       run: |
+        # A program that fails stops the step, as `set -e` does in bash.
+        $PSNativeCommandUseErrorActionPreference = $true
         #can be found
         mkdir  ./pr
         echo "${{ github.event.number }}" > ./pr/NR
