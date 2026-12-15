@@ -25,6 +25,10 @@ jobs:
   build:
     name: ${{ matrix.name }}
     runs-on: ${{ matrix.os }}
+    # The organization runs five macOS jobs at a time, so one that hangs holds
+    # back every other one, here and in the other repositories, for the six
+    # hours GitHub allows. These rows take up to 11 minutes.
+    timeout-minutes: ${{ startsWith(matrix.os, 'macos') && 60 || 360 }}
     strategy:
       fail-fast: false
       matrix:

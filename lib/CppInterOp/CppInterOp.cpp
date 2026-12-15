@@ -82,6 +82,7 @@
 #include "llvm/ADT/APInt.h"
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/STLExtras.h"
+#include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/ADT/SmallString.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringExtras.h"
@@ -2990,8 +2991,41 @@ BestOverloadFunctionMatch(const std::vector<FuncRef>& candidates,
            !Args.empty();
   };
 
+  // Unlike Sema's lookups, DeclContext::lookup on a namespace (as used by
+  // GetOperator) also returns the friend functions declared only inside its
+  // classes (hidden friends), e.g. the operator== of every
+  // std::allocator<T> specialization. C++ finds them only through ADL, when
+  // the class declaring them is an associated class of an argument
+  // ([basic.lookup.argdep]); skip the others, since checking the conversions
+  // to all of them is expensive. The associated classes are only computed if
+  // there is a hidden friend.
+  std::optional<llvm::SmallPtrSet<const CXXRecordDecl*, 16>> AssociatedClasses;
+  auto IsHiddenFriendFoundByADL = [&](const Decl* D) {
+    if (D->getFriendObjectKind() != Decl::FOK_Undeclared)
+      return true;
+    if (!AssociatedClasses) {
+      // Namespaces is required by the Sema API but unused.
+      Sema::AssociatedNamespaceSet Namespaces;
+      Sema::AssociatedClassSet Classes;
+      S.FindAssociatedClassesAndNamespaces(Loc, Args, Namespaces, Classes);
+      AssociatedClasses.emplace();
+      for (const auto* RD : Classes)
+        AssociatedClasses->insert(RD->getCanonicalDecl());
+    }
+    for (const Decl* R = D->getMostRecentDecl(); R; R = R->getPreviousDecl()) {
+      if (R->getFriendObjectKind() != Decl::FOK_Undeclared)
+        return true;
+      const auto* RD = dyn_cast<CXXRecordDecl>(R->getLexicalDeclContext());
+      if (!RD || AssociatedClasses->count(RD->getCanonicalDecl()))
+        return true;
+    }
+    return false;
+  };
+
   for (auto i : candidates) {
     auto* Found = unwrap<Decl>(i);
+    if (!IsHiddenFriendFoundByADL(Found))
+      continue;
     auto FoundDeclAccessPair =
         DeclAccessPair::make(cast<NamedDecl>(Found), Found->getAccess());
     auto* D = UnwrapUsingShadowToFunction(Found);

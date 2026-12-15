@@ -61,10 +61,12 @@ runs:
 
     - name: Save Compiler on Windows Systems
       if: runner.os == 'Windows'
-      shell: powershell
+      shell: pwsh
       env:
         compiler: ${{ inputs.compiler }}
       run: |
+        # A program that fails stops the step, as `set -e` does in bash.
+        $PSNativeCommandUseErrorActionPreference = $true
         if ( "$env:compiler" -imatch "clang" )
         {
           $ver="$env:compiler".split("-")[1]
