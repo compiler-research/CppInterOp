@@ -1,7 +1,8 @@
 #include "Utils.h"
 
-#include "CppInterOp/CppInterOp.h"
+#include "../../lib/CppInterOp/Compatibility.h"
 #include "../../lib/CppInterOp/Unwrap.h"
+#include "CppInterOp/CppInterOp.h"
 
 #include "clang/AST/ASTContext.h"
 #include "clang/AST/DeclTemplate.h"
@@ -13,13 +14,25 @@
 #include <CppInterOp/CppInterOpTypes.h>
 #include <cstdint>
 #include <llvm/ADT/ArrayRef.h>
+#include <llvm/Config/llvm-config.h>
+#include <llvm/ExecutionEngine/Orc/Core.h>
+#include <llvm/ExecutionEngine/Orc/LLJIT.h>
+#include <llvm/ExecutionEngine/Orc/SymbolStringPool.h>
 #include <llvm/Support/Casting.h>
+#include <llvm/Support/Error.h>
 #include <llvm/Support/raw_ostream.h>
+
+// LLVM 23 split SymbolLookupSet out of Core.h.
+#if LLVM_VERSION_MAJOR > 22
+#include <llvm/ExecutionEngine/Orc/SymbolLookupSet.h>
+#endif
 
 #include "gtest/gtest.h"
 
 #include <array>
+#include <memory>
 #include <string>
+#include <utility>
 #include <vector>
 
 using namespace TestUtils;
@@ -4775,6 +4788,82 @@ TYPED_TEST(CPPINTEROP_TEST_MODE,
     ASSERT_TRUE(D) << Name;
     EXPECT_FALSE(Cpp::MakeFunctionCallable(Cpp::FuncRef(D.data))) << Name;
   }
+}
+
+namespace {
+// Counts the lookups of `Symbol` that reach the definition generators of a
+// JITDylib, i.e. that missed everything already defined. A failed lookup can
+// invoke ROOT's autoloader, which scans every library on its search path.
+class SymbolLookupRecorder final : public llvm::orc::DefinitionGenerator {
+  llvm::orc::SymbolStringPtr Symbol;
+  unsigned Misses = 0;
+
+public:
+  explicit SymbolLookupRecorder(llvm::orc::SymbolStringPtr Symbol)
+      : Symbol(std::move(Symbol)) {}
+
+  [[nodiscard]] unsigned getMisses() const { return Misses; }
+
+  llvm::Error
+  tryToGenerate(llvm::orc::LookupState&, llvm::orc::LookupKind,
+                llvm::orc::JITDylib&, llvm::orc::JITDylibLookupFlags,
+                const llvm::orc::SymbolLookupSet& Symbols) override {
+    for (const auto& Entry : Symbols)
+      if (Entry.first == Symbol)
+        ++Misses;
+    return llvm::Error::success();
+  }
+};
+} // namespace
+
+TYPED_TEST(CPPINTEROP_TEST_MODE,
+           FunctionReflection_JitCallTemplateInstantiationNoLookup) {
+#ifdef __EMSCRIPTEN__
+  GTEST_SKIP() << "This test observes native ORC symbol lookup";
+#endif
+  TestFixture::CreateInterpreter();
+  ASSERT_EQ(Cpp::Declare(R"(
+    #include <new>
+    template <typename T> T lookup_probe(T t) { return t + 1; }
+  )"),
+            0);
+
+  std::vector<Cpp::FuncRef> candidates;
+  Cpp::GetClassTemplatedMethods("lookup_probe", Cpp::GetGlobalScope(),
+                                candidates);
+  ASSERT_EQ(candidates.size(), 1U);
+  std::vector<Cpp::FuncRef> ambiguous_candidates;
+  Cpp::FuncRef probe = Cpp::BestOverloadFunctionMatch(
+      candidates, empty_templ_args, {Cpp::GetType("long").data},
+      ambiguous_candidates);
+  ASSERT_TRUE(probe);
+  const auto* FD = Cpp::unwrap<FunctionDecl>(probe);
+  ASSERT_FALSE(FD->isDefined());
+
+  std::string MangledName;
+  compat::maybeMangleDeclName(GlobalDecl(FD), MangledName);
+  auto* Jit = compat::getExecutionEngine(*Interp);
+  ASSERT_TRUE(Jit);
+  auto& Recorder = Jit->getMainJITDylib().addGenerator(
+      std::make_unique<SymbolLookupRecorder>(
+          Jit->mangleAndIntern(MangledName)));
+
+  // The pattern has a body, so the specialization is instantiated without
+  // first asking the JIT whether a binary provides it.
+  Cpp::JitCall callable = Cpp::MakeFunctionCallable(probe);
+  EXPECT_EQ(callable.getKind(), Cpp::JitCall::kGenericCall);
+  EXPECT_TRUE(FD->isDefined());
+  EXPECT_EQ(Recorder.getMisses(), 0U);
+
+  // With the out-of-process JIT the function runs in another process and can't
+  // be called from here.
+  if (TypeParam::isOutOfProcess)
+    return;
+  long arg = 41;
+  long result = 0;
+  std::array<void*, 1> args = {&arg};
+  callable.Invoke(&result, {args.data(), /*args_size=*/1});
+  EXPECT_EQ(result, 42);
 }
 
 TYPED_TEST(CPPINTEROP_TEST_MODE,
