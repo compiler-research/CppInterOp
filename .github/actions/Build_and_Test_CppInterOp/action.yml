@@ -654,7 +654,7 @@ runs:
         & "C:\Program Files\7-Zip\7z.exe" x "firefox-setup.exe"
         if ($LASTEXITCODE -gt 1) { exit $LASTEXITCODE }
         $PSNativeCommandUseErrorActionPreference = $true
-        $env:PATH="$PWD\core;$PWD\chrome-win;$env:PATH"
+        $env:PATH="$PWD\core;$PWD\chrome-win64;$env:PATH"
         echo "PATH=$env:PATH"
         echo "PATH=$env:PATH" >> $env:GITHUB_ENV
         echo "Running CppInterOpTests in Firefox"
