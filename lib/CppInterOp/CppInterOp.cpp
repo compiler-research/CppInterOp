@@ -3000,9 +3000,9 @@ BestOverloadFunctionMatch(const std::vector<FuncRef>& candidates,
   // to all of them is expensive. The associated classes are only computed if
   // there is a hidden friend.
   std::optional<llvm::SmallPtrSet<const CXXRecordDecl*, 16>> AssociatedClasses;
-  auto IsHiddenFriendNotFoundByADL = [&](const Decl* D) {
+  auto IsHiddenFriendFoundByADL = [&](const Decl* D) {
     if (D->getFriendObjectKind() != Decl::FOK_Undeclared)
-      return false;
+      return true;
     if (!AssociatedClasses) {
       // Namespaces is required by the Sema API but unused.
       Sema::AssociatedNamespaceSet Namespaces;
@@ -3014,17 +3014,17 @@ BestOverloadFunctionMatch(const std::vector<FuncRef>& candidates,
     }
     for (const Decl* R = D->getMostRecentDecl(); R; R = R->getPreviousDecl()) {
       if (R->getFriendObjectKind() != Decl::FOK_Undeclared)
-        return false;
+        return true;
       const auto* RD = dyn_cast<CXXRecordDecl>(R->getLexicalDeclContext());
       if (!RD || AssociatedClasses->count(RD->getCanonicalDecl()))
-        return false;
+        return true;
     }
-    return true;
+    return false;
   };
 
   for (auto i : candidates) {
     auto* Found = unwrap<Decl>(i);
-    if (IsHiddenFriendNotFoundByADL(Found))
+    if (!IsHiddenFriendFoundByADL(Found))
       continue;
     auto FoundDeclAccessPair =
         DeclAccessPair::make(cast<NamedDecl>(Found), Found->getAccess());
