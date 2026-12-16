@@ -359,7 +359,7 @@ inline bool detectNVPTXArch(std::string& Arch) {
 }
 
 #if LLVM_VERSION_MAJOR > 21
-/// Directory containing libclangCppInterOp itself, derived via
+/// Directory containing libCppInterOp itself, derived via
 /// `dladdr` of an in-library function pointer. Returns empty when the
 /// platform has no self-DSO discovery (Windows -- a `GetModuleHandleEx`
 /// port can be added when Windows OOP support arrives).
@@ -380,7 +380,7 @@ inline std::string findOwnLibraryDir() {
 /// Wire CppInterOp's bundled OOP runtime parts into `B`. Probes a
 /// layered list of candidate directories, in priority order:
 ///   1. `$CPPINTEROP_RUNTIME_DIR` -- sysadmin override.
-///   2. `<dir of libclangCppInterOp>/cppinterop-rt` -- relocatable, follows
+///   2. `<dir of libCppInterOp>/cppinterop-rt` -- relocatable, follows
 ///      the .so wherever a package manager moved it.
 ///   3. `CPPINTEROP_RUNTIME_BUILD_DIR` -- in-tree test runs.
 ///   4. `CPPINTEROP_RUNTIME_INSTALL_DIR` -- baked install path; last

@@ -146,7 +146,7 @@ TEST(DispatchSmokeTest, GetVersion) {
 
 // --- C API through dlsym ---
 // The cppinterop_* functions are extern "C" symbols exported from
-// libclangCppInterOp. A real C consumer would dlopen the library and
+// libCppInterOp. A real C consumer would dlopen the library and
 // dlsym them directly — that is what these tests verify. They open a
 // separate handle (RTLD_LOCAL) to prove the symbols are accessible
 // without linking the library.
