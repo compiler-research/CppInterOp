@@ -27,7 +27,7 @@ jobs:
       matrix:
         # arch + wasm shape mirror emscripten.yml's matrix (see comment there).
         include:
-          - { name: osx26-arm-emscr-llvm23, os: macos-26, arch: arm64, clang-runtime: '23', wasm: 'true' }
+          - { name: ubu24-arm-emscr-llvm23, os: ubuntu-24.04-arm, arch: arm64, clang-runtime: '23', wasm: 'true' }
 
     steps:
     - uses: actions/checkout@v6
