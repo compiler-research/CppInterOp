@@ -8,6 +8,7 @@
 #include "clang/Sema/Lookup.h"
 #include "clang/Sema/Sema.h"
 
+#include "llvm/Config/llvm-config.h"
 #include "llvm/Support/FileSystem.h"
 #include "llvm/TargetParser/Triple.h"
 
@@ -42,6 +43,19 @@ bool HasRuntimeModulemaps() {
   return false;
 #else
   return true;
+#endif
+}
+
+bool HasOutOfProcessRuntime() {
+#if LLVM_VERSION_MAJOR > 21 && !defined(_WIN32) &&                             \
+    !defined(CPPINTEROP_OOP_DISABLED)
+  static const bool Found = [] {
+    clang::IncrementalExecutorBuilder B;
+    return compat::configureBundledOOPRuntime(B);
+  }();
+  return Found;
+#else
+  return false;
 #endif
 }
 }

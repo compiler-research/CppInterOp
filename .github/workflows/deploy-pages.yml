@@ -81,7 +81,7 @@ jobs:
       shell: bash -l {0}
       run: |
         micromamba activate CppInterOp-wasm
-        git clone --depth=1 --branch cppinterop-v2.0 https://github.com/compiler-research/xeus-cpp.git
+        git clone --depth=1 https://github.com/compiler-research/xeus-cpp.git
         cd ./xeus-cpp
         mkdir build
         cd build
