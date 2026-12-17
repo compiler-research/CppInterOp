@@ -15,3 +15,7 @@ build:
     - libclang-21-dev
     - llvm-21-dev
     - llvm-21-tools
+    - jq
+    - zstd
+    - pigz
+    - ninja-build
