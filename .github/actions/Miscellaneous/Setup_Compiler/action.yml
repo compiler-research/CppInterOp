@@ -1,5 +1,5 @@
 name: 'Setup Compiler'
-description: 'This PR sets up the compiler for the job'
+description: 'This PR sets up the compiler for the job, if not found in the cache'
 
 # `${{ matrix.* }}` is reliably available inside composite-action steps
 # only on github-hosted runners; nektos/act does not propagate the
@@ -15,27 +15,34 @@ inputs:
 runs:
   using: composite
   steps:
+    - name: Restore Compiler Cache
+      id: restore-cache
+      uses: actions/cache/restore@v6
+      with:
+        path: |
+          /var/cache/apt/archives
+          /var/lib/apt/lists
+          ~/Library/Caches/Homebrew
+          ~/AppData/Local/Chocolatey
+        key: ${{ runner.os }}-compiler-${{ inputs.compiler }}-${{ hashFiles('**/CMakeLists.txt') }}
+
 
     - name: Setup Compiler on MacOS
-      if: runner.os == 'macOS'
+      if: runner.os == 'macOS' && steps.restore-cache.outputs.cache-hit != 'true'
       shell: bash
       run: |
         vers="${compiler#*-}"
         if [[ "${compiler}" == *"gcc"* ]]; then
           brew install "gcc@$vers"
-          echo "CC=gcc-${vers}" >> $GITHUB_ENV
-          echo "CXX=g++-${vers}" >> $GITHUB_ENV
         else
           brew list llvm@21 &>/dev/null || brew install llvm@21
-          echo "CC=$(brew --prefix llvm@21)/bin/clang" >> $GITHUB_ENV
-          echo "CXX=$(brew --prefix llvm@21)/bin/clang++" >> $GITHUB_ENV
         fi
         echo "SDKROOT=$(xcrun --sdk macosx --show-sdk-path)" >> $GITHUB_ENV
       env:
         compiler: ${{ inputs.compiler }}
 
     - name: Setup Compiler on Linux
-      if: runner.os == 'Linux'
+      if: runner.os == 'Linux' && steps.restore-cache.outputs.cache-hit != 'true'
       shell: bash
       run: |
         # https://www.gnu.org/software/bash/manual/html_node/Shell-Parameter-Expansion.html
@@ -44,8 +51,6 @@ runs:
         sudo apt-get update
         if [[ "${compiler}" == *"gcc"* ]]; then
           sudo apt-get install -y gcc-${vers} g++-${vers} lld
-          echo "CC=gcc-${vers}" >> $GITHUB_ENV
-          echo "CXX=g++-${vers}" >> $GITHUB_ENV
         else
           if ! sudo apt install -y clang-${vers}; then
             curl https://apt.llvm.org/llvm-snapshot.gpg.key | sudo apt-key add -
@@ -53,8 +58,6 @@ runs:
             sudo apt-get update
             sudo apt-get install -y clang-${vers}
           fi
-          echo "CC=clang-${vers}" >> $GITHUB_ENV
-          echo "CXX=clang++-${vers}" >> $GITHUB_ENV
         fi
       env:
         compiler: ${{ inputs.compiler }}
@@ -64,15 +67,18 @@ runs:
       shell: pwsh
       env:
         compiler: ${{ inputs.compiler }}
+        CACHE_HIT: ${{ steps.restore-cache.outputs.cache-hit }
       run: |
         # A program that fails stops the step, as `set -e` does in bash.
         $PSNativeCommandUseErrorActionPreference = $true
         if ( "$env:compiler" -imatch "clang" )
         {
-          $ver="$env:compiler".split("-")[1]
-          choco install llvm --version=$ver --no-progress -my
-          clang --version
-          #
+          if ( "$env:CACHE_HIT" -ne "true" )
+          {
+            $ver="$env:compiler".split("-")[1]
+            choco install llvm --version=$ver --no-progress -my
+            clang --version
+          }
           $env:CC="clang"
           $env:CXX="clang++"
           echo "CC=clang" >> $env:GITHUB_ENV
@@ -87,3 +93,44 @@ runs:
           echo "Unsupported compiler - fix YAML file"
         }
 
+    - name: Export Environment Variables on Cache Hit (Unix Like)
+      if: runner.os == 'Linux' || runner.os == 'macOS'
+      shell: bash
+      run: |
+        vers="${compiler#*-}"
+        if [[ "${runner.os}" == "macOS" ]]; then
+          if [[ "${compiler}" == *"gcc"* ]]; then
+            echo "CC=gcc-${vers}" >> $GITHUB_ENV
+            echo "CXX=g++-${vers}" >> $GITHUB_ENV
+          else
+            echo "CC=$(brew --prefix llvm@21)/bin/clang" >> $GITHUB_ENV
+            echo "CXX=$(brew --prefix llvm@21)/bin/clang++" >> $GITHUB_ENV
+          fi
+          echo "SDKROOT=$(xcrun --sdk macosx --show-sdk-path)" >> $GITHUB_ENV
+        elif [[ "${runner.os}" == "Linux" ]]; then
+          if [[ "${compiler}" == *"gcc"* ]]; then
+            echo "CC=gcc-${vers}" >> $GITHUB_ENV
+            echo "CXX=g++-${vers}" >> $GITHUB_ENV
+          else
+            echo "CC=clang-${vers}" >> $GITHUB_ENV
+            echo "CXX=clang++-${vers}" >> $GITHUB_ENV
+          fi
+        elif [[ "${runner.os}" == "Windows" ]]; then
+          if [[ "${compiler}" -imatch "clang" ]]; then
+            echo "CC=clang" >> $GITHUB_ENV
+            echo "CXX=clang++" >> $GITHUB_ENV
+          fi
+        fi
+      env:
+        compiler: ${{ inputs.compiler }}
+
+    - name: Save Compiler Cache
+      if: steps.restore-cache.outputs.cache-hit != 'true'
+      uses: actions/cache/save@v6
+      with:
+        path: |
+          /var/cache/apt/archives
+          /var/lib/apt/lists
+          ~/Library/Caches/Homebrew
+          ~/AppData/Local/Chocolatey
+        key: ${{ steps.restore-cache.outputs.cache-primary-key || format('{0}-compiler-{1}-{2}', runner.os, inputs.compiler, hashFiles('**/CMakeLists.txt')) }}
