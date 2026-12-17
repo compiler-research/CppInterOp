@@ -2928,6 +2928,9 @@ BestOverloadFunctionMatch(const std::vector<FuncRef>& candidates,
   auto& C = S.getASTContext();
 
   compat::SynthesizingCodeRAII RAII(&getInterp());
+  // Errors from Sema calls outside an input would fail the next one; reset
+  // them before the synthesized code is committed.
+  compat::DiagnosticsEngineRAII DiagsRAII(S.getDiagnostics());
 
   // The overload resolution interfaces in Sema require a list of expressions.
   // However, unlike handwritten C++, we do not always have a expression.
