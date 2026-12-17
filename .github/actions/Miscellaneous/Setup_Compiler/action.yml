@@ -99,7 +99,7 @@ runs:
       run: |
         vers="${compiler#*-}"
 
-        if [[ "${runner.os}" == "macOS" ]]; then
+        if [[ "${RUNNER_OS}" == "macOS" ]]; then
           if [[ "${compiler}" == *"gcc"* ]]; then
             echo "CC=gcc-${vers}" >> "$GITHUB_ENV"
             echo "CXX=g++-${vers}" >> "$GITHUB_ENV"
@@ -110,7 +110,7 @@ runs:
 
           echo "SDKROOT=$(xcrun --sdk macosx --show-sdk-path)" >> "$GITHUB_ENV"
 
-        elif [[ "${runner.os}" == "Linux" ]]; then
+        elif [[ "${RUNNER_OS}" == "Linux" ]]; then
           if [[ "${compiler}" == *"gcc"* ]]; then
             echo "CC=gcc-${vers}" >> "$GITHUB_ENV"
             echo "CXX=g++-${vers}" >> "$GITHUB_ENV"
