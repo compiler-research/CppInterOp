@@ -67,7 +67,7 @@ runs:
       shell: pwsh
       env:
         compiler: ${{ inputs.compiler }}
-        CACHE_HIT: ${{ steps.restore-cache.outputs.cache-hit }
+        CACHE_HIT: ${{ steps.restore-cache.outputs.cache-hit }}
       run: |
         # A program that fails stops the step, as `set -e` does in bash.
         $PSNativeCommandUseErrorActionPreference = $true
