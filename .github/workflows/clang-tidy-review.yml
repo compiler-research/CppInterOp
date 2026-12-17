@@ -22,7 +22,7 @@ jobs:
         id: review
         with:
           build_dir: build
-          apt_packages: cmake,wget,lsb-release,software-properties-common,gnupg
+          apt_packages: cmake,wget,lsb-release,software-properties-common,gnupg,zlib1g-dev
           split_workflow: true
           config_file: .clang-tidy
           cmake_command: >
