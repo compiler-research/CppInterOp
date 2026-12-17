@@ -98,27 +98,25 @@ runs:
       shell: bash
       run: |
         vers="${compiler#*-}"
+
         if [[ "${runner.os}" == "macOS" ]]; then
           if [[ "${compiler}" == *"gcc"* ]]; then
-            echo "CC=gcc-${vers}" >> $GITHUB_ENV
-            echo "CXX=g++-${vers}" >> $GITHUB_ENV
+            echo "CC=gcc-${vers}" >> "$GITHUB_ENV"
+            echo "CXX=g++-${vers}" >> "$GITHUB_ENV"
           else
-            echo "CC=$(brew --prefix llvm@21)/bin/clang" >> $GITHUB_ENV
-            echo "CXX=$(brew --prefix llvm@21)/bin/clang++" >> $GITHUB_ENV
+            echo "CC=$(brew --prefix llvm@21)/bin/clang" >> "$GITHUB_ENV"
+            echo "CXX=$(brew --prefix llvm@21)/bin/clang++" >> "$GITHUB_ENV"
           fi
-          echo "SDKROOT=$(xcrun --sdk macosx --show-sdk-path)" >> $GITHUB_ENV
+
+          echo "SDKROOT=$(xcrun --sdk macosx --show-sdk-path)" >> "$GITHUB_ENV"
+
         elif [[ "${runner.os}" == "Linux" ]]; then
           if [[ "${compiler}" == *"gcc"* ]]; then
-            echo "CC=gcc-${vers}" >> $GITHUB_ENV
-            echo "CXX=g++-${vers}" >> $GITHUB_ENV
+            echo "CC=gcc-${vers}" >> "$GITHUB_ENV"
+            echo "CXX=g++-${vers}" >> "$GITHUB_ENV"
           else
-            echo "CC=clang-${vers}" >> $GITHUB_ENV
-            echo "CXX=clang++-${vers}" >> $GITHUB_ENV
-          fi
-        elif [[ "${runner.os}" == "Windows" ]]; then
-          if [[ "${compiler}" -imatch "clang" ]]; then
-            echo "CC=clang" >> $GITHUB_ENV
-            echo "CXX=clang++" >> $GITHUB_ENV
+            echo "CC=clang-${vers}" >> "$GITHUB_ENV"
+            echo "CXX=clang++-${vers}" >> "$GITHUB_ENV"
           fi
         fi
       env:
