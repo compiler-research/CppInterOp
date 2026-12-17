@@ -6908,8 +6908,9 @@ ObjectRef Allocate(DeclRef DRef, size_t count) {
 
 void Deallocate(DeclRef DRef, ObjectRef address, size_t count) {
   INTEROP_TRACE(DRef, address, count);
-  size_t bytes = Cpp::SizeOf(DRef) * count;
-  ::operator delete(address.data, bytes);
+  // Allocate uses the unsized operator new. The sized operator delete exists
+  // only with sized deallocation, which Clang before 19 does not enable.
+  ::operator delete(address.data);
   return INTEROP_VOID_RETURN();
 }
 
