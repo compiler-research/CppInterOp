@@ -220,7 +220,6 @@ GetInterpreters(bool SetCrashHandler = true) {
     if (getenv("CPPINTEROP_LOG") != nullptr)
       CppInterOp::Tracing::InitTracing();
 
-    
     // Initialize all targets (required for device offloading)
     llvm::InitializeAllTargetInfos();
     llvm::InitializeAllTargets();
