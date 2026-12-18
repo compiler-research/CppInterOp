@@ -55,10 +55,6 @@ command = 'mkdir {0}/build; cd {0}/build; cmake ../ -DClang_DIR=/usr/lib/llvm-21
          -DCPPINTEROP_INCLUDE_DOCS=ON'.format(CPPINTEROP_ROOT)
 command_emscripten = r"""
 set -e
-
-wget -v https://github.com/Kitware/CMake/releases/download/v4.4.6/cmake-4.4.6-linux-x86_64.tar.gz
-pigz -dc cmake-4.4.6-linux-x86_64.tar.gz | tar -xvf -
-export PATH="$PWD/cmake-4.4.6-linux-x86_64/bin/:$PATH"
  
 cd ../../;
 curl -L https://micro.mamba.pm/api/micromamba/linux-64/latest | tar -xvj bin/micromamba;
