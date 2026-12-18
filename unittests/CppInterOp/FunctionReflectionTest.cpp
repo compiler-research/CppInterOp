@@ -3372,6 +3372,36 @@ TYPED_TEST(CPPINTEROP_TEST_MODE,
             "void consume(B0)");
 }
 
+// An error that Clang reports during a match must not fail what comes after it.
+TYPED_TEST(CPPINTEROP_TEST_MODE,
+           FunctionReflection_BestOverloadFunctionMatch_ErrorDoesNotStick) {
+  std::vector<const char*> interpreter_args = {"-ftemplate-depth=16"};
+  TestFixture::CreateInterpreter(interpreter_args);
+  ASSERT_EQ(Cpp::Declare(R"(
+    template <int N> struct Deep { static constexpr int v = Deep<N + 1>::v; };
+    template <class T, int N = Deep<sizeof(T)>::v> int too_deep(T);
+    template <class T> int fine(T);
+  )"),
+            0);
+  std::vector<Cpp::TemplateArgInfo> args = {Cpp::GetType("int").data};
+  std::vector<Cpp::FuncRef> too_deep;
+  std::vector<Cpp::FuncRef> fine;
+  std::vector<Cpp::FuncRef> ambiguous;
+  Cpp::GetClassTemplatedMethods("too_deep", Cpp::GetGlobalScope(), too_deep);
+  Cpp::GetClassTemplatedMethods("fine", Cpp::GetGlobalScope(), fine);
+
+  // Capture the error: on Windows, MSBuild fails the test step for an
+  // error-like line in its output.
+  // What the too_deep match returns does not matter, only its error.
+  testing::internal::CaptureStderr();
+  Cpp::BestOverloadFunctionMatch(too_deep, {}, args, ambiguous);
+  EXPECT_TRUE(Cpp::BestOverloadFunctionMatch(fine, {}, args, ambiguous));
+  Cpp::BestOverloadFunctionMatch(too_deep, {}, args, ambiguous);
+  std::string err = testing::internal::GetCapturedStderr();
+  EXPECT_NE(err.find("maximum depth"), std::string::npos);
+  EXPECT_EQ(Cpp::Declare("int after_too_deep = 1;"), 0);
+}
+
 TYPED_TEST(CPPINTEROP_TEST_MODE,
            FunctionReflection_BestOverloadFunctionMatch_CandidateKinds) {
   std::vector<Decl*> Decls;
