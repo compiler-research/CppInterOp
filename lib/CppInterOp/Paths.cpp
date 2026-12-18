@@ -290,17 +290,19 @@ bool SplitPaths(llvm::StringRef PathStr,
           if (Verbose) {
             // Exiting early, but still log all non-existent paths that we have
             LogNonExistentDirectory(Split.first);
-            while (!Split.second.empty()) {
-              Split = PathStr.split(Delim);
-              if (llvm::sys::fs::is_directory(Split.first)) {
-                LLVM_DEBUG(dbgs() << "  ignoring directory that exists \""
-                                  << Split.first << "\"\n");
-              } else
-                LogNonExistentDirectory(Split.first);
-              Split = Split.second.split(Delim);
+            llvm::StringRef Rest = Split.second;
+            while (!Rest.empty()) {
+              auto Next = Rest.split(Delim);
+              if (!Next.first.empty()) {
+                if (llvm::sys::fs::is_directory(Next.first)) {
+                  LLVM_DEBUG(dbgs() << "  ignoring directory that exists \""
+                                    << Next.first << "\"\n");
+                } else {
+                  LogNonExistentDirectory(Next.first);
+                }
+              }
+              Rest = Next.second;
             }
-            if (!llvm::sys::fs::is_directory(Split.first))
-              LogNonExistentDirectory(Split.first);
           }
           return false;
         } else if (Mode == kAllowNonExistent)

@@ -164,6 +164,37 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, DynamicLibraryManager_LoadFailureReason) {
   EXPECT_FALSE(llvm::sys::fs::remove(BadLib));
 }
 
+TYPED_TEST(CPPINTEROP_TEST_MODE, DynamicLibraryManager_LookupEdgeCases) {
+#ifdef __EMSCRIPTEN__
+  GTEST_SKIP() << "Test not intended for Emscripten builds";
+#endif
+  if (TypeParam::isOutOfProcess)
+    GTEST_SKIP() << "Test fails for OOP JIT builds";
+
+  ASSERT_TRUE(TestFixture::CreateInterpreter());
+
+  // Empty stem and stems crossing SmallString<512>'s inline capacity (510+)
+  // must not trigger iterator invalidation or out-of-bounds reads.
+  EXPECT_EQ(Cpp::LookupLibrary(""), "");
+  EXPECT_EQ(Cpp::LookupLibrary(std::string(510, 'a').c_str()), "");
+  EXPECT_EQ(Cpp::LookupLibrary(std::string(600, 'a').c_str()), "");
+
+#ifndef _WIN32
+  std::string PathToTestSharedLib = ResolveTestSharedLibPath();
+  if (!PathToTestSharedLib.empty()) {
+    ASSERT_TRUE(
+        Cpp::LoadLibrary(PathToTestSharedLib.c_str(), /*lookup=*/false));
+    llvm::SmallString<256> LinkPath;
+    llvm::sys::fs::createUniquePath("cppinterop-symlink-%%%%%%.so", LinkPath,
+                                    /*MakeAbsolute=*/true);
+    if (!llvm::sys::fs::create_link(PathToTestSharedLib, LinkPath)) {
+      EXPECT_TRUE(Cpp::LoadLibrary(LinkPath.c_str(), /*lookup=*/false));
+      (void)llvm::sys::fs::remove(LinkPath);
+    }
+  }
+#endif
+}
+
 TYPED_TEST(CPPINTEROP_TEST_MODE, DynamicLibraryManager_BasicSymbolLookup) {
 #ifndef __EMSCRIPTEN__
   GTEST_SKIP() << "This test is only intended for Emscripten builds.";

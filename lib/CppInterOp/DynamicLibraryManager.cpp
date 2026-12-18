@@ -219,10 +219,8 @@ std::string DynamicLibraryManager::lookupLibMaybeAddExt(
   if (foundDyLib.empty()) {
     // Add DyLib extension:
     SmallString<512> filenameWithExt(libStem);
+    const size_t StemSize = filenameWithExt.size();
 #if defined(LLVM_ON_UNIX)
-#ifdef __APPLE__
-    SmallString<512>::iterator IStemEnd = filenameWithExt.end() - 1;
-#endif
     static const char* DyLibExt = ".so";
 #elif defined(_WIN32)
     static const char* DyLibExt = ".dll";
@@ -233,10 +231,12 @@ std::string DynamicLibraryManager::lookupLibMaybeAddExt(
     foundDyLib = lookupLibInPaths(filenameWithExt, RPath, RunPath, libLoader);
 #ifdef __APPLE__
     if (foundDyLib.empty()) {
-      filenameWithExt.erase(IStemEnd + 1, filenameWithExt.end());
+      filenameWithExt.resize(StemSize);
       filenameWithExt += ".dylib";
       foundDyLib = lookupLibInPaths(filenameWithExt, RPath, RunPath, libLoader);
     }
+#else
+    (void)StemSize;
 #endif
   }
 
@@ -383,8 +383,11 @@ DynamicLibraryManager::loadLibrary(StringRef libStem, bool permanent,
 
   std::pair<DyLibs::iterator, bool> insRes = m_DyLibs.insert(
       std::pair<DyLibHandle, std::string>(dyLibHandle, canonicalLoadedLib));
-  if (!insRes.second)
+  if (!insRes.second) {
+    std::string closeErr;
+    platform::DLClose(dyLibHandle, &closeErr);
     return kLoadLibAlreadyLoaded;
+  }
   m_LoadedLibraries.insert(canonicalLoadedLib);
   return kLoadLibSuccess;
 #undef DEBUG_TYPE
@@ -443,6 +446,9 @@ void DynamicLibraryManager::dump(llvm::raw_ostream* S /*= nullptr*/) const {
 static bool IsDLL(llvm::StringRef headers) {
   using namespace llvm::support::endian;
 
+  if (headers.size() < 0x3c + sizeof(uint32_t)) {
+    return false;
+  }
   uint32_t headeroffset = read32le(headers.data() + 0x3c);
   auto peheader = headers.substr(headeroffset, 24);
   if (peheader.size() != 24) {

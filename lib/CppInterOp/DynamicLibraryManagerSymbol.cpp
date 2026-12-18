@@ -24,6 +24,7 @@
 #include "llvm/Object/ObjectFile.h"
 #include "llvm/Support/Debug.h"
 #include "llvm/Support/DynamicLibrary.h"
+#include "llvm/Support/Endian.h"
 #include "llvm/Support/Error.h"
 #include "llvm/Support/FileSystem.h"
 #include "llvm/Support/Format.h"
@@ -33,7 +34,9 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <list>
+#include <optional>
 #include <string>
 #include <unordered_set>
 #include <vector>
@@ -273,8 +276,8 @@ static inline StringRef cached_readlink(const char* pathname) {
 
   // If result not in cache - call system function and cache result
   char buf[PATH_MAX];
-  ssize_t len;
-  if ((len = readlink(pathname, buf, sizeof(buf))) != -1) {
+  ssize_t len = readlink(pathname, buf, sizeof(buf) - 1);
+  if (len != -1) {
     buf[len] = '\0';
     std::string s(buf);
     readlink_cache.insert(std::pair<StringRef, std::string>(pathname, s));
@@ -317,16 +320,19 @@ std::string cached_realpath(StringRef path, StringRef base_path = "",
   SmallVector<StringRef, 16> p;
 
   // Relative or absolute path
+  StringRef work_path = path;
   if (relative_path) {
     if (is_base_path_real) {
       result.assign(base_path);
     } else {
-      if (path[0] == '~' &&
-          (path.size() == 1 || llvm::sys::path::is_separator(path[1]))) {
+      if (work_path[0] == '~' &&
+          (work_path.size() == 1 ||
+           llvm::sys::path::is_separator(work_path[1]))) {
         static SmallString<128> home;
         if (home.str().empty())
           llvm::sys::path::home_directory(home);
         StringRef(home).split(p, sep, /*MaxSplit*/ -1, /*KeepEmpty*/ false);
+        work_path = work_path.drop_front(1);
       } else if (base_path.empty()) {
         static SmallString<256> current_path;
         if (current_path.str().empty())
@@ -338,7 +344,7 @@ std::string cached_realpath(StringRef path, StringRef base_path = "",
       }
     }
   }
-  path.split(p, sep, /*MaxSplit*/ -1, /*KeepEmpty*/ false);
+  work_path.split(p, sep, /*MaxSplit*/ -1, /*KeepEmpty*/ false);
 
   // Handle path list items
   for (auto item : p) {
@@ -359,15 +365,24 @@ std::string cached_realpath(StringRef path, StringRef base_path = "",
     mode_t st_mode = cached_lstat(result.c_str());
     if (S_ISLNK(st_mode)) {
       StringRef symlink = cached_readlink(result.c_str());
+      std::string resolved;
       if (llvm::sys::path::is_relative(symlink)) {
         result.resize(old_size);
-        result = cached_realpath(symlink, result, true, symlooplevel - 1);
+        resolved = cached_realpath(symlink, result, true, symlooplevel - 1);
       } else {
-        result = cached_realpath(symlink, "", true, symlooplevel - 1);
+        resolved = cached_realpath(symlink, "", true, symlooplevel - 1);
       }
+      if (resolved.empty()) {
+        if (!relative_path)
+          cache.insert(std::pair<StringRef, std::pair<std::string, int>>(
+              path, std::pair<std::string, int>("", errno)));
+        return "";
+      }
+      result = resolved;
     } else if (st_mode == 0) {
-      cache.insert(std::pair<StringRef, std::pair<std::string, int>>(
-          path, std::pair<std::string, int>("", ENOENT)));
+      if (!relative_path)
+        cache.insert(std::pair<StringRef, std::pair<std::string, int>>(
+            path, std::pair<std::string, int>("", ENOENT)));
       errno = ENOENT;
       return "";
     }
@@ -375,8 +390,9 @@ std::string cached_realpath(StringRef path, StringRef base_path = "",
 #else
   llvm::sys::fs::real_path(path, result);
 #endif
-  cache.insert(std::pair<StringRef, std::pair<std::string, int>>(
-      path, std::pair<std::string, int>(result.str().str(), errno)));
+  if (!relative_path)
+    cache.insert(std::pair<StringRef, std::pair<std::string, int>>(
+        path, std::pair<std::string, int>(result.str().str(), errno)));
   return result.str().str();
 }
 
@@ -389,13 +405,26 @@ static Expected<StringRef> getDynamicStrTab(const ELFFile<ELFT>* Elf) {
   if (!DynamicEntriesOrError)
     return DynamicEntriesOrError.takeError();
 
+  const uint8_t* StrTabPtr = nullptr;
+  std::optional<uint64_t> StrTabSize;
   for (const typename ELFT::Dyn& Dyn : *DynamicEntriesOrError) {
     if (Dyn.d_tag == ELF::DT_STRTAB) {
       auto MappedAddrOrError = Elf->toMappedAddr(Dyn.getPtr());
       if (!MappedAddrOrError)
         return MappedAddrOrError.takeError();
-      return StringRef(reinterpret_cast<const char*>(*MappedAddrOrError));
+      StrTabPtr = *MappedAddrOrError;
+    } else if (Dyn.d_tag == ELF::DT_STRSZ) {
+      StrTabSize = Dyn.getVal();
     }
+  }
+  if (StrTabPtr) {
+    if (StrTabPtr < Elf->base() || StrTabPtr >= Elf->end())
+      return createError("dynamic string table out of bounds");
+    const size_t Avail = static_cast<size_t>(Elf->end() - StrTabPtr);
+    const size_t Len =
+        StrTabSize ? static_cast<size_t>(std::min<uint64_t>(*StrTabSize, Avail))
+                   : Avail;
+    return StringRef(reinterpret_cast<const char*>(StrTabPtr), Len);
   }
 
   // If the dynamic segment is not present, we fall back on the sections.
@@ -411,11 +440,31 @@ static Expected<StringRef> getDynamicStrTab(const ELFFile<ELFT>* Elf) {
   return createError("dynamic string table not found");
 }
 
+static std::optional<StringRef> readBoundedCStr(StringRef Table,
+                                                uint64_t Offset) {
+  if (Offset >= Table.size())
+    return std::nullopt;
+  StringRef Tail = Table.drop_front(static_cast<size_t>(Offset));
+  size_t Nul = Tail.find('\0');
+  if (Nul == StringRef::npos)
+    return std::nullopt;
+  return Tail.take_front(Nul);
+}
+
 static StringRef GetGnuHashSection(llvm::object::ObjectFile* file) {
   for (auto S : file->sections()) {
-    StringRef name = llvm::cantFail(S.getName());
-    if (name == ".gnu.hash") {
-      return llvm::cantFail(S.getContents());
+    Expected<StringRef> NameOrErr = S.getName();
+    if (!NameOrErr) {
+      llvm::consumeError(NameOrErr.takeError());
+      continue;
+    }
+    if (*NameOrErr == ".gnu.hash") {
+      Expected<StringRef> ContentsOrErr = S.getContents();
+      if (!ContentsOrErr) {
+        llvm::consumeError(ContentsOrErr.takeError());
+        return "";
+      }
+      return *ContentsOrErr;
     }
   }
   return "";
@@ -435,24 +484,39 @@ static bool MayExistInElfObjectFile(llvm::object::ObjectFile* soFile,
   assert(soFile->isELF() && "Not ELF");
 
   // Compute the platform bitness -- either 64 or 32.
-  const unsigned bits = 8 * soFile->getBytesInAddress();
+  const unsigned bytesPerWord = soFile->getBytesInAddress();
+  if (bytesPerWord != 4 && bytesPerWord != 8)
+    return true;
+  const unsigned bits = 8 * bytesPerWord;
 
   StringRef contents = GetGnuHashSection(soFile);
   if (contents.size() < 16)
     // We need to search if the library doesn't have .gnu.hash section!
     return true;
   const char* hashContent = contents.data();
+  const bool isLE = soFile->isLittleEndian();
+  auto read32 = [isLE](const char* p) {
+    return isLE ? llvm::support::endian::read32le(p)
+                : llvm::support::endian::read32be(p);
+  };
+  auto read64 = [isLE](const char* p) {
+    return isLE ? llvm::support::endian::read64le(p)
+                : llvm::support::endian::read64be(p);
+  };
 
   // See https://flapenguin.me/2017/05/10/elf-lookup-dt-gnu-hash/ for .gnu.hash
   // table layout.
-  uint32_t maskWords = *reinterpret_cast<const uint32_t*>(hashContent + 8);
-  uint32_t shift2 = *reinterpret_cast<const uint32_t*>(hashContent + 12);
-  uint32_t hash2 = hash >> shift2;
+  uint32_t maskWords = read32(hashContent + 8);
+  uint32_t shift2 = read32(hashContent + 12);
+  if (maskWords == 0 || maskWords > (contents.size() - 16) / bytesPerWord)
+    return true;
+
+  uint32_t hash2 = (shift2 < 32) ? (hash >> shift2) : 0;
   uint32_t n = (hash / bits) % maskWords;
 
   const char* bloomfilter = hashContent + 16;
-  const char* hash_pos = bloomfilter + n * (bits / 8); // * (Bits / 8)
-  uint64_t word = *reinterpret_cast<const uint64_t*>(hash_pos);
+  const char* hash_pos = bloomfilter + static_cast<size_t>(n) * bytesPerWord;
+  uint64_t word = (bytesPerWord == 8) ? read64(hash_pos) : read32(hash_pos);
   uint64_t bitmask = ((1ULL << (hash % bits)) | (1ULL << (hash2 % bits)));
   return (bitmask & word) == bitmask;
 }
@@ -577,14 +641,17 @@ void HandleDynTab(const ELFFile<ELFT>* Elf, StringRef FileName,
                   SmallVector<StringRef, 2>& RunPath,
                   std::vector<StringRef>& Deps, bool& isPIEExecutable) {
 #define DEBUG_TYPE "Dyld:"
-  const char* Data = "";
+  StringRef StrTab;
   if (Expected<StringRef> StrTabOrErr = getDynamicStrTab(Elf))
-    Data = StrTabOrErr.get().data();
+    StrTab = *StrTabOrErr;
+  else
+    llvm::consumeError(StrTabOrErr.takeError());
 
   isPIEExecutable = false;
 
   auto DynamicEntriesOrError = Elf->dynamicEntries();
   if (!DynamicEntriesOrError) {
+    llvm::consumeError(DynamicEntriesOrError.takeError());
     LLVM_DEBUG(dbgs() << "Dyld: failed to read dynamic entries in"
                       << "'" << FileName.str() << "'\n");
     return;
@@ -593,17 +660,18 @@ void HandleDynTab(const ELFFile<ELFT>* Elf, StringRef FileName,
   for (const typename ELFT::Dyn& Dyn : *DynamicEntriesOrError) {
     switch (Dyn.d_tag) {
     case ELF::DT_NEEDED:
-      Deps.push_back(Data + Dyn.d_un.d_val);
+      if (auto Dep = readBoundedCStr(StrTab, Dyn.d_un.d_val))
+        Deps.push_back(*Dep);
       break;
     case ELF::DT_RPATH:
-      SplitPaths(Data + Dyn.d_un.d_val, RPath,
-                 utils::SplitMode::kAllowNonExistent,
-                 utils::platform::kEnvDelim, false);
+      if (auto RP = readBoundedCStr(StrTab, Dyn.d_un.d_val))
+        SplitPaths(*RP, RPath, utils::SplitMode::kAllowNonExistent,
+                   utils::platform::kEnvDelim, false);
       break;
     case ELF::DT_RUNPATH:
-      SplitPaths(Data + Dyn.d_un.d_val, RunPath,
-                 utils::SplitMode::kAllowNonExistent,
-                 utils::platform::kEnvDelim, false);
+      if (auto RP = readBoundedCStr(StrTab, Dyn.d_un.d_val))
+        SplitPaths(*RP, RunPath, utils::SplitMode::kAllowNonExistent,
+                   utils::platform::kEnvDelim, false);
       break;
     case ELF::DT_FLAGS_1:
       // Check if this is not a pie executable.
@@ -749,6 +817,7 @@ void Dyld::ScanForLibraries(bool searchSystemLibraries /* = false*/) {
             } else if (BinObjF->isMachO()) {
               MachOObjectFile* Obj = (MachOObjectFile*)BinObjF;
               for (const auto& Command : Obj->load_commands()) {
+                StringRef CmdBytes(Command.Ptr, Command.C.cmdsize);
                 if (Command.C.cmd == MachO::LC_LOAD_DYLIB) {
                   // Command.C.cmd == MachO::LC_ID_DYLIB ||
                   // Command.C.cmd == MachO::LC_LOAD_WEAK_DYLIB ||
@@ -757,12 +826,13 @@ void Dyld::ScanForLibraries(bool searchSystemLibraries /* = false*/) {
                   // Command.C.cmd == MachO::LC_LOAD_UPWARD_DYLIB ||
                   MachO::dylib_command dylibCmd =
                       Obj->getDylibIDLoadCommand(Command);
-                  Deps.push_back(StringRef(Command.Ptr + dylibCmd.dylib.name));
+                  if (auto Dep = readBoundedCStr(CmdBytes, dylibCmd.dylib.name))
+                    Deps.push_back(*Dep);
                 } else if (Command.C.cmd == MachO::LC_RPATH) {
                   MachO::rpath_command rpathCmd = Obj->getRpathCommand(Command);
-                  SplitPaths(Command.Ptr + rpathCmd.path, RPath,
-                             utils::SplitMode::kAllowNonExistent,
-                             utils::platform::kEnvDelim, false);
+                  if (auto RP = readBoundedCStr(CmdBytes, rpathCmd.path))
+                    SplitPaths(*RP, RPath, utils::SplitMode::kAllowNonExistent,
+                               utils::platform::kEnvDelim, false);
                 }
               }
             } else if (BinObjF->isCOFF()) {
@@ -871,7 +941,14 @@ void Dyld::BuildBloomFilter(LibraryPath* Lib,
   uint32_t SymbolsCount = 0;
   std::list<llvm::StringRef> symbols;
   for (const llvm::object::SymbolRef& S : BinObjFile->symbols()) {
-    uint32_t Flags = llvm::cantFail(S.getFlags());
+    llvm::Expected<uint32_t> FlagsOrErr = S.getFlags();
+    if (!FlagsOrErr) {
+      std::string Message = llvm::toString(FlagsOrErr.takeError());
+      LLVM_DEBUG(dbgs() << "Dyld::BuildBloomFilter: Failed to read flags: "
+                        << Message << "\n");
+      continue;
+    }
+    uint32_t Flags = *FlagsOrErr;
     // Do not insert in the table symbols flagged to ignore.
     if (Flags & IgnoreSymbolFlags)
       continue;
@@ -887,8 +964,9 @@ void Dyld::BuildBloomFilter(LibraryPath* Lib,
 
     llvm::Expected<llvm::StringRef> SymNameErr = S.getName();
     if (!SymNameErr) {
+      std::string Message = llvm::toString(SymNameErr.takeError());
       LLVM_DEBUG(dbgs() << "Dyld::BuildBloomFilter: Failed to read symbol "
-                        << SymNameErr.get() << "\n");
+                        << Message << "\n");
       continue;
     }
 
@@ -904,7 +982,14 @@ void Dyld::BuildBloomFilter(LibraryPath* Lib,
     const auto* ElfObj = cast<llvm::object::ELFObjectFileBase>(BinObjFile);
 
     for (const object::SymbolRef& S : ElfObj->getDynamicSymbolIterators()) {
-      uint32_t Flags = llvm::cantFail(S.getFlags());
+      llvm::Expected<uint32_t> FlagsOrErr = S.getFlags();
+      if (!FlagsOrErr) {
+        std::string Message = llvm::toString(FlagsOrErr.takeError());
+        LLVM_DEBUG(dbgs() << "Dyld::BuildBloomFilter: Failed to read flags: "
+                          << Message << "\n");
+        continue;
+      }
+      uint32_t Flags = *FlagsOrErr;
       // DO NOT insert to table if symbol was undefined
       if (Flags & llvm::object::SymbolRef::SF_Undefined)
         continue;
@@ -920,8 +1005,9 @@ void Dyld::BuildBloomFilter(LibraryPath* Lib,
 
       llvm::Expected<StringRef> SymNameErr = S.getName();
       if (!SymNameErr) {
+        std::string Message = llvm::toString(SymNameErr.takeError());
         LLVM_DEBUG(dbgs() << "Dyld::BuildBloomFilter: Failed to read symbol "
-                          << SymNameErr.get() << "\n");
+                          << Message << "\n");
         continue;
       }
 
@@ -1051,7 +1137,12 @@ bool Dyld::ContainsSymbol(const LibraryPath* Lib, StringRef mangledName,
           llvm::iterator_range<llvm::object::symbol_iterator> range,
           unsigned IgnoreSymbolFlags, llvm::StringRef mangledName) -> bool {
     for (const llvm::object::SymbolRef& S : range) {
-      uint32_t Flags = llvm::cantFail(S.getFlags());
+      llvm::Expected<uint32_t> FlagsOrErr = S.getFlags();
+      if (!FlagsOrErr) {
+        llvm::consumeError(FlagsOrErr.takeError());
+        continue;
+      }
+      uint32_t Flags = *FlagsOrErr;
       // Do not insert in the table symbols flagged to ignore.
       if (Flags & IgnoreSymbolFlags)
         continue;
@@ -1067,8 +1158,9 @@ bool Dyld::ContainsSymbol(const LibraryPath* Lib, StringRef mangledName,
 
       llvm::Expected<llvm::StringRef> SymNameErr = S.getName();
       if (!SymNameErr) {
+        std::string Message = llvm::toString(SymNameErr.takeError());
         LLVM_DEBUG(dbgs() << "Dyld::ContainsSymbol: Failed to read symbol "
-                          << mangledName.str() << "\n");
+                          << mangledName.str() << ": " << Message << "\n");
         continue;
       }
 
@@ -1144,8 +1236,12 @@ bool Dyld::ShouldPermanentlyIgnore(StringRef FileName) const {
 
   if (llvm::isa<llvm::object::ELFObjectFileBase>(*file)) {
     for (auto S : file->sections()) {
-      llvm::StringRef name = llvm::cantFail(S.getName());
-      if (name == ".text") {
+      llvm::Expected<llvm::StringRef> NameOrErr = S.getName();
+      if (!NameOrErr) {
+        llvm::consumeError(NameOrErr.takeError());
+        continue;
+      }
+      if (*NameOrErr == ".text") {
         // Check if the library has only debug symbols, usually when
         // stripped with objcopy --only-keep-debug. This check is done by
         // reading the manual of objcopy and inspection of stripped with
@@ -1367,17 +1463,15 @@ std::string DynamicLibraryManager::getSymbolLocation(void* func) {
 #elif defined(LLVM_ON_UNIX)
     char buf[PATH_MAX] = {0};
     // Cross our fingers that /proc/self/exe exists.
-    if (readlink("/proc/self/exe", buf, sizeof(buf)) > 0)
+    ssize_t len = readlink("/proc/self/exe", buf, sizeof(buf) - 1);
+    if (len > 0) {
+      buf[len] = '\0';
       return cached_realpath(buf);
-    std::string pipeCmd = std::string("which \"") + info.dli_fname + "\"";
-    FILE* pipe = popen(pipeCmd.c_str(), "r");
-    if (!pipe)
-      return cached_realpath(info.dli_fname);
-    while (fgets(buf, sizeof(buf), pipe))
-      result += buf;
-
-    pclose(pipe);
-    return cached_realpath(result);
+    }
+    if (llvm::ErrorOr<std::string> ExePath =
+            llvm::sys::findProgramByName(info.dli_fname))
+      return cached_realpath(*ExePath);
+    return cached_realpath(info.dli_fname);
 #else
 #error "Unsupported platform."
 #endif
