@@ -8,6 +8,9 @@ build:
   os: "ubuntu-26.04"
   tools:
     python: "miniforge3-26.3"
+  jobs:
+    post_checkout:
+      - export PYTHONUNBUFFERED=1
   apt_packages:
     - clang-21
     - doxygen

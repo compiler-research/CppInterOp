@@ -183,8 +183,12 @@ jupyter lite build \
     --output-dir "$READTHEDOCS_OUTPUT/html/xeus-cpp"
 
 """.format(CPPINTEROP_ROOT)
-subprocess.call(command, shell=True)
-subprocess.run(['bash', '-c',command_emscripten], check=True)
+
+env = os.environ.copy()
+env["PYTHONUNBUFFERED"] = "1"
+
+subprocess.call(command, shell=True,env=env)
+subprocess.run(['bash', '-c',command_emscripten], check=True,env=env)
 # Generate .inc files so doxygen can find the API declarations in CppInterOp.h.
 subprocess.call('cmake --build {0}/build --target CppInterOpTableGen'.format(CPPINTEROP_ROOT), shell=True)
 subprocess.call('doxygen {0}/build/docs/doxygen.cfg'.format(CPPINTEROP_ROOT), shell=True)
