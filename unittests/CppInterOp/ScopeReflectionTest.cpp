@@ -25,6 +25,7 @@
 #include <cstdint>
 #include <map>
 #include <memory>
+#include <set>
 #include <string>
 #include <utility>
 
@@ -1933,4 +1934,45 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, ScopeReflection_GetOperator) {
   ops.clear();
   Cpp::GetOperator(Cpp::GetScope("Child"), Cpp::Operator::OP_Minus, ops);
   EXPECT_EQ(ops.size(), 1);
+}
+
+TYPED_TEST(CPPINTEROP_TEST_MODE, ScopeReflection_SafetyAndEdgeCases) {
+  std::vector<Decl*> Decls;
+  std::string code = R"(
+    struct Fwd;
+    struct UnrelatedA { int a; };
+    struct UnrelatedB { int b; };
+    template <int N, typename T> struct MixedTmpl {};
+    MixedTmpl<3, int> m;
+  )";
+  GetAllTopLevelDecls(code, Decls);
+
+  EXPECT_FALSE(Cpp::IsAggregate(nullptr));
+  EXPECT_FALSE(Cpp::IsNamespace(nullptr));
+  EXPECT_FALSE(Cpp::IsClass(nullptr));
+  EXPECT_FALSE(Cpp::IsFunction(nullptr));
+  EXPECT_FALSE(Cpp::IsClassPolymorphic(nullptr));
+  EXPECT_EQ(Cpp::GetParentScope(nullptr), nullptr);
+  Cpp::DumpScope(nullptr);
+
+  // Unrelated classes and null handles must return -1 instead of crashing.
+  EXPECT_EQ(Cpp::GetBaseClassOffset(nullptr, Decls[1]), -1);
+  EXPECT_EQ(Cpp::GetBaseClassOffset(Decls[1], nullptr), -1);
+  EXPECT_EQ(Cpp::GetBaseClassOffset(Decls[1], Decls[2]), -1);
+
+  // Forward-declared TagDecl has no decls; must not advance past decls_end().
+  std::set<std::string> names;
+  Cpp::GetAllCppNames(Decls[0], names);
+  EXPECT_TRUE(names.empty());
+
+  // Mixed type + non-type template args must not crash GetClassTemplateArgs.
+  Cpp::DeclRef m_scope =
+      Cpp::GetScopeFromType(Cpp::GetVariableType(Decls.back()));
+  ASSERT_TRUE(m_scope);
+  std::vector<Cpp::TemplateArgInfo> tmpl_args;
+  Cpp::GetClassTemplateArgs(nullptr, tmpl_args);
+  EXPECT_TRUE(tmpl_args.empty());
+  Cpp::GetClassTemplateArgs(m_scope, tmpl_args);
+  EXPECT_EQ(tmpl_args.size(), 1U);
+  EXPECT_EQ(Cpp::GetTypeAsString(tmpl_args[0].m_Type), "int");
 }

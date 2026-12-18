@@ -18,6 +18,7 @@
 #include "gtest/gtest.h"
 
 #include <array>
+#include <limits>
 #include <string>
 #include <vector>
 
@@ -6394,4 +6395,33 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, FunctionReflection_DecltypeReturn) {
   std::array<void*, 1> args = {(void*)&i};
   JC.Invoke(&result, {args.data(), /*args_size=*/1}, /*self=*/nullptr);
   EXPECT_EQ(result.v, 21);
+}
+
+TYPED_TEST(CPPINTEROP_TEST_MODE, FunctionReflection_SafetyAndBounds) {
+  std::vector<Decl*> Decls;
+  std::string code = R"(
+    struct Box { int x; };
+    void sample_fn(int a = 1);
+    template <typename T> void tmpl_fn(T x) {}
+  )";
+  GetAllTopLevelDecls(code, Decls);
+
+  EXPECT_EQ(Cpp::GetFunctionArgName(nullptr, 0), "");
+  EXPECT_EQ(Cpp::GetFunctionArgDefault(nullptr, 0), "");
+  EXPECT_EQ(Cpp::GetFunctionArgName(Decls[1], 5), "");
+  EXPECT_EQ(Cpp::GetFunctionArgDefault(Decls[1], 5), "");
+
+  EXPECT_FALSE(Cpp::IsFunctionDeleted(nullptr));
+  EXPECT_FALSE(Cpp::IsFunctionDeleted(Decls[2]));
+  EXPECT_EQ(Cpp::GetOperatorArity(nullptr),
+            static_cast<Cpp::OperatorArity>(~0U));
+
+  EXPECT_EQ(Cpp::GetFunctionAddress(static_cast<const char*>(nullptr)),
+            nullptr);
+  EXPECT_EQ(Cpp::GetFunctionAddress(""), nullptr);
+  EXPECT_FALSE(Cpp::MakeFunctionCallable(nullptr, Decls[1]).isValid());
+
+  EXPECT_EQ(Cpp::Allocate(nullptr), nullptr);
+  EXPECT_EQ(Cpp::Allocate(Decls[0], std::numeric_limits<size_t>::max()),
+            nullptr);
 }

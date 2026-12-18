@@ -866,3 +866,25 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, TypeReflection_IsSameType) {
   EXPECT_TRUE(Cpp::IsSameType(Cpp::GetVariableType(Decls[5]),
                               Cpp::GetVariableType(Decls[6])));
 }
+
+TYPED_TEST(CPPINTEROP_TEST_MODE, TypeReflection_NullTypeRefSafety) {
+  ASSERT_TRUE(TestFixture::CreateInterpreter());
+
+  EXPECT_FALSE(Cpp::IsFunctionPointerType(nullptr));
+  EXPECT_FALSE(Cpp::IsBuiltin(nullptr));
+  EXPECT_FALSE(Cpp::IsEnumType(nullptr));
+  EXPECT_FALSE(Cpp::IsSmartPtrType(nullptr));
+  EXPECT_EQ(Cpp::GetSizeOfType(nullptr), 0U);
+  EXPECT_FALSE(Cpp::IsFunctionProtoType(nullptr));
+  EXPECT_FALSE(Cpp::IsTemplateParmType(nullptr));
+  EXPECT_FALSE(Cpp::IsLambdaClass(nullptr));
+  EXPECT_FALSE(Cpp::IsRecordType(nullptr));
+  EXPECT_FALSE(Cpp::IsPointerType(nullptr));
+  EXPECT_FALSE(Cpp::IsReferenceType(nullptr));
+  EXPECT_EQ(Cpp::GetValueKind(nullptr), Cpp::ValueKind::None);
+  EXPECT_EQ(Cpp::GetPointerType(nullptr), nullptr);
+  EXPECT_EQ(Cpp::GetReferencedType(nullptr, false), nullptr);
+  EXPECT_EQ(Cpp::GetTypeAsString(nullptr), "");
+  EXPECT_EQ(Cpp::GetComplexType(nullptr), nullptr);
+  EXPECT_FALSE(Cpp::IsTypeDerivedFrom(nullptr, nullptr));
+}

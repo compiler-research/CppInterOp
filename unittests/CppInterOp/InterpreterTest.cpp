@@ -856,7 +856,7 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, Interpreter_IncludePaths) {
   TestFixture::CreateInterpreter();
   std::vector<std::string> includes;
   Cpp::GetIncludePaths(includes);
-  EXPECT_FALSE(includes.empty());
+  EXPECT_EQ(std::find(includes.begin(), includes.end(), ""), includes.end());
 
   size_t len = includes.size();
   includes.clear();

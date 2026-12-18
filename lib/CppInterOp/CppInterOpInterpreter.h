@@ -310,9 +310,7 @@ private:
       bool init = io_ctx.initializeTempFiles();
       if (!init) {
         llvm::errs() << "Can't start out-of-process JIT execution.\n";
-        stdin_fd = -1;
-        stdout_fd = -1;
-        stderr_fd = -1;
+        return std::make_tuple(-1, -1, -1);
       }
     }
     stdin_fd = fileno(io_ctx.stdin_file.get());
@@ -326,6 +324,7 @@ private:
   std::unique_ptr<IOContext> io_context;
   mutable std::unique_ptr<DynamicLibraryManager> sDLM;
   mutable std::once_flag sDLMInit;
+  mutable bool m_EngineInitialized = false;
   bool outOfProcess;
   // The device-side CompilerInstance under --cuda, owned by inner.
   clang::CompilerInstance* deviceCI = nullptr;
@@ -374,7 +373,9 @@ public:
          const std::vector<std::shared_ptr<clang::ModuleFileExtension>>&
              moduleExtensions = {},
          void* extraLibHandle = nullptr, bool noRuntime = true) {
-    std::vector<const char*> vargs(argv + 1, argv + argc);
+    std::vector<const char*> vargs;
+    if (argc > 1 && argv)
+      vargs.assign(argv + 1, argv + argc);
 
     int stdin_fd = 0;
     int stdout_fd = 1;
@@ -513,11 +514,10 @@ public:
   llvm::Error Undo(unsigned N = 1) { return compat::Undo(*inner, N); }
 
   void makeEngineOnce() const {
-    static bool make_engine_once = true;
-    if (make_engine_once) {
+    if (!m_EngineInitialized) {
       if (auto Err = inner->ParseAndExecute(""))
         llvm::logAllUnhandledErrors(std::move(Err), llvm::errs(), "Error:");
-      make_engine_once = false;
+      m_EngineInitialized = true;
     }
   }
 

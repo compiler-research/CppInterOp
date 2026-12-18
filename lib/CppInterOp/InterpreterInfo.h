@@ -68,6 +68,11 @@ struct InterpreterInfo {
 
   InterpreterInfo(InterpreterInfo&& Other) noexcept
       : Interpreter(Other.Interpreter), isOwned(Other.isOwned),
+        BuiltinMap(std::move(Other.BuiltinMap)),
+        WrapperStore(std::move(Other.WrapperStore)),
+        DtorWrapperStore(std::move(Other.DtorWrapperStore)),
+        ConstArrayValueStore(std::move(Other.ConstArrayValueStore)),
+        StoredDiags(std::move(Other.StoredDiags)),
         ArgvStorage(std::move(Other.ArgvStorage)),
         OdrUseCounter(Other.OdrUseCounter),
         MaterializedODRVariables(std::move(Other.MaterializedODRVariables)) {
@@ -80,6 +85,11 @@ struct InterpreterInfo {
         delete Interpreter;
       Interpreter = Other.Interpreter;
       isOwned = Other.isOwned;
+      BuiltinMap = std::move(Other.BuiltinMap);
+      WrapperStore = std::move(Other.WrapperStore);
+      DtorWrapperStore = std::move(Other.DtorWrapperStore);
+      ConstArrayValueStore = std::move(Other.ConstArrayValueStore);
+      StoredDiags = std::move(Other.StoredDiags);
       ArgvStorage = std::move(Other.ArgvStorage);
       OdrUseCounter = Other.OdrUseCounter;
       MaterializedODRVariables = std::move(Other.MaterializedODRVariables);
