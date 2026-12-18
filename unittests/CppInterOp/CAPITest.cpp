@@ -384,3 +384,45 @@ TYPED_TEST(CppInterOpTest, CAPI_OpaqueHandleTypes) {
   // But passing TypeRef where DeclRef is expected would not compile
   // once the API signatures use the typed handles.
 }
+
+TYPED_TEST(CppInterOpTest, CAPI_SafetyAndIsIntegerType) {
+  TestFixture::CreateInterpreter();
+  Cpp::Declare("int capi_signed = 1; unsigned capi_unsigned = 2;");
+
+  auto signed_var = cppinterop_GetNamed("capi_signed", nullptr);
+  auto unsigned_var = cppinterop_GetNamed("capi_unsigned", nullptr);
+  auto signed_ty = cppinterop_GetVariableType(signed_var);
+  auto unsigned_ty = cppinterop_GetVariableType(unsigned_var);
+
+  // Initialize sentinel bits in all 4 bytes to verify the entire unsigned
+  // out-parameter is written cleanly (no partial 1-byte write).
+  unsigned sign = 0xDEADBEEFU;
+  EXPECT_TRUE(cppinterop_IsIntegerType(signed_ty, &sign));
+  EXPECT_EQ(sign, static_cast<unsigned>(Cpp::Signedness::kSigned));
+
+  sign = 0xDEADBEEFU;
+  EXPECT_TRUE(cppinterop_IsIntegerType(unsigned_ty, &sign));
+  EXPECT_EQ(sign, static_cast<unsigned>(Cpp::Signedness::kUnsigned));
+
+  EXPECT_TRUE(cppinterop_IsIntegerType(signed_ty, nullptr));
+  EXPECT_FALSE(cppinterop_IsIntegerType(nullptr, &sign));
+
+  // Null safety on hand-written and generated C API boundaries.
+  bool had_error = false;
+  EXPECT_EQ(
+      static_cast<unsigned long>(cppinterop_Evaluate(nullptr, &had_error)),
+      ~0UL);
+  EXPECT_TRUE(had_error);
+
+  Cpp::CppInterOpArray empty_methods =
+      cppinterop_GetClassTemplatedMethods(nullptr, nullptr);
+  EXPECT_EQ(empty_methods.size, 0U);
+  EXPECT_EQ(empty_methods.data, nullptr);
+
+  Cpp::CppInterOpStringArray null_str_arr = {nullptr, 1};
+  cppinterop_DisposeStringArray(null_str_arr);
+
+  char* empty_demangle = cppinterop_Demangle(nullptr);
+  EXPECT_STREQ(empty_demangle, "");
+  free(empty_demangle); // NOLINT
+}

@@ -56,6 +56,10 @@ TEST(DispatchTest, LoadUnloadCycle) {
   // NOTE: minimize side-effects: reload assuming the static set is still
   // and other test may depend on this being loaded
   EXPECT_TRUE(Cpp::LoadDispatchAPI(libPath.c_str()));
+
+  // Reset and query null name safely without crashing.
+  EXPECT_EQ(dlGetProcAddress(nullptr), nullptr);
+  EXPECT_NE(dlGetProcAddress("IsClass"), nullptr);
 }
 
 // NOLINTEND(cppcoreguidelines-pro-type-reinterpret-cast)

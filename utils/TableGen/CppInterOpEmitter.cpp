@@ -302,15 +302,22 @@ static void emitCollectionToArray(StringRef VarName, const CTypeMapEntry& Entry,
     // String elements: strdup each.
     OS << "    _arr.data = static_cast<char**>(malloc(_arr.size * "
           "sizeof(char*)));\n";
-    OS << "    size_t _i = 0;\n";
-    OS << "    for (const auto& _s : " << VarName << ")\n";
-    OS << "      _arr.data[_i++] = strdup(_s.c_str());\n";
+    OS << "    if (_arr.data) {\n";
+    OS << "      size_t _i = 0;\n";
+    OS << "      for (const auto& _s : " << VarName << ")\n";
+    OS << "        _arr.data[_i++] = strdup(_s.c_str());\n";
+    OS << "    } else {\n";
+    OS << "      _arr.size = 0;\n";
+    OS << "    }\n";
   } else {
     // POD elements: memcpy from contiguous storage (vectors only).
     OS << "    _arr.data = static_cast<void**>(malloc(_arr.size * sizeof("
        << ElemC << ")));\n";
-    OS << "    memcpy(_arr.data, " << VarName << ".data(), _arr.size * sizeof("
-       << ElemC << "));\n";
+    OS << "    if (_arr.data)\n";
+    OS << "      memcpy(_arr.data, " << VarName
+       << ".data(), _arr.size * sizeof(" << ElemC << "));\n";
+    OS << "    else\n";
+    OS << "      _arr.size = 0;\n";
   }
   OS << "  }\n";
 }
@@ -387,8 +394,9 @@ analyzeCWrapper(const APIRecord& R, const StringMap<CTypeMapEntry>& TypeMap,
       if (!FirstCA)
         CA << ", ";
       FirstCA = false;
-      CA << "{" << R.Args[I].Name << "_data, " << R.Args[I].Name << "_data + "
-         << R.Args[I].Name << "_size}";
+      CA << "{" << R.Args[I].Name << "_data, " << R.Args[I].Name << "_data ? "
+         << R.Args[I].Name << "_data + " << R.Args[I].Name
+         << "_size : nullptr}";
       continue;
     }
 
@@ -508,8 +516,10 @@ void EmitCXCppInterOpImpl(const RecordKeeper& Records, raw_ostream& OS) {
   OS << "}\n\n";
   OS << "CPPINTEROP_API void " << CAPIPrefix
      << "DisposeStringArray(CppInterOpStringArray arr) {\n";
-  OS << "  for (size_t _i = 0; _i < arr.size; ++_i)\n";
-  OS << "    free(arr.data[_i]);\n";
-  OS << "  free(arr.data);\n";
+  OS << "  if (arr.data) {\n";
+  OS << "    for (size_t _i = 0; _i < arr.size; ++_i)\n";
+  OS << "      free(arr.data[_i]);\n";
+  OS << "    free(arr.data);\n";
+  OS << "  }\n";
   OS << "}\n";
 }

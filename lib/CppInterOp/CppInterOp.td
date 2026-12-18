@@ -1769,6 +1769,9 @@ overlay. Null-safe.}];
 def IsIntegerType : CppInterOpAPI {
   let Doc = [{Checks if type has an integer representation.
 If \p s is non-null, it is set to the signedness of the type.}];
+  // Hand-written C wrapper in CXCppInterOp.cpp avoids Signedness* (1 byte) vs
+  // unsigned* (4 bytes) strict-aliasing UB at the C ABI boundary.
+  let NoCWrapper = true;
   let ReturnType = "bool";
   let Args = [
     Arg<"ConstTypeRef", "TyRef">,

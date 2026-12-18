@@ -84,7 +84,10 @@ class TraceInfo {
 
 public:
   TraceInfo() : m_TG("CppInterOp", "CppInterOp Timing Report") {}
-  ~TraceInfo() { TheTraceInfo = nullptr; }
+  ~TraceInfo() {
+    closeRegionFD();
+    TheTraceInfo = nullptr;
+  }
   TraceInfo(const TraceInfo&) = delete;
   TraceInfo& operator=(const TraceInfo&) = delete;
   TraceInfo(TraceInfo&&) = delete;
@@ -171,7 +174,7 @@ public:
     return idx;
   }
   void setLogEntry(size_t idx, const std::string& line) {
-    if (m_Dumping)
+    if (m_Dumping || idx >= m_Log.size())
       return;
     m_Log[idx] = line;
   }
@@ -193,11 +196,17 @@ public:
   CPPINTEROP_TRACE_API void StopRegion(const std::string& Version = "");
 
 private:
+  CPPINTEROP_TRACE_API void closeRegionFD();
+
   std::string m_RegionPath;
+  int m_RegionFD = -1;
   bool m_WriteOnStdErr = false;
 
 public:
   void clear() {
+    closeRegionFD();
+    m_RegionPath.clear();
+    m_InRegion = false;
     // Stop any running timers before clearing to avoid triggering
     // TimerGroup's destructor report.
     while (!m_TimerStack.empty()) {
@@ -352,10 +361,15 @@ struct ReproBuffer {
         break;
       }
     }
-    if (NeedsRaw)
-      OS << "R\"CPPI(" << s << ")CPPI\"";
-    else
+    if (NeedsRaw) {
+      std::string Delim = "CPPI";
+      unsigned Suffix = 0;
+      while (s.find(")" + Delim + "\"") != std::string_view::npos)
+        Delim = "CPPI_" + std::to_string(Suffix++);
+      OS << "R\"" << Delim << "(" << s << ")" << Delim << "\"";
+    } else {
       OS << '"' << s << '"';
+    }
   }
   void append(const char* s) {
     appendRaw(s ? std::string_view(s) : std::string_view());

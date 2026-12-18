@@ -25,6 +25,7 @@
 
 #include <fstream>
 #include <iostream>
+#include <optional>
 #include <sys/stat.h>
 #include <system_error>
 
@@ -53,9 +54,9 @@ DynamicLibraryManager::DynamicLibraryManager() {
   // Behaviour is to not add paths that don't exist...In an interpreted env
   // does this make sense? Path could pop into existence at any time.
   for (const char* Var : kSysLibraryEnv) {
-    if (const char* Env = GetEnv(Var)) {
+    if (std::optional<std::string> Env = GetEnv(Var)) {
       SmallVector<StringRef, 10> CurPaths;
-      SplitPaths(Env, CurPaths, SplitMode::kPruneNonExistent,
+      SplitPaths(*Env, CurPaths, SplitMode::kPruneNonExistent,
                  platform::kEnvDelim);
       for (const auto& Path : CurPaths)
         addSearchPath(Path);

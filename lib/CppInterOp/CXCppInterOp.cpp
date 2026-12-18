@@ -39,6 +39,12 @@ intptr_t Evaluate(const char* code, bool* HadError) {
   if (HadError)
     *HadError = false;
 
+  if (!I || !code) {
+    if (HadError)
+      *HadError = true;
+    return ~0UL;
+  }
+
   auto res = I->evaluate(code, V);
   CPPINTEROP_MSAN_UNPOISON_VALUE(V);
   if (res != 0 || !V.hasValue()) {
@@ -70,14 +76,28 @@ CPPINTEROP_API bool cppinterop_LoadLibrary(const char* lib_stem, bool lookup) {
 // The C wrapper drops the bool (caller checks arr.size > 0 instead).
 CPPINTEROP_API Cpp::CppInterOpArray
 cppinterop_GetClassTemplatedMethods(const char* name, CppConstDeclRef parent) {
+  if (!name)
+    return {nullptr, 0};
   std::vector<Cpp::FuncRef> out;
   Cpp::GetClassTemplatedMethods(std::string(name), parent, out);
   Cpp::CppInterOpArray arr = {nullptr, out.size()};
   if (arr.size) {
     arr.data = static_cast<void**>(malloc(arr.size * sizeof(void*)));
-    memcpy(arr.data, out.data(), arr.size * sizeof(void*));
+    if (arr.data)
+      memcpy(arr.data, out.data(), arr.size * sizeof(void*));
+    else
+      arr.size = 0;
   }
   return arr;
+}
+
+CPPINTEROP_API bool cppinterop_IsIntegerType(CppConstTypeRef TyRef,
+                                             unsigned* s) {
+  Cpp::Signedness sign = Cpp::Signedness::kSigned;
+  bool res = Cpp::IsIntegerType(TyRef, s ? &sign : nullptr);
+  if (s && res)
+    *s = static_cast<unsigned>(sign);
+  return res;
 }
 
 } // extern "C"

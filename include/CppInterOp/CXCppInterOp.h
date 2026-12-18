@@ -67,6 +67,12 @@ cppinterop_GetClassTemplatedMethods(const char* name, CppConstDeclRef parent);
 /// reason argument is C++-only, so the generated wrapper is suppressed.
 CPPINTEROP_API bool cppinterop_LoadLibrary(const char* lib_stem, bool lookup);
 
+/// C-ABI bridge for \c Cpp::IsIntegerType. Writes the signedness into
+/// a full \c unsigned out-parameter to avoid strict-aliasing UB with the
+/// 1-byte \c Cpp::Signedness enum.
+CPPINTEROP_API bool cppinterop_IsIntegerType(CppConstTypeRef TyRef,
+                                             unsigned* s);
+
 #ifdef __cplusplus
 } // extern "C"
 #pragma clang diagnostic pop

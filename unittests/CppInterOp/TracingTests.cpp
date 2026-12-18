@@ -1539,6 +1539,24 @@ TEST_F(TracingTest, WriteToFileWhenStdErrDisabled) {
   llvm::sys::fs::remove(Path);
 }
 
+TEST_F(TracingTest, RawStringDelimiterCollisionAvoided) {
+  FuncTakingString("bad )CPPI\" literal");
+  auto output = TheTraceInfo->getLastLogEntry();
+  EXPECT_THAT(output, HasSubstr("R\"CPPI_0(bad )CPPI\" literal)CPPI_0\""));
+}
+
+TEST_F(TracingTest, ClearInsideRegionDoesNotCrash) {
+  std::string Path = CppInterOp::Tracing::StartTracing(/*WriteOnStdErr=*/false);
+  ASSERT_FALSE(Path.empty());
+  {
+    INTEROP_TRACE();
+    TheTraceInfo->clear();
+    INTEROP_VOID_RETURN();
+  }
+  CppInterOp::Tracing::StopTracing();
+  llvm::sys::fs::remove(Path);
+}
+
 // ---------------------------------------------------------------------------
 // Tests: all CPPINTEROP_API functions must have INTEROP_TRACE
 // ---------------------------------------------------------------------------

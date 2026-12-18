@@ -38,6 +38,7 @@
 #include "llvm/IR/Module.h"
 #include "llvm/IR/Value.h"
 #include "llvm/Support/FileSystem.h"
+#include "llvm/Support/Process.h"
 #include "llvm/TargetParser/Triple.h"
 
 #include "CppInterOp/Box.h"
@@ -46,6 +47,7 @@
 #include <cstdint>
 #include <cstring>
 #include <memory>
+#include <optional>
 #include <string>
 #include <type_traits>
 #include <utility>
@@ -69,15 +71,8 @@
 #define fileno _fileno
 #endif
 
-static inline char* GetEnv(const char* Var_Name) {
-#ifdef _MSC_VER
-  char* Env = nullptr;
-  size_t sz = 0;
-  getenv_s(&sz, Env, sz, Var_Name);
-  return Env;
-#else
-  return getenv(Var_Name);
-#endif
+static inline std::optional<std::string> GetEnv(const char* Var_Name) {
+  return llvm::sys::Process::GetEnv(Var_Name);
 }
 
 #define STRINGIFY(s) STRINGIFY_X(s)

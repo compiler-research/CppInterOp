@@ -35,6 +35,8 @@ static const std::unordered_map<std::string_view, CppFnPtrTy> DispatchMap = {
 // NOLINTEND(cppcoreguidelines-pro-type-cstyle-cast)
 
 extern "C" CPPINTEROP_API CppFnPtrTy CppGetProcAddress(const char* funcName) {
+  if (!funcName)
+    return nullptr;
   auto it = DispatchMap.find(funcName);
   if (it == DispatchMap.end()) {
     std::cerr << "[CppInterOp Dispatch] Failed to find API: " << funcName

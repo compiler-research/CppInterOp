@@ -118,7 +118,7 @@ def CMap_string    : CTypeMap<"std::string", "char*",
                               /*ArgConv=*/"",
                               /*RetConv=*/"strdup($result.c_str())">;
 def CMap_stringref : CTypeMap<"const std::string&", "const char*",
-                              /*ArgConv=*/"std::string($name)">;
+                              /*ArgConv=*/"($name ? std::string($name) : std::string())">;
 
 // Enums — cast to/from the underlying integer type.
 // Conversions use Cpp:: qualification because the generated C wrappers
@@ -149,8 +149,6 @@ def CMap_ValueKind      : CTypeMap<"ValueKind", "unsigned char",
 def CMap_OwnershipBehaviour : CTypeMap<"OwnershipBehaviour", "unsigned char",
     /*ArgConv=*/"",
     /*RetConv=*/"static_cast<unsigned char>($result)">;
-def CMap_Signedness     : CTypeMap<"Signedness*", "unsigned*",
-    /*ArgConv=*/"reinterpret_cast<Cpp::Signedness*>($name)">;
 
 // TemplateArgInfo is standard-layout and C-compatible (constructor is
 // #ifdef __cplusplus guarded). Pointer passes through unchanged.

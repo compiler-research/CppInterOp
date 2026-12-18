@@ -51,24 +51,24 @@ extern "C" CPPINTEROP_API CppFnPtrTy CppGetProcAddress(const char* procname);
 // TODO: implement overload that takes an existing opened DL handle
 inline void* dlGetProcAddress(const char* name,
                               const char* customLibPath = nullptr) {
-  static auto init = std::make_unique<std::once_flag>();
-  static void* (*getProc)(const char*);
+  static std::mutex DispatchMutex;
+  static void* (*getProc)(const char*) = nullptr;
+
+  std::lock_guard<std::mutex> Lock(DispatchMutex);
 
   if (!name) {
-    init = std::make_unique<std::once_flag>();
     getProc = nullptr;
     return nullptr;
   }
 
-  std::call_once(*init, [customLibPath]() {
-  // Already loaded libCppInterOp.so in the process is prefered over
-  // dlopening.
+  if (!getProc) {
+    // Already loaded libCppInterOp.so in the process is prefered over
+    // dlopening.
 #ifdef _WIN32
     if (HMODULE self = GetModuleHandleA(nullptr)) {
       if (auto* proc = reinterpret_cast<void* (*)(const char*)>(
               GetProcAddress(self, "CppGetProcAddress"))) {
         getProc = proc;
-        return;
       }
     }
 #else
@@ -77,47 +77,45 @@ inline void* dlGetProcAddress(const char* name,
       if (auto* proc = reinterpret_cast<void* (*)(const char*)>(
               dlsym(self, "CppGetProcAddress"))) {
         getProc = proc;
-        return;
       }
       dlclose(self);
     }
 #endif
 
-    const char* path =
-        customLibPath ? customLibPath : std::getenv("CPPINTEROP_LIBRARY_PATH");
-    if (!path)
-      return;
+    if (!getProc) {
+      const char* path = customLibPath ? customLibPath
+                                       : std::getenv("CPPINTEROP_LIBRARY_PATH");
+      if (!path)
+        return nullptr;
 
 #ifdef _WIN32
-    HMODULE h = LoadLibraryA(path);
-    if (h) {
-      getProc = reinterpret_cast<void* (*)(const char*)>(
-          GetProcAddress(h, "CppGetProcAddress"));
-      if (!getProc)
-        FreeLibrary(h);
-    } else {
-      std::cerr << "[CppInterOp Dispatch] error code=" << GetLastError()
-                << "\n";
-    }
+      HMODULE h = LoadLibraryA(path);
+      if (h) {
+        getProc = reinterpret_cast<void* (*)(const char*)>(
+            GetProcAddress(h, "CppGetProcAddress"));
+        if (!getProc)
+          FreeLibrary(h);
+      } else {
+        std::cerr << "[CppInterOp Dispatch] error code=" << GetLastError()
+                  << "\n";
+      }
 #else
-    void* handle = dlopen(path, RTLD_LOCAL | RTLD_NOW);
-    if (handle) {
-      // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
-      getProc = reinterpret_cast<void* (*)(const char*)>(
-          dlsym(handle, "CppGetProcAddress"));
-      if (!getProc)
-        dlclose(handle);
-    } else {
-      std::cerr << "[CppInterOp Dispatch] " << dlerror() << "\n";
-    }
+      void* handle = dlopen(path, RTLD_LOCAL | RTLD_NOW);
+      if (handle) {
+        // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
+        getProc = reinterpret_cast<void* (*)(const char*)>(
+            dlsym(handle, "CppGetProcAddress"));
+        if (!getProc)
+          dlclose(handle);
+      } else {
+        std::cerr << "[CppInterOp Dispatch] " << dlerror() << "\n";
+      }
 #endif
-  });
-
-  if (!getProc) {
-    init = std::make_unique<std::once_flag>();
-    getProc = nullptr;
-    return nullptr;
+    }
   }
+
+  if (!getProc)
+    return nullptr;
 
   return getProc(name);
 }

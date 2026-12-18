@@ -181,8 +181,14 @@ static void WriteReproducerPrologue(llvm::raw_ostream& OS,
   OS << "  static bool inited = false;\n";
   OS << "  if (inited) return;\n";
   OS << "  const char* path = std::getenv(\"CPPINTEROP_LIBRARY_PATH\");\n";
-  if (!LibPath.empty())
-    OS << "  if (!path) path = R\"PATH(" << LibPath << ")PATH\";\n";
+  if (!LibPath.empty()) {
+    std::string Delim = "PATH";
+    unsigned Suffix = 0;
+    while (LibPath.find(")" + Delim + "\"") != std::string::npos)
+      Delim = "PATH_" + std::to_string(Suffix++);
+    OS << "  if (!path) path = R\"" << Delim << "(" << LibPath << ")" << Delim
+       << "\";\n";
+  }
   OS << "  Cpp::LoadDispatchAPI(path);\n";
   OS << "  inited = true;\n";
   OS << "}\n";
@@ -220,7 +226,15 @@ std::string TraceInfo::writeToFile(const std::string& Version) {
   return std::string(Path);
 }
 
+void TraceInfo::closeRegionFD() {
+  if (m_RegionFD >= 0) {
+    llvm::sys::Process::SafelyCloseFileDescriptor(m_RegionFD);
+    m_RegionFD = -1;
+  }
+}
+
 std::string TraceInfo::StartRegion(bool WriteOnStdErr) {
+  closeRegionFD();
   m_RegionStart = m_Log.size();
   m_InRegion = true;
   m_WriteOnStdErr = WriteOnStdErr;
@@ -239,7 +253,7 @@ std::string TraceInfo::StartRegion(bool WriteOnStdErr) {
   std::error_code EC = llvm::sys::fs::createUniqueFile(Path, FD, Path);
   if (EC)
     return "";
-  llvm::sys::Process::SafelyCloseFileDescriptor(FD);
+  m_RegionFD = FD;
   m_RegionPath = std::string(Path);
   return m_RegionPath;
 }
@@ -253,10 +267,12 @@ void TraceInfo::StopRegion(const std::string& Version) {
   if (m_WriteOnStdErr)
     return;
 
-  std::error_code EC;
-  llvm::raw_fd_ostream OS(m_RegionPath, EC);
-  if (EC)
+  if (m_RegionFD < 0)
     return;
+
+  int FD = m_RegionFD;
+  m_RegionFD = -1;
+  llvm::raw_fd_ostream OS(FD, /*shouldClose=*/true);
 
   DumpScope Guard(*this);
   std::string Ver = Version.empty() ? Cpp::GetVersion() : Version;

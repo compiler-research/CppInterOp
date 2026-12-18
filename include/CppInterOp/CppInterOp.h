@@ -60,7 +60,8 @@ static constexpr int kVTableOverlayPrefixSize = 2 + 1;
 /// overlay or i >= N.
 inline void*& VTableOverlayExtraSlot(void* inst, std::size_t i) {
   void** vptr = *reinterpret_cast<void***>(inst);
-  return vptr[-(detail::kVTableOverlayPrefixSize + 1 + static_cast<int>(i))];
+  return vptr[-(static_cast<std::ptrdiff_t>(detail::kVTableOverlayPrefixSize) +
+                1 + static_cast<std::ptrdiff_t>(i))];
 }
 
 struct VTableOverlayDeleter {
