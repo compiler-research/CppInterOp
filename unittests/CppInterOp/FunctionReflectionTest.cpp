@@ -3673,6 +3673,86 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, FunctionReflection_IsStaticMethod) {
   EXPECT_FALSE(Cpp::IsStaticMethod(SubDecls[4]));
 }
 
+#ifndef CPPINTEROP_USE_CLING
+// Emitting the function template's specialization also emits an inline
+// variable whose initializer needs a missing symbol; a template keeps both
+// deferred until the lookup. The emission fails, and is reported once, naming
+// GetFunctionAddress.
+TYPED_TEST(CPPINTEROP_TEST_MODE,
+           FunctionReflection_GetFunctionAddress_Unlinked) {
+#ifdef __EMSCRIPTEN__
+  // The intentional materialization failure leaves the process-global wasm
+  // dynamic-linking state broken for every later load (see issue #1071).
+  GTEST_SKIP() << "A failed module load poisons wasm dynamic linking";
+#endif
+#ifdef _WIN32
+  // The intentional failure makes ORC print "JIT session error :" on
+  // stderr, which MSBuild's canonical-error scraping promotes to a build
+  // error (MSB8066) even though every test passes.
+  GTEST_SKIP() << "MSBuild's canonical-error scraping treats ORC's "
+                  "JIT-session-failure stderr line as a build failure";
+#endif
+  // The intentional failure makes the remote dlupdate fail, and the
+  // out-of-process session then may block instead of reporting the error.
+  if (TypeParam::isOutOfProcess)
+    GTEST_SKIP() << "A failed dlupdate wedges the out-of-process session";
+  std::vector<const char*> interpreter_args = {"-std=c++17"};
+  TestFixture::CreateInterpreter(interpreter_args);
+  ASSERT_EQ(Cpp::Declare("int deferred_missing();"
+                         "template <class T> struct DV {"
+                         "  static inline int v = deferred_missing(); };"
+                         "template <class T> int deferred_fn() {"
+                         "  return DV<T>::v; }"),
+            0);
+  std::vector<Cpp::FuncRef> Candidates;
+  std::vector<Cpp::FuncRef> Ambiguous;
+  Cpp::GetClassTemplatedMethods("deferred_fn", Cpp::GetGlobalScope(),
+                                Candidates);
+  std::vector<Cpp::TemplateArgInfo> Explicit = {Cpp::GetType("int").data};
+  Cpp::FuncRef Fn =
+      Cpp::BestOverloadFunctionMatch(Candidates, Explicit, {}, Ambiguous);
+  ASSERT_TRUE(Fn);
+  testing::internal::CaptureStderr();
+  void* Address = Cpp::GetFunctionAddress(Fn);
+  std::string Err = testing::internal::GetCapturedStderr();
+  EXPECT_EQ(Address, nullptr);
+  EXPECT_EQ(llvm::StringRef(Err).count("Failed to GetFunctionAddress"), 1U)
+      << Err;
+  EXPECT_EQ(Err.find("[ForceCodeGen]"), std::string::npos) << Err;
+}
+#endif // !CPPINTEROP_USE_CLING
+
+#ifndef CPPINTEROP_USE_CLING
+// Emitting the function instantiates the definition of a static member whose
+// initializer does not compile, so the emission fails to parse rather than to
+// link. That is reported once too, naming GetFunctionAddress.
+TYPED_TEST(CPPINTEROP_TEST_MODE,
+           FunctionReflection_GetFunctionAddress_DoesNotCompile) {
+  std::vector<const char*> interpreter_args = {"-std=c++17"};
+  TestFixture::CreateInterpreter(interpreter_args);
+  ASSERT_EQ(Cpp::Declare("template <class T> struct DC {"
+                         "  static inline int v = T::missing; };"
+                         "template <class T> int uncompiled_fn() {"
+                         "  return DC<T>::v; }"),
+            0);
+  std::vector<Cpp::FuncRef> Candidates;
+  std::vector<Cpp::FuncRef> Ambiguous;
+  Cpp::GetClassTemplatedMethods("uncompiled_fn", Cpp::GetGlobalScope(),
+                                Candidates);
+  std::vector<Cpp::TemplateArgInfo> Explicit = {Cpp::GetType("int").data};
+  Cpp::FuncRef Fn =
+      Cpp::BestOverloadFunctionMatch(Candidates, Explicit, {}, Ambiguous);
+  ASSERT_TRUE(Fn);
+  testing::internal::CaptureStderr();
+  void* Address = Cpp::GetFunctionAddress(Fn);
+  std::string Err = testing::internal::GetCapturedStderr();
+  EXPECT_EQ(Address, nullptr);
+  EXPECT_EQ(llvm::StringRef(Err).count("Failed to GetFunctionAddress"), 1U)
+      << Err;
+  EXPECT_EQ(Err.find("[ForceCodeGen]"), std::string::npos) << Err;
+}
+#endif // !CPPINTEROP_USE_CLING
+
 TYPED_TEST(CPPINTEROP_TEST_MODE, FunctionReflection_GetFunctionAddress) {
 #ifdef _WIN32
   GTEST_SKIP() << "Disabled on Windows. Needs fixing.";
