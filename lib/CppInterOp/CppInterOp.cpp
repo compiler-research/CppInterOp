@@ -375,7 +375,9 @@ bool DeleteInterpreter(InterpRef I /*=nullptr*/) {
 static clang::Sema& getSema() { return getInterp().getCI()->getSema(); }
 static clang::ASTContext& getASTContext() { return getSema().getASTContext(); }
 
-static void ForceCodeGen(Decl* D, compat::Interpreter& I) {
+/// Emits \p D, which CodeGen deferred. With clang-repl, fails if it does not
+/// compile or link, which the caller reports; cling reports its own errors.
+static llvm::Error ForceCodeGen(Decl* D, compat::Interpreter& I) {
   // The decl was deferred by CodeGen. Force its emission.
   // FIXME: In ASTContext::DeclMustBeEmitted we should check if the
   // Decl::isUsed is set or we should be able to access CodeGen's
@@ -386,13 +388,13 @@ static void ForceCodeGen(Decl* D, compat::Interpreter& I) {
 #ifdef CPPINTEROP_USE_CLING
   cling::Interpreter::PushTransactionRAII RAII(&I);
   I.getCI()->getASTConsumer().HandleTopLevelDecl(DeclGroupRef(D));
+  return llvm::Error::success();
 #else // CLANG_REPL
   I.getCI()->getASTConsumer().HandleTopLevelDecl(DeclGroupRef(D));
   // Take the newest llvm::Module produced by CodeGen and send it to JIT.
   auto GeneratedPTU = I.Parse("");
   if (!GeneratedPTU)
-    llvm::logAllUnhandledErrors(GeneratedPTU.takeError(), llvm::errs(),
-                                "[ForceCodeGen] Failed to generate PTU:");
+    return GeneratedPTU.takeError();
 
   // From cling's BackendPasses.cpp
   // FIXME: We need to upstream this code in IncrementalExecutor::addModule
@@ -405,9 +407,7 @@ static void ForceCodeGen(Decl* D, compat::Interpreter& I) {
       continue; // nothing to do
     GV.setLinkage(llvm::GlobalValue::WeakAnyLinkage);
   }
-  if (auto Err = I.Execute(*GeneratedPTU))
-    llvm::logAllUnhandledErrors(std::move(Err), llvm::errs(),
-                                "[ForceCodeGen] Failed to execute PTU:");
+  return I.Execute(*GeneratedPTU);
 #endif
 }
 
@@ -3241,9 +3241,21 @@ void* GetFunctionAddress(FuncRef method) {
         !FD->getDefinition())
       InstantiateFunctionDefinition(D);
     ASTContext& C = getASTContext();
-    if (isDiscardableGVALinkage(C.GetGVALinkageForFunction(FD)))
-      ForceCodeGen(FD, getInterp());
-    return INTEROP_RETURN(GetFunctionAddress(FD));
+    llvm::Error CodeGenErr =
+        isDiscardableGVALinkage(C.GetGVALinkageForFunction(FD))
+            ? ForceCodeGen(FD, getInterp())
+            : llvm::Error::success();
+    // The emission also fails for what earlier input left behind; the
+    // function can still be there.
+    void* Address = GetFunctionAddress(FD);
+    if (!Address && CodeGenErr) {
+      llvm::logAllUnhandledErrors(std::move(CodeGenErr), llvm::errs(),
+                                  "Failed to GetFunctionAddress:");
+      return INTEROP_RETURN(nullptr);
+    }
+    // Found: the emission failed for earlier input, not for this function.
+    llvm::consumeError(std::move(CodeGenErr));
+    return INTEROP_RETURN(Address);
   }
   return INTEROP_RETURN(nullptr);
 }
@@ -3927,7 +3939,9 @@ intptr_t GetVariableOffset(compat::Interpreter& I, Decl* D,
         }
       }
     }
-    if (!address && !EmittedBeforeLookup) {
+    llvm::Error CodeGenErr = [&]() -> llvm::Error {
+      if (address || EmittedBeforeLookup)
+        return llvm::Error::success();
       auto Linkage = C.GetGVALinkageForVariable(VD);
       // Odr-use emission only for discardable-ODR entities (inline/constexpr
       // statics) — the class the used-list crash traced to. Internal-linkage
@@ -3937,14 +3951,25 @@ intptr_t GetVariableOffset(compat::Interpreter& I, Decl* D,
       // reference; both stay on the stock UsedAttr path.
       if (isDiscardableGVALinkage(Linkage) &&
           (Linkage != GVA_DiscardableODR || !EmitVariableViaOdrUse(I, VD)))
-        ForceCodeGen(VD, I);
-    }
+        return ForceCodeGen(VD, I);
+      return llvm::Error::success();
+    }();
+    // The emission also fails for what earlier input left behind; the
+    // variable can still be there.
     auto VDAorErr = compat::getSymbolAddress(I, StringRef(mangledName));
     if (!VDAorErr) {
-      llvm::logAllUnhandledErrors(VDAorErr.takeError(), llvm::errs(),
+      // Why the emission failed says more than the lookup.
+      llvm::Error Err = VDAorErr.takeError();
+      if (CodeGenErr) {
+        llvm::consumeError(std::move(Err));
+        Err = std::move(CodeGenErr);
+      }
+      llvm::logAllUnhandledErrors(std::move(Err), llvm::errs(),
                                   "Failed to GetVariableOffset:");
       return 0;
     }
+    // Found: the emission failed for earlier input, not for this variable.
+    llvm::consumeError(std::move(CodeGenErr));
     if (EmittedBeforeLookup)
       getInterpInfo(&I).MaterializedODRVariables.insert(VD->getCanonicalDecl());
     return (intptr_t)jitTargetAddressToPointer<void*>(VDAorErr.get());
