@@ -27,6 +27,7 @@
 #include <algorithm>
 #include <csignal>
 #include <cstdlib>
+#include <vector>
 
 #ifndef _WIN32
 #include <sys/wait.h>
@@ -420,7 +421,8 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, Interpreter_Process) {
 #endif
   if (TypeParam::isOutOfProcess)
     GTEST_SKIP() << "Test fails for OOP JIT builds";
-  std::vector<const char*> interpreter_args = { "-include", "new", "-Xclang", "-iwithsysroot/include/compat" };
+  std::vector<const char*> interpreter_args = {"-Xclang",
+                                               "-iwithsysroot/include/compat"};
   TestFixture::CreateInterpreter(interpreter_args);
   EXPECT_TRUE(Cpp::Process("") == 0);
   EXPECT_TRUE(Cpp::Process("int a = 12;") == 0);
@@ -1071,7 +1073,6 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, Interpreter_WrapperCacheIsPerInterpreter) {
   auto AddDecl1 = Cpp::GetNamed("add");
   ASSERT_TRUE(AddDecl1);
 
-  Cpp::Declare("#include <new>"); // Needed by JitCall
   auto JC1 = Cpp::MakeFunctionCallable(Cpp::FuncRef{AddDecl1.data});
   ASSERT_TRUE(JC1.isValid());
 
@@ -1088,7 +1089,6 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, Interpreter_WrapperCacheIsPerInterpreter) {
   auto AddDecl2 = Cpp::GetNamed("add");
   ASSERT_TRUE(AddDecl2);
 
-  Cpp::Declare("#include <new>"); // Needed by JitCall
   auto JC2 = Cpp::MakeFunctionCallable(Cpp::FuncRef{AddDecl2.data});
   ASSERT_TRUE(JC2.isValid());
 
