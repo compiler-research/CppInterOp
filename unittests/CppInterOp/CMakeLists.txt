@@ -138,6 +138,18 @@ endif()
 add_subdirectory(TestSharedLib)
 add_dependencies(DynamicLibraryManagerTests TestSharedLib)
 
+# The shared library carries CppInterOp's version in its SONAME, so that a
+# client built against another release does not load it.
+if(BUILD_SHARED_LIBS AND CPPINTEROP_SHARED_LIBRARY_VERSIONING AND UNIX
+   AND NOT APPLE AND NOT EMSCRIPTEN AND CMAKE_READELF)
+  add_test(NAME cppinterop-Soname
+    COMMAND ${CMAKE_READELF} -d $<TARGET_FILE:CppInterOp>)
+  string(REPLACE "." "\\." _soname_version
+    "${CPPINTEROP_VERSION_MAJOR}.${CPPINTEROP_VERSION_MINOR}")
+  set_tests_properties(cppinterop-Soname PROPERTIES PASS_REGULAR_EXPRESSION
+    "soname: \\[libCppInterOp\\.so\\.${_soname_version}\\]")
+endif()
+
 # Cross-TU VTableOverlay perf check, built as part of the test suite.
 # Standalone-only (its Google Benchmark dependency is provisioned only then;
 # keeps it out of embedded host builds such as ROOT). Excluded on WASM
