@@ -5129,6 +5129,11 @@ void make_narg_call_with_return(compat::Interpreter& I, const FunctionDecl* FD,
   }
 }
 
+// Starts a diagnostic about a wrapper that cannot be made.
+llvm::raw_ostream& wrapper_error() {
+  return llvm::errs() << "TClingCallFunc::make_wrapper:";
+}
+
 int get_wrapper_code(compat::Interpreter& I, const FunctionDecl* FD,
                      std::string& wrapper_name, std::string& wrapper) {
   assert(FD && "generate_wrapper called without a function decl!");
@@ -5149,160 +5154,40 @@ int get_wrapper_code(compat::Interpreter& I, const FunctionDecl* FD,
   if (!FD->isDefined(Definition)) {
     FunctionDecl::TemplatedKind TK = FD->getTemplatedKind();
     switch (TK) {
-    case FunctionDecl::TK_NonTemplate: {
-      // Ordinary function, not a template specialization.
-      // Note: This might be ok, the body might be defined
-      //       in a library, and all we have seen is the
-      //       header file.
-      // llvm::errs() << "TClingCallFunc::make_wrapper" << ":" <<
-      //      "Cannot make wrapper for a function which is "
-      //      "declared but not defined!";
-      // return 0;
-    } break;
-    case FunctionDecl::TK_FunctionTemplate: {
-      // This decl is actually a function template,
-      // not a function at all.
-      llvm::errs() << "TClingCallFunc::make_wrapper"
-                   << ":"
-                   << "Cannot make wrapper for a function template!";
+    case FunctionDecl::TK_NonTemplate:
+      // Ordinary function, not a template specialization. This might be ok:
+      // the body might be defined in a library, and all we have seen is the
+      // header file.
+      break;
+    case FunctionDecl::TK_FunctionTemplate:
+      // This decl is actually a function template, not a function at all.
+      wrapper_error() << "Cannot make wrapper for a function template!";
       return 0;
-    } break;
-    case FunctionDecl::TK_MemberSpecialization: {
-      // This function is the result of instantiating an ordinary
-      // member function of a class template, or of instantiating
-      // an ordinary member function of a class member of a class
-      // template, or of specializing a member function template
-      // of a class template, or of specializing a member function
-      // template of a class member of a class template.
-      if (!FD->isTemplateInstantiation()) {
-        // We are either TSK_Undeclared or
-        // TSK_ExplicitSpecialization.
-        // Note: This might be ok, the body might be defined
-        //       in a library, and all we have seen is the
-        //       header file.
-        // llvm::errs() << "TClingCallFunc::make_wrapper" << ":" <<
-        //      "Cannot make wrapper for a function template "
-        //      "explicit specialization which is declared "
-        //      "but not defined!";
-        // return 0;
-        break;
-      }
-      const FunctionDecl* Pattern = FD->getTemplateInstantiationPattern();
-      if (!Pattern) {
-        llvm::errs() << "TClingCallFunc::make_wrapper"
-                     << ":"
-                     << "Cannot make wrapper for a member function "
-                        "instantiation with no pattern!";
-        return 0;
-      }
-      FunctionDecl::TemplatedKind PTK = Pattern->getTemplatedKind();
-      TemplateSpecializationKind PTSK =
-          Pattern->getTemplateSpecializationKind();
-      if (
-          // The pattern is an ordinary member function.
-          (PTK == FunctionDecl::TK_NonTemplate) ||
-          // The pattern is an explicit specialization, and
-          // so is not a template.
-          ((PTK != FunctionDecl::TK_FunctionTemplate) &&
-           ((PTSK == TSK_Undeclared) ||
-            (PTSK == TSK_ExplicitSpecialization)))) {
-        // Note: This might be ok, the body might be defined
-        //       in a library, and all we have seen is the
-        //       header file.
-        break;
-      } else if (!Pattern->hasBody()) {
-        llvm::errs() << "TClingCallFunc::make_wrapper"
-                     << ":"
-                     << "Cannot make wrapper for a member function "
-                        "instantiation with no body!";
-        return 0;
-      }
-      if (FD->isImplicitlyInstantiable()) {
-        needInstantiation = true;
-      }
-    } break;
-    case FunctionDecl::TK_FunctionTemplateSpecialization: {
-      // This function is the result of instantiating a function
-      // template or possibly an explicit specialization of a
-      // function template.  Could be a namespace DRef function or a
-      // member function.
-      if (!FD->isTemplateInstantiation()) {
-        // We are either TSK_Undeclared or
-        // TSK_ExplicitSpecialization.
-        // Note: This might be ok, the body might be defined
-        //       in a library, and all we have seen is the
-        //       header file.
-        // llvm::errs() << "TClingCallFunc::make_wrapper" << ":" <<
-        //      "Cannot make wrapper for a function template "
-        //      "explicit specialization which is declared "
-        //      "but not defined!";
-        // return 0;
-        break;
-      }
-      const FunctionDecl* Pattern = FD->getTemplateInstantiationPattern();
-      if (!Pattern) {
-        llvm::errs() << "TClingCallFunc::make_wrapper"
-                     << ":"
-                     << "Cannot make wrapper for a function template"
-                        "instantiation with no pattern!";
-        return 0;
-      }
-      FunctionDecl::TemplatedKind PTK = Pattern->getTemplatedKind();
-      TemplateSpecializationKind PTSK =
-          Pattern->getTemplateSpecializationKind();
-      if (
-          // The pattern is an ordinary member function.
-          (PTK == FunctionDecl::TK_NonTemplate) ||
-          // The pattern is an explicit specialization, and
-          // so is not a template.
-          ((PTK != FunctionDecl::TK_FunctionTemplate) &&
-           ((PTSK == TSK_Undeclared) ||
-            (PTSK == TSK_ExplicitSpecialization)))) {
-        // Note: This might be ok, the body might be defined
-        //       in a library, and all we have seen is the
-        //       header file.
-        break;
-      }
-      if (!GetFunctionAddress(FD)) {
-        if (!Pattern->hasBody()) {
-          llvm::errs() << "TClingCallFunc::make_wrapper"
-                       << ":"
-                       << "Cannot make wrapper for a function template "
-                       << "instantiation with no body!";
-          return 0;
-        }
-        if (FD->isImplicitlyInstantiable()) {
-          needInstantiation = true;
-        }
-      }
-    } break;
+    case FunctionDecl::TK_MemberSpecialization:
+      // Instantiation of an ordinary member function of a class template (or
+      // of a class member of one), or specialization of a member function
+      // template of either.
+    case FunctionDecl::TK_FunctionTemplateSpecialization:
+      // Instantiation, or possibly explicit specialization, of a function
+      // template. Could be a namespace scope function or a member function.
     case FunctionDecl::TK_DependentFunctionTemplateSpecialization: {
-      // This function is the result of instantiating or
-      // specializing a  member function of a class template,
-      // or a member function of a class member of a class template,
-      // or a member function template of a class template, or a
-      // member function template of a class member of a class
-      // template where at least some part of the function is
+      // Like the above, where at least some part of the function is
       // dependent on a template argument.
       if (!FD->isTemplateInstantiation()) {
-        // We are either TSK_Undeclared or
-        // TSK_ExplicitSpecialization.
-        // Note: This might be ok, the body might be defined
-        //       in a library, and all we have seen is the
-        //       header file.
-        // llvm::errs() << "TClingCallFunc::make_wrapper" << ":" <<
-        //      "Cannot make wrapper for a dependent function "
-        //      "template explicit specialization which is declared "
-        //      "but not defined!";
-        // return 0;
+        // We are either TSK_Undeclared or TSK_ExplicitSpecialization. This
+        // might be ok: the body might be defined in a library, and all we
+        // have seen is the header file.
         break;
       }
+      const char* What = TK == FunctionDecl::TK_MemberSpecialization
+                             ? "member function"
+                         : TK == FunctionDecl::TK_FunctionTemplateSpecialization
+                             ? "function template"
+                             : "dependent function template";
       const FunctionDecl* Pattern = FD->getTemplateInstantiationPattern();
       if (!Pattern) {
-        llvm::errs() << "TClingCallFunc::make_wrapper"
-                     << ":"
-                     << "Cannot make wrapper for a dependent function template"
-                        "instantiation with no pattern!";
+        wrapper_error() << "Cannot make wrapper for a " << What
+                        << " instantiation with no pattern!";
         return 0;
       }
       FunctionDecl::TemplatedKind PTK = Pattern->getTemplatedKind();
@@ -5321,25 +5206,23 @@ int get_wrapper_code(compat::Interpreter& I, const FunctionDecl* FD,
         //       header file.
         break;
       }
+      // A function template specialization whose symbol the JIT already
+      // resolves needs neither a body nor an instantiation.
+      if (TK == FunctionDecl::TK_FunctionTemplateSpecialization &&
+          GetFunctionAddress(FD))
+        break;
       if (!Pattern->hasBody()) {
-        llvm::errs() << "TClingCallFunc::make_wrapper"
-                     << ":"
-                     << "Cannot make wrapper for a dependent function template"
-                        "instantiation with no body!";
+        wrapper_error() << "Cannot make wrapper for a " << What
+                        << " instantiation with no body!";
         return 0;
       }
-      if (FD->isImplicitlyInstantiable()) {
-        needInstantiation = true;
-      }
+      needInstantiation = FD->isImplicitlyInstantiable();
     } break;
-    default: {
+    default:
       // Will only happen if clang implementation changes.
       // Protect ourselves in case that happens.
-      llvm::errs() << "TClingCallFunc::make_wrapper"
-                   << ":"
-                   << "Unhandled template kind!";
+      wrapper_error() << "Unhandled template kind!";
       return 0;
-    } break;
     }
     // We do not set needInstantiation to true in these cases:
     //
@@ -5364,129 +5247,48 @@ int get_wrapper_code(compat::Interpreter& I, const FunctionDecl* FD,
     InstantiateFunctionDefinition(FDmod);
 
     if (!FD->isDefined(Definition)) {
-      llvm::errs() << "TClingCallFunc::make_wrapper"
-                   << ":"
-                   << "Failed to force template instantiation!";
+      wrapper_error() << "Failed to force template instantiation!";
       return 0;
     }
   }
   if (Definition) {
-    FunctionDecl::TemplatedKind TK = Definition->getTemplatedKind();
-    switch (TK) {
-    case FunctionDecl::TK_NonTemplate: {
+    // What Definition is, as named in the diagnostics below.
+    const char* What = nullptr;
+    switch (Definition->getTemplatedKind()) {
+    case FunctionDecl::TK_NonTemplate:
       // Ordinary function, not a template specialization.
-      if (Definition->isDeleted()) {
-        llvm::errs() << "TClingCallFunc::make_wrapper"
-                     << ":"
-                     << "Cannot make wrapper for a deleted function!";
-        return 0;
-      } else if (Definition->isLateTemplateParsed()) {
-        llvm::errs() << "TClingCallFunc::make_wrapper"
-                     << ":"
-                     << "Cannot make wrapper for a late template parsed "
-                        "function!";
-        return 0;
-      }
-      // else if (Definition->isDefaulted()) {
-      //   // Might not have a body, but we can still use it.
-      //}
-      // else {
-      //   // Has a body.
-      //}
-    } break;
-    case FunctionDecl::TK_FunctionTemplate: {
-      // This decl is actually a function template,
-      // not a function at all.
-      llvm::errs() << "TClingCallFunc::make_wrapper"
-                   << ":"
-                   << "Cannot make wrapper for a function template!";
+      What = "function";
+      break;
+    case FunctionDecl::TK_MemberSpecialization:
+      // Instantiation of an ordinary member function of a class template or
+      // of a member class of a class template.
+      What = "member function of a specialization";
+      break;
+    case FunctionDecl::TK_FunctionTemplateSpecialization:
+      What = "function template specialization";
+      break;
+    case FunctionDecl::TK_DependentFunctionTemplateSpecialization:
+      What = "dependent function template specialization";
+      break;
+    case FunctionDecl::TK_FunctionTemplate:
+      // This decl is actually a function template, not a function at all.
+      wrapper_error() << "Cannot make wrapper for a function template!";
       return 0;
-    } break;
-    case FunctionDecl::TK_MemberSpecialization: {
-      // This function is the result of instantiating an ordinary
-      // member function of a class template or of a member class
-      // of a class template.
-      if (Definition->isDeleted()) {
-        llvm::errs() << "TClingCallFunc::make_wrapper"
-                     << ":"
-                     << "Cannot make wrapper for a deleted member function "
-                        "of a specialization!";
-        return 0;
-      } else if (Definition->isLateTemplateParsed()) {
-        llvm::errs() << "TClingCallFunc::make_wrapper"
-                     << ":"
-                     << "Cannot make wrapper for a late template parsed "
-                        "member function of a specialization!";
-        return 0;
-      }
-      // else if (Definition->isDefaulted()) {
-      //   // Might not have a body, but we can still use it.
-      //}
-      // else {
-      //   // Has a body.
-      //}
-    } break;
-    case FunctionDecl::TK_FunctionTemplateSpecialization: {
-      // This function is the result of instantiating a function
-      // template or possibly an explicit specialization of a
-      // function template.  Could be a namespace DRef function or a
-      // member function.
-      if (Definition->isDeleted()) {
-        llvm::errs() << "TClingCallFunc::make_wrapper"
-                     << ":"
-                     << "Cannot make wrapper for a deleted function "
-                        "template specialization!";
-        return 0;
-      } else if (Definition->isLateTemplateParsed()) {
-        llvm::errs() << "TClingCallFunc::make_wrapper"
-                     << ":"
-                     << "Cannot make wrapper for a late template parsed "
-                        "function template specialization!";
-        return 0;
-      }
-      // else if (Definition->isDefaulted()) {
-      //   // Might not have a body, but we can still use it.
-      //}
-      // else {
-      //   // Has a body.
-      //}
-    } break;
-    case FunctionDecl::TK_DependentFunctionTemplateSpecialization: {
-      // This function is the result of instantiating or
-      // specializing a  member function of a class template,
-      // or a member function of a class member of a class template,
-      // or a member function template of a class template, or a
-      // member function template of a class member of a class
-      // template where at least some part of the function is
-      // dependent on a template argument.
-      if (Definition->isDeleted()) {
-        llvm::errs() << "TClingCallFunc::make_wrapper"
-                     << ":"
-                     << "Cannot make wrapper for a deleted dependent function "
-                        "template specialization!";
-        return 0;
-      } else if (Definition->isLateTemplateParsed()) {
-        llvm::errs() << "TClingCallFunc::make_wrapper"
-                     << ":"
-                     << "Cannot make wrapper for a late template parsed "
-                        "dependent function template specialization!";
-        return 0;
-      }
-      // else if (Definition->isDefaulted()) {
-      //   // Might not have a body, but we can still use it.
-      //}
-      // else {
-      //   // Has a body.
-      //}
-    } break;
-    default: {
+    default:
       // Will only happen if clang implementation changes.
       // Protect ourselves in case that happens.
-      llvm::errs() << "TClingCallFunc::make_wrapper"
-                   << ":"
-                   << "Unhandled template kind!";
+      wrapper_error() << "Unhandled template kind!";
       return 0;
-    } break;
+    }
+    // A defaulted function might have no body, but we can still use it.
+    if (Definition->isDeleted()) {
+      wrapper_error() << "Cannot make wrapper for a deleted " << What << "!";
+      return 0;
+    }
+    if (Definition->isLateTemplateParsed()) {
+      wrapper_error() << "Cannot make wrapper for a late template parsed "
+                      << What << "!";
+      return 0;
     }
   }
   // A C++23 explicit object parameter is bound via the `obj->` receiver of the
@@ -5616,12 +5418,10 @@ JitCall::GenericCall make_wrapper(compat::Interpreter& I,
   if (wrapper) {
     WrapperStore.insert(std::make_pair(FD, wrapper));
   } else {
-    llvm::errs() << "TClingCallFunc::make_wrapper"
-                 << ":"
-                 << "Failed to compile\n"
-                 << "==== SOURCE BEGIN ====\n"
-                 << wrapper_code << "\n"
-                 << "==== SOURCE END ====\n";
+    wrapper_error() << "Failed to compile\n"
+                    << "==== SOURCE BEGIN ====\n"
+                    << wrapper_code << "\n"
+                    << "==== SOURCE END ====\n";
   }
   LLVM_DEBUG(dbgs() << "Compiled '" << (wrapper ? "" : "un")
                     << "successfully:\n"
