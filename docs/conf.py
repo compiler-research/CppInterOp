@@ -145,7 +145,6 @@ emcmake cmake -G Ninja \
     {0}/xeus-cpp/
 
 emmake ninja xeus-cpp-static
-exit 1
 emmake ninja xcpp
 exit 1
 emmake ninja install
