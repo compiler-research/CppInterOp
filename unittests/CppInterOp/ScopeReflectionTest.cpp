@@ -1062,6 +1062,18 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, ScopeReflection_GetNamedWithUsing) {
       << "anonymous-namespace member should be visible at TU scope";
 }
 
+// A variable is not a scope to look a name up in.
+TYPED_TEST(CPPINTEROP_TEST_MODE, ScopeReflection_GetNamedParentNotAScope) {
+  TestFixture::CreateInterpreter();
+  ASSERT_EQ(Cpp::Declare("int gv = 1; int g2 = 2;"), 0);
+  Cpp::DeclRef gv = Cpp::GetNamed("gv");
+  ASSERT_TRUE(gv);
+  EXPECT_TRUE(Cpp::GetNamed("g2"));
+  EXPECT_FALSE(Cpp::GetNamed("g2", gv));
+  EXPECT_TRUE(Cpp::IsVisibleName("g2"));
+  EXPECT_FALSE(Cpp::IsVisibleName("g2", gv));
+}
+
 TYPED_TEST(CPPINTEROP_TEST_MODE, ScopeReflection_IsVisibleName) {
   std::string code = R"(
     namespace N {

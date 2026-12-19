@@ -1427,6 +1427,9 @@ DeclRef GetNamed(const std::string& name, ConstDeclRef parent /*= nullptr*/) {
   if (parent) {
     auto* D = unwrap<clang::Decl>(GetUnderlyingScope(parent));
     Within = llvm::dyn_cast<clang::DeclContext>(D);
+    // Nothing is declared in a parent that is not a scope.
+    if (!Within)
+      return INTEROP_RETURN(nullptr);
   }
   compat::SynthesizingCodeRAII RAII(&getInterp());
   if (Within)
@@ -1481,6 +1484,9 @@ bool IsVisibleName(const std::string& name, ConstDeclRef parent /*= nullptr*/) {
   if (parent) {
     auto* D = unwrap<clang::Decl>(GetUnderlyingScope(parent));
     Within = llvm::dyn_cast<clang::DeclContext>(D);
+    // Nothing is visible from a parent that is not a scope.
+    if (!Within)
+      return INTEROP_RETURN(false);
   }
   compat::SynthesizingCodeRAII RAII(&getInterp());
   if (Within)
