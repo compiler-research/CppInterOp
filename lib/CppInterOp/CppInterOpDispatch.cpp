@@ -4,6 +4,7 @@
 // because it needs the Cpp:: function declarations.
 
 #include "CppInterOp/CppInterOp.h"
+#include "CppInterOp/CppInterOpTypes.h"
 
 #include <iostream>
 #include <string_view>
@@ -33,6 +34,10 @@ static const std::unordered_map<std::string_view, CppFnPtrTy> DispatchMap = {
 #pragma warning(pop)
 #endif
 // NOLINTEND(cppcoreguidelines-pro-type-cstyle-cast)
+
+extern "C" CPPINTEROP_API unsigned CppGetDispatchABIVersion() {
+  return CPPINTEROP_DISPATCH_ABI_VERSION;
+}
 
 extern "C" CPPINTEROP_API CppFnPtrTy CppGetProcAddress(const char* funcName) {
   auto it = DispatchMap.find(funcName);
