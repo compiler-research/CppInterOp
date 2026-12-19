@@ -6658,8 +6658,10 @@ FuncRef InstantiateTemplateFunctionFromString(const char* function_template) {
 
   if (!Cpp::Declare(instance.c_str(), /*silent=*/false)) {
     auto* VD = unwrap<VarDecl>(Cpp::GetNamed(id, nullptr));
-    DeclRefExpr* DRE = (DeclRefExpr*)VD->getInit()->IgnoreImpCasts();
-    return INTEROP_RETURN(DRE->getDecl());
+    // Only an expression that names a function gives one.
+    auto* DRE = dyn_cast<DeclRefExpr>(VD->getInit()->IgnoreImpCasts());
+    if (DRE && isa<FunctionDecl>(DRE->getDecl()))
+      return INTEROP_RETURN(DRE->getDecl());
   }
   return INTEROP_RETURN(nullptr);
 }
