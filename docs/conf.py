@@ -138,13 +138,11 @@ emcmake cmake -G Ninja \
     -DCMAKE_FIND_ROOT_PATH_MODE_PACKAGE=ON \
     -DXEUS_CPP_RESOURCE_DIR="$LLVM_BUILD_DIR/lib/clang/$LLVM_VERSION" \
     -DSYSROOT_PATH="$SYSROOT_PATH" \
-    -DCMAKE_SHARED_LINKER_FLAGS=-L$LLVM_BUILD_DIR/lib \
     -DCMAKE_EXE_LINKER_FLAGS=-L$LLVM_BUILD_DIR/lib \
-    -DCMAKE_MODULE_LINKER_FLAGS=-L$LLVM_BUILD_DIR/lib \
     -DXEUS_CPP_BUILD_TESTS=OFF \
     {0}/xeus-cpp/
 free -h
-EMCC_CORES=1 EMCC_CFLAGS="-O0" emmake ninja install -j 1 &
+EMCC_CORES=1 EMCC_CFLAGS="-O0 -Wl,--threads=1" emmake ninja install -j 1 &
 NINJA_PID=$!
 
 cd {0}
