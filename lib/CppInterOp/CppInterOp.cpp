@@ -97,6 +97,7 @@
 #include "llvm/IR/GlobalValue.h"
 #include "llvm/Support/Casting.h"
 #include "llvm/Support/CommandLine.h"
+#include "llvm/Support/Compiler.h"
 #include "llvm/Support/Debug.h"
 #include "llvm/Support/Error.h"
 #include "llvm/Support/FileSystem.h"
@@ -111,6 +112,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cassert>
 #include <cstddef>
 #include <cstdint>
@@ -541,21 +543,20 @@ bool JitCall::AreArgumentsValid(void* result, ArgList args, void* self,
   return Valid;
 }
 
-// Trace-hook impls reached via DispatchRaw from JitCall's inline body.
-// Off-trace the slot is nullptr and these never run.
-void CppInterOpTraceJitCallInvokeImpl(const JitCall* JC, void* result,
-                                      void** args, std::size_t nargs,
-                                      void* self) {
+// Trace-hook impls reached through JitCall::TraceHooks from JitCall's inline
+// body. Off-trace the hooks are null and these never run.
+static void CppInterOpTraceJitCallInvokeImpl(ConstFuncRef Func, void* result,
+                                             void** args, std::size_t nargs,
+                                             void* self) {
   auto* TI = CppInterOp::Tracing::TheTraceInfo;
   if (!TI)
     return;
   std::string Name;
   llvm::raw_string_ostream OS(Name);
-  const auto* FD = unwrap<FunctionDecl>(JC->m_FD);
+  const auto* FD = unwrap<FunctionDecl>(Func);
   FD->getNameForDiagnostic(OS, FD->getASTContext().getPrintingPolicy(),
                            /*Qualified=*/true);
-  LLVM_DEBUG(dbgs() << "Run '" << Name << "', compiled at: "
-                    << (void*)JC->m_GenericCall << " with result at: " << result
+  LLVM_DEBUG(dbgs() << "Run '" << Name << "' with result at: " << result
                     << " , args at: " << args << " , arg count: " << nargs
                     << " , self at: " << self << "\n";);
   std::string SelfPart = self ? TI->lookupHandle(self) : "";
@@ -564,19 +565,19 @@ void CppInterOpTraceJitCallInvokeImpl(const JitCall* JC, void* result,
                                 SelfPart.empty() ? "nullptr" : SelfPart));
 }
 
-void CppInterOpTraceJitCallInvokeDestructorImpl(const JitCall* JC, void* object,
-                                                unsigned long nary,
-                                                int withFree) {
+static void CppInterOpTraceJitCallInvokeDestructorImpl(ConstFuncRef Func,
+                                                       void* object,
+                                                       unsigned long nary,
+                                                       int withFree) {
   auto* TI = CppInterOp::Tracing::TheTraceInfo;
   if (!TI)
     return;
   std::string Name;
   llvm::raw_string_ostream OS(Name);
-  const auto* FD = unwrap<FunctionDecl>(JC->m_FD);
+  const auto* FD = unwrap<FunctionDecl>(Func);
   FD->getNameForDiagnostic(OS, FD->getASTContext().getPrintingPolicy(),
                            /*Qualified=*/true);
-  LLVM_DEBUG(dbgs() << "Finish '" << Name
-                    << "', compiled at: " << (void*)JC->m_DestructorCall);
+  LLVM_DEBUG(dbgs() << "Finish '" << Name << "'");
   std::string ObjPart = object ? TI->lookupHandle(object) : "nullptr";
   TI->appendToLog(
       llvm::formatv("  // JitCall::InvokeDestructor {0}(object={1}, nary={2}, "
@@ -584,15 +585,16 @@ void CppInterOpTraceJitCallInvokeDestructorImpl(const JitCall* JC, void* object,
                     Name, ObjPart, nary, withFree));
 }
 
-// Post-invoke trace hook reached via DispatchRaw. Constructors and
+// Post-invoke trace hook. Constructors and
 // pointer/reference returns deposit a fresh T* at *result; registering
 // it as vN lets later trace lines render the name instead of
 // `nullptr /*unknown*/`. No-op for value or void returns.
-void CppInterOpTraceJitCallInvokeReturnImpl(const JitCall* JC, void* result) {
+static void CppInterOpTraceJitCallInvokeReturnImpl(ConstFuncRef Func,
+                                                   void* result) {
   auto* TI = CppInterOp::Tracing::TheTraceInfo;
   if (!TI || !result)
     return;
-  const auto* FD = unwrap<FunctionDecl>(JC->m_FD);
+  const auto* FD = unwrap<FunctionDecl>(Func);
   bool RegisterPtr = isa<CXXConstructorDecl>(FD);
   if (!RegisterPtr) {
     QualType RT = FD->getReturnType();
@@ -602,6 +604,20 @@ void CppInterOpTraceJitCallInvokeReturnImpl(const JitCall* JC, void* result) {
     return;
   if (void* p = *static_cast<void* const*>(result))
     TI->getOrRegisterHandle(p);
+}
+
+// What every JitCall points to: the hooks, or null until tracing starts.
+static JitCall::ActiveTraceHooks& activeTraceHooks() {
+  static JitCall::ActiveTraceHooks Active{nullptr};
+  return Active;
+}
+
+LLVM_LIBRARY_VISIBILITY void EnableJitCallTracing() {
+  static constexpr JitCall::TraceHooks Hooks = {
+      &CppInterOpTraceJitCallInvokeImpl,
+      &CppInterOpTraceJitCallInvokeDestructorImpl,
+      &CppInterOpTraceJitCallInvokeReturnImpl};
+  activeTraceHooks().store(&Hooks, std::memory_order_relaxed);
 }
 
 #undef DEBUG_TYPE
@@ -5837,8 +5853,9 @@ CPPINTEROP_API JitCall MakeFunctionCallable(InterpRef I, ConstFuncRef func) {
   // FIXME: Unify with make_wrapper.
   if (const auto* Dtor = dyn_cast<CXXDestructorDecl>(D)) {
     if (auto Wrapper = make_dtor_wrapper(*interp, Dtor->getParent()))
-      return INTEROP_RETURN(
-          JitCall(JitCall::kDestructorCall, Wrapper, wrap<ConstFuncRef>(Dtor)));
+      return INTEROP_RETURN(JitCall(JitCall::kDestructorCall, Wrapper,
+                                    wrap<ConstFuncRef>(Dtor),
+                                    &activeTraceHooks()));
     // FIXME: else error we failed to compile the wrapper.
     return INTEROP_RETURN(JitCall{});
   }
@@ -5857,7 +5874,8 @@ CPPINTEROP_API JitCall MakeFunctionCallable(InterpRef I, ConstFuncRef func) {
     }
     if (auto Wrapper = make_wrapper(*interp, WrapFD, isUsingShadow))
       return INTEROP_RETURN(JitCall(JitCall::kConstructorCall, Wrapper,
-                                    wrap<ConstFuncRef>(Ctor)));
+                                    wrap<ConstFuncRef>(Ctor),
+                                    &activeTraceHooks()));
     // FIXME: else error we failed to compile the wrapper.
     return INTEROP_RETURN(JitCall{});
   }
@@ -5868,8 +5886,8 @@ CPPINTEROP_API JitCall MakeFunctionCallable(InterpRef I, ConstFuncRef func) {
     return INTEROP_RETURN(JitCall{});
 
   if (auto Wrapper = make_wrapper(*interp, FD, isUsingShadow)) {
-    return INTEROP_RETURN(
-        JitCall(JitCall::kGenericCall, Wrapper, wrap<ConstFuncRef>(FD)));
+    return INTEROP_RETURN(JitCall(JitCall::kGenericCall, Wrapper,
+                                  wrap<ConstFuncRef>(FD), &activeTraceHooks()));
   }
   // FIXME: else error we failed to compile the wrapper.
   return INTEROP_RETURN(JitCall{});

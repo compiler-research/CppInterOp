@@ -28,6 +28,7 @@
 #include "llvm/ADT/SmallString.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringMap.h"
+#include "llvm/Support/Compiler.h"
 #include "llvm/Support/FormatVariadic.h"
 #include "llvm/Support/Timer.h"
 #include "llvm/Support/raw_ostream.h"
@@ -43,6 +44,12 @@
 #include <type_traits>
 #include <unordered_map>
 #include <vector>
+
+namespace Cpp {
+/// Attaches the trace hooks that every JitCall points to, so that its
+/// invocations are traced, also those of a JitCall made before.
+LLVM_LIBRARY_VISIBILITY void EnableJitCallTracing();
+} // namespace Cpp
 
 namespace CppInterOp {
 namespace Tracing {

@@ -1286,6 +1286,27 @@ TEST_F(TracingTest, JitCallInvokeLogged) {
   EXPECT_EQ(result, 49);
 }
 
+// The hooks a JitCall points to are filled when tracing starts, so a JitCall
+// made before is traced as well.
+TEST_F(TracingTest, JitCallMadeBeforeTracingIsTraced) {
+  TheTraceInfo = nullptr;
+  Cpp::CreateInterpreter({});
+  Cpp::Declare("#include <new>");
+  Cpp::Declare("namespace EarlyNS { int twice(int x) { return 2 * x; } }");
+  auto JC = Cpp::MakeFunctionCallable(
+      Cpp::FuncRef{Cpp::GetNamed("twice", Cpp::GetScope("EarlyNS")).data});
+  ASSERT_TRUE(JC.isValid());
+
+  InitTracing();
+  int arg = 4;
+  int result = 0;
+  void* argp = &arg;
+  JC.Invoke(&result, {&argp, 1});
+
+  EXPECT_THAT(getFullLog(), HasSubstr("JitCall::Invoke EarlyNS::twice"));
+  EXPECT_EQ(result, 8);
+}
+
 TEST_F(TracingTest, JitCallConstructorInvokeLogged) {
   // Pins the InvokeConstructor inline-guard: ReportInvokeStart must fire
   // for kConstructorCall just as it does for kGenericCall.
@@ -1581,12 +1602,6 @@ TEST(TracingCoverageTest, AllPublicAPIsAreTraced) {
   ApiNames.erase("AreArgumentsValid");
   ApiNames.erase("ReportInvokeStart");
   ApiNames.erase("ReportInvokeEnd");
-  // Exclude the JitCall trace-hook impls: they are reached only from
-  // INTEROP_TRACE-instrumented inline code; tracing them recursively
-  // would just nest entries for no benefit.
-  ApiNames.erase("CppInterOpTraceJitCallInvokeImpl");
-  ApiNames.erase("CppInterOpTraceJitCallInvokeDestructorImpl");
-  ApiNames.erase("CppInterOpTraceJitCallInvokeReturnImpl");
 
   ASSERT_GT(ApiNames.size(), 100u)
       << "Suspiciously few API functions found — regex may be broken";
