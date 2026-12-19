@@ -40,7 +40,11 @@ infrastructure are described first.
 
 ## Misc
 
--
+- The library is now called `libCppInterOp` and its CMake target `CppInterOp`;
+  they were `libclangCppInterOp` and `clangCppInterOp`. Update the names you
+  link against, `dlopen`, or pass to `LoadDispatchAPI`.
+- Removed the deprecated forwarding header `clang/Interpreter/CppInterOp.h`. Use
+  `CppInterOp/CppInterOp.h`.
 
 ## Fixed Bugs
 

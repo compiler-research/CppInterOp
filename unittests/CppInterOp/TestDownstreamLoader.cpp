@@ -1,5 +1,5 @@
-// dlopens TestDownstreamLib without linking libclangCppInterOp; with
-// argv[1] = libclangCppInterOp path, also drives the probe's
+// dlopens TestDownstreamLib without linking libCppInterOp; with
+// argv[1] = libCppInterOp path, also drives the probe's
 // LoadDispatchAPI check to pin the X-macro slot-population contract.
 
 #include <cstdio>
@@ -36,7 +36,7 @@ int main(int argc, char** argv) {
                  lastErr());
     return 1;
   }
-  // argv[1] is the libclangCppInterOp path; verify slot population.
+  // argv[1] is the libCppInterOp path; verify slot population.
   int rc = 0;
   if (argc > 1) {
     auto* verify = reinterpret_cast<int (*)(const char*)>(

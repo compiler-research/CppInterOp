@@ -12,9 +12,8 @@ set(CMAKE_CXX_EXTENSIONS NO)
 option(CPPINTEROP_USE_CLING "Use Cling as backend" OFF)
 option(CPPINTEROP_USE_REPL "Use clang-repl as backend" ON)
 option(CPPINTEROP_ENABLE_TESTING "Enable the CppInterOp testing infrastructure." ON)
-option(CPPINTEROP_BUILD_TABLEGEN_ONLY "Only build cppinterop-tblgen (for cross-compilation)" OFF)
 
-#=Set OFF to suppress install() rules and route clangCppInterOp through
+#=Set OFF to suppress install() rules and route CppInterOp through
 # add_llvm_library(... BUILDTREE_ONLY)
 option(CPPINTEROP_INSTALL "Generate install rules for CppInterOp" ON)
 
@@ -22,7 +21,7 @@ option(CPPINTEROP_INSTALL "Generate install rules for CppInterOp" ON)
 # the Darwin layout: archives that cannot carry symlinks (Python wheels)
 # would otherwise materialize the SOVERSION namelink as a second full copy.
 option(CPPINTEROP_SHARED_LIBRARY_VERSIONING
-  "Attach the LLVM SOVERSION and namelink to shared clangCppInterOp" ON)
+  "Attach the LLVM SOVERSION and namelink to shared CppInterOp" ON)
 
 set(CPPINTEROP_BAKED_INTERPRETER_ARGS "" CACHE STRING
   "Space-separated arguments passed at interpreter creation (no quoting: arguments containing spaces are not supported)")
@@ -45,19 +44,6 @@ endif()
 # project, using LLVM as an external library:
 if( CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR )
   project(CppInterOp)
-
-  # When only building cppinterop-tblgen for cross-compilation, skip
-  # all find_package calls and library/test subdirectories. Only needs
-  # LLVM_DIR pointing to a native LLVM build with libLLVMTableGen.
-  if(CPPINTEROP_BUILD_TABLEGEN_ONLY)
-    find_package(LLVM REQUIRED CONFIG)
-    include_directories(${LLVM_INCLUDE_DIRS})
-    include(AddLLVM)
-    include(HandleLLVMOptions)
-    include(TableGen)
-    add_subdirectory(utils/TableGen)
-    return()
-  endif()
 
   if (NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
     message(WARNING "No build type selected. Defaulted CMAKE_BUILD_TYPE=Release.\n"
@@ -624,7 +610,7 @@ if (CPPINTEROP_INCLUDE_DOCS)
   add_subdirectory(docs)
 endif()
 
-if(NOT EMSCRIPTEN AND NOT CPPINTEROP_TABLEGEN_EXE)
+if(NOT CPPINTEROP_TABLEGEN_EXE)
   add_subdirectory(utils/TableGen)
 endif()
 if(CPPINTEROP_ENABLE_CLAD)

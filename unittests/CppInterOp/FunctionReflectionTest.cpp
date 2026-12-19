@@ -524,6 +524,18 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, FunctionReflection_HasDefaultConstructor) {
   EXPECT_FALSE(Cpp::HasDefaultConstructor(Decls[3]));
 }
 
+// A class that is only declared has no constructor to query or call.
+TYPED_TEST(CPPINTEROP_TEST_MODE,
+           FunctionReflection_HasDefaultConstructorNoDefinition) {
+  TestFixture::CreateInterpreter();
+  ASSERT_EQ(Cpp::Declare("struct Fwd;"), 0);
+  Cpp::DeclRef Fwd = Cpp::GetNamed("Fwd");
+  ASSERT_TRUE(Fwd);
+  EXPECT_FALSE(Cpp::HasDefaultConstructor(Fwd));
+  EXPECT_FALSE(Cpp::GetDefaultConstructor(Fwd));
+  EXPECT_FALSE(Cpp::Construct(Fwd));
+}
+
 TYPED_TEST(CPPINTEROP_TEST_MODE, FunctionReflection_GetDestructor) {
   std::vector<Decl*> Decls;
   std::string code = R"(
@@ -2495,6 +2507,16 @@ TYPED_TEST(CPPINTEROP_TEST_MODE,
   EXPECT_TRUE(Instance1);
 }
 
+// Only an expression that names a function gives a function.
+TYPED_TEST(
+    CPPINTEROP_TEST_MODE,
+    FunctionReflection_InstantiateTemplateFunctionFromStringNotAFunction) {
+  TestFixture::CreateInterpreter();
+  ASSERT_EQ(Cpp::Declare("int gv = 1;"), 0);
+  EXPECT_FALSE(Cpp::InstantiateTemplateFunctionFromString("gv"));
+  EXPECT_FALSE(Cpp::InstantiateTemplateFunctionFromString("1"));
+}
+
 TYPED_TEST(CPPINTEROP_TEST_MODE,
            FunctionReflection_InstantiateFunctionTemplate) {
   std::vector<Decl*> Decls;
@@ -3370,6 +3392,36 @@ TYPED_TEST(CPPINTEROP_TEST_MODE,
             "void consume(A0)");
   EXPECT_EQ(Cpp::GetFunctionSignature(ambiguous_candidates[1]),
             "void consume(B0)");
+}
+
+// An error that Clang reports during a match must not fail what comes after it.
+TYPED_TEST(CPPINTEROP_TEST_MODE,
+           FunctionReflection_BestOverloadFunctionMatch_ErrorDoesNotStick) {
+  std::vector<const char*> interpreter_args = {"-ftemplate-depth=16"};
+  TestFixture::CreateInterpreter(interpreter_args);
+  ASSERT_EQ(Cpp::Declare(R"(
+    template <int N> struct Deep { static constexpr int v = Deep<N + 1>::v; };
+    template <class T, int N = Deep<sizeof(T)>::v> int too_deep(T);
+    template <class T> int fine(T);
+  )"),
+            0);
+  std::vector<Cpp::TemplateArgInfo> args = {Cpp::GetType("int").data};
+  std::vector<Cpp::FuncRef> too_deep;
+  std::vector<Cpp::FuncRef> fine;
+  std::vector<Cpp::FuncRef> ambiguous;
+  Cpp::GetClassTemplatedMethods("too_deep", Cpp::GetGlobalScope(), too_deep);
+  Cpp::GetClassTemplatedMethods("fine", Cpp::GetGlobalScope(), fine);
+
+  // Capture the error: on Windows, MSBuild fails the test step for an
+  // error-like line in its output.
+  // What the too_deep match returns does not matter, only its error.
+  testing::internal::CaptureStderr();
+  Cpp::BestOverloadFunctionMatch(too_deep, {}, args, ambiguous);
+  EXPECT_TRUE(Cpp::BestOverloadFunctionMatch(fine, {}, args, ambiguous));
+  Cpp::BestOverloadFunctionMatch(too_deep, {}, args, ambiguous);
+  std::string err = testing::internal::GetCapturedStderr();
+  EXPECT_NE(err.find("maximum depth"), std::string::npos);
+  EXPECT_EQ(Cpp::Declare("int after_too_deep = 1;"), 0);
 }
 
 TYPED_TEST(CPPINTEROP_TEST_MODE,
@@ -4418,6 +4470,27 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, FunctionReflection_GetFunctionCallWrapper) {
   EXPECT_EQ(f3.getKind(), Cpp::JitCall::Kind::kGenericCall);
 }
 
+// Only a function can be called.
+TYPED_TEST(CPPINTEROP_TEST_MODE,
+           FunctionReflection_MakeFunctionCallableNotAFunction) {
+  TestFixture::CreateInterpreter();
+  ASSERT_EQ(Cpp::Declare(R"(
+    int gv = 1;
+    struct S {};
+    template <class T> T ft(T t) { return t; }
+  )"),
+            0);
+  std::vector<Cpp::FuncRef> ft;
+  Cpp::GetClassTemplatedMethods("ft", Cpp::GetGlobalScope(), ft);
+  ASSERT_EQ(ft.size(), 1U);
+  EXPECT_FALSE(Cpp::MakeFunctionCallable(ft[0]));
+  for (const char* Name : {"gv", "S"}) {
+    Cpp::DeclRef D = Cpp::GetNamed(Name);
+    ASSERT_TRUE(D) << Name;
+    EXPECT_FALSE(Cpp::MakeFunctionCallable(Cpp::FuncRef(D.data))) << Name;
+  }
+}
+
 TYPED_TEST(CPPINTEROP_TEST_MODE,
            FunctionReflection_JitCallNonTrailingParameterPack) {
   // Regression test for https://github.com/root-project/root/issues/14016.
@@ -4644,6 +4717,35 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, FunctionReflection_GetFunctionArgName) {
   EXPECT_EQ(Cpp::GetFunctionArgName(Decls[4], 1), "");
   EXPECT_EQ(Cpp::GetFunctionArgName(Decls[4], 2), "ch");
   EXPECT_EQ(Cpp::GetFunctionArgName(Decls[4], 3), "l");
+}
+
+// A null function, or a declaration that is not a function, has no
+// parameters and cannot be called.
+TYPED_TEST(CPPINTEROP_TEST_MODE, FunctionReflection_NullOrWrongKindFunction) {
+  TestFixture::CreateInterpreter();
+  ASSERT_EQ(Cpp::Declare("int gv = 1; struct S {}; int f(int a = 1);"), 0);
+  Cpp::FuncRef f = Cpp::GetNamed("f").data;
+  ASSERT_TRUE(f);
+  for (Cpp::FuncRef F :
+       {Cpp::FuncRef(nullptr), Cpp::FuncRef(Cpp::GetNamed("gv").data),
+        Cpp::FuncRef(Cpp::GetNamed("S").data)}) {
+    EXPECT_FALSE(Cpp::IsConstructor(F));
+    EXPECT_FALSE(Cpp::IsFunctionDeleted(F));
+    EXPECT_EQ(Cpp::GetFunctionArgName(F, 0), "");
+    EXPECT_EQ(Cpp::GetFunctionArgDefault(F, 0), "");
+  }
+  EXPECT_EQ(Cpp::GetOperatorArity(nullptr), Cpp::GetOperatorArity(f));
+  EXPECT_FALSE(Cpp::MakeFunctionCallable(Cpp::InterpRef(nullptr), f));
+  std::vector<Cpp::FuncRef> ambiguous;
+  EXPECT_EQ(Cpp::BestOverloadFunctionMatch(
+                {nullptr, f}, {}, {Cpp::GetType("int").data}, ambiguous),
+            f);
+  int obj = 0;
+  EXPECT_FALSE(Cpp::Destruct(nullptr, Cpp::GetNamed("S")));
+  EXPECT_FALSE(Cpp::Destruct(&obj, nullptr));
+  Cpp::InterpRef I = Cpp::GetInterpreter();
+  Cpp::UseExternalInterpreter(nullptr);
+  EXPECT_EQ(Cpp::GetInterpreter(), I);
 }
 
 TYPED_TEST(CPPINTEROP_TEST_MODE, FunctionReflection_GetFunctionArgDefault) {

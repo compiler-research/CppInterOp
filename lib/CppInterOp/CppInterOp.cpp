@@ -323,6 +323,8 @@ InterpRef GetInterpreter() {
 
 void UseExternalInterpreter(InterpRef I) {
   INTEROP_TRACE(I);
+  if (!I)
+    return INTEROP_VOID_RETURN();
   assert(GetInterpreters(false).empty() && "sInterpreter already in use!");
   SkipShutDown = true;
   RegisterInterpreter(unwrap<compat::Interpreter>(I), /*Owned=*/false);
@@ -674,12 +676,12 @@ bool IsAggregate(ConstDeclRef DRef) {
   const auto* D = unwrap<Decl>(DRef);
 
   // Aggregates are only arrays or tag decls.
-  if (const auto* ValD = dyn_cast<ValueDecl>(D))
+  if (const auto* ValD = dyn_cast_or_null<ValueDecl>(D))
     if (ValD->getType()->isArrayType())
       return INTEROP_RETURN(true);
 
   // struct, class, union
-  if (const auto* CXXRD = dyn_cast<CXXRecordDecl>(D))
+  if (const auto* CXXRD = dyn_cast_or_null<CXXRecordDecl>(D))
     return INTEROP_RETURN(CXXRD->isAggregate());
 
   return INTEROP_RETURN(false);
@@ -688,19 +690,19 @@ bool IsAggregate(ConstDeclRef DRef) {
 bool IsNamespace(ConstDeclRef DRef) {
   INTEROP_TRACE(DRef);
   const auto* D = unwrap<Decl>(DRef);
-  return INTEROP_RETURN(isa<NamespaceDecl>(D));
+  return INTEROP_RETURN(isa_and_nonnull<NamespaceDecl>(D));
 }
 
 bool IsClass(ConstDeclRef DRef) {
   INTEROP_TRACE(DRef);
   const auto* D = unwrap<Decl>(DRef);
-  return INTEROP_RETURN(isa<CXXRecordDecl>(D));
+  return INTEROP_RETURN(isa_and_nonnull<CXXRecordDecl>(D));
 }
 
 bool IsFunction(ConstDeclRef DRef) {
   INTEROP_TRACE(DRef);
   const auto* D = unwrap<Decl>(DRef);
-  return INTEROP_RETURN(isa<FunctionDecl>(D));
+  return INTEROP_RETURN(isa_and_nonnull<FunctionDecl>(D));
 }
 
 bool HasAttribute(ConstDeclRef DRef, AttrKind kind) {
@@ -733,6 +735,8 @@ bool HasAttribute(ConstDeclRef DRef, AttrKind kind) {
 
 bool IsFunctionPointerType(ConstTypeRef TyRef) {
   INTEROP_TRACE(TyRef);
+  if (!TyRef)
+    return INTEROP_RETURN(false);
   QualType QT = QualType::getFromOpaquePtr(TyRef.data);
   return INTEROP_RETURN(QT->isFunctionPointerType());
 }
@@ -740,7 +744,7 @@ bool IsFunctionPointerType(ConstTypeRef TyRef) {
 bool IsClassPolymorphic(ConstDeclRef DRef) {
   INTEROP_TRACE(DRef);
   const auto* D = unwrap<Decl>(DRef);
-  if (const auto* CXXRD = llvm::dyn_cast<CXXRecordDecl>(D))
+  if (const auto* CXXRD = llvm::dyn_cast_or_null<CXXRecordDecl>(D))
     if (const auto* CXXRDD = CXXRD->getDefinition())
       return INTEROP_RETURN(CXXRDD->isPolymorphic());
   return INTEROP_RETURN(false);
@@ -879,11 +883,13 @@ static CXXRecordDecl* GetCXXRecordDefinition(const Decl* D) {
 
 size_t SizeOf(ConstDeclRef DRef) {
   INTEROP_TRACE(DRef);
-  assert(DRef);
   if (!IsComplete(DRef))
     return INTEROP_RETURN(0);
 
   if (const auto* RD = dyn_cast<RecordDecl>(unwrap<Decl>(DRef))) {
+    // A class that failed to instantiate has no layout.
+    if (RD->isInvalidDecl())
+      return INTEROP_RETURN(0);
     ASTContext& Context = RD->getASTContext();
     compat::SynthesizingCodeRAII RAII(&getInterp());
     const ASTRecordLayout& Layout = Context.getASTRecordLayout(RD);
@@ -895,6 +901,8 @@ size_t SizeOf(ConstDeclRef DRef) {
 
 bool IsBuiltin(ConstTypeRef TyRef) {
   INTEROP_TRACE(TyRef);
+  if (!TyRef)
+    return INTEROP_RETURN(false);
   QualType Ty = QualType::getFromOpaquePtr(TyRef.data);
   if (Ty->isBuiltinType() || Ty->isAnyComplexType())
     return INTEROP_RETURN(true);
@@ -949,6 +957,8 @@ bool IsEnumConstant(ConstDeclRef DRef) {
 
 bool IsEnumType(ConstTypeRef TyRef) {
   INTEROP_TRACE(TyRef);
+  if (!TyRef)
+    return INTEROP_RETURN(false);
   QualType QT = QualType::getFromOpaquePtr(TyRef.data);
   return INTEROP_RETURN(QT->isEnumeralType());
 }
@@ -997,6 +1007,8 @@ static bool isSmartPointer(const RecordType* RT) {
 
 bool IsSmartPtrType(ConstTypeRef TyRef) {
   INTEROP_TRACE(TyRef);
+  if (!TyRef)
+    return INTEROP_RETURN(false);
   QualType QT = QualType::getFromOpaquePtr(TyRef.data);
   if (const RecordType* RT = QT->getAs<RecordType>()) {
     // Add quick checks for the std smart prts to cover most of the cases.
@@ -1077,11 +1089,12 @@ int64_t GetEnumConstantValue(ConstDeclRef DRef) {
 
 size_t GetSizeOfType(ConstTypeRef TyRef) {
   INTEROP_TRACE(TyRef);
+  if (!TyRef)
+    return INTEROP_RETURN(0);
   QualType QT = QualType::getFromOpaquePtr(TyRef.data);
-  if (const TagType* TT = QT->getAs<TagType>())
-    return INTEROP_RETURN(SizeOf(TT->getDecl()));
+  if (const auto* RT = QT->getAs<RecordType>())
+    return INTEROP_RETURN(SizeOf(RT->getDecl()));
 
-  // FIXME: Can we get the size of a non-tag TyRef?
   auto TI = getSema().getASTContext().getTypeInfo(QT);
   size_t TypeSize = TI.Width;
   return INTEROP_RETURN(TypeSize / 8);
@@ -1236,6 +1249,8 @@ static Decl* GetScopeFromType(QualType QT) {
 
 DeclRef GetScopeFromType(ConstTypeRef TyRef) {
   INTEROP_TRACE(TyRef);
+  if (!TyRef)
+    return INTEROP_RETURN(nullptr);
   QualType QT = QualType::getFromOpaquePtr(TyRef.data);
   return INTEROP_RETURN(GetScopeFromType(QT));
 }
@@ -1427,6 +1442,9 @@ DeclRef GetNamed(const std::string& name, ConstDeclRef parent /*= nullptr*/) {
   if (parent) {
     auto* D = unwrap<clang::Decl>(GetUnderlyingScope(parent));
     Within = llvm::dyn_cast<clang::DeclContext>(D);
+    // Nothing is declared in a parent that is not a scope.
+    if (!Within)
+      return INTEROP_RETURN(nullptr);
   }
   compat::SynthesizingCodeRAII RAII(&getInterp());
   if (Within)
@@ -1481,6 +1499,9 @@ bool IsVisibleName(const std::string& name, ConstDeclRef parent /*= nullptr*/) {
   if (parent) {
     auto* D = unwrap<clang::Decl>(GetUnderlyingScope(parent));
     Within = llvm::dyn_cast<clang::DeclContext>(D);
+    // Nothing is visible from a parent that is not a scope.
+    if (!Within)
+      return INTEROP_RETURN(false);
   }
   compat::SynthesizingCodeRAII RAII(&getInterp());
   if (Within)
@@ -1499,7 +1520,7 @@ DeclRef GetParentScope(ConstDeclRef DRef) {
   // is the mutable DRef.
   auto* D = const_cast<Decl*>(unwrap<clang::Decl>(DRef));
 
-  if (llvm::isa_and_nonnull<TranslationUnitDecl>(D)) {
+  if (!D || llvm::isa<TranslationUnitDecl>(D)) {
     return INTEROP_RETURN(nullptr);
   }
   // For a method handle that is a using-shadow, the parent must be the
@@ -1673,10 +1694,10 @@ static int64_t ComputeBaseOffset(ASTContext& Context,
 int64_t GetBaseClassOffset(ConstDeclRef derived, ConstDeclRef base,
                            const void* address) {
   INTEROP_TRACE(derived, base, address);
+  if (!derived || !base)
+    return INTEROP_RETURN(-1);
   if (base == derived)
     return INTEROP_RETURN(0);
-
-  assert(derived || base);
 
   compat::SynthesizingCodeRAII RAII(&getInterp());
 
@@ -1684,6 +1705,9 @@ int64_t GetBaseClassOffset(ConstDeclRef derived, ConstDeclRef base,
   const auto* BD = unwrap<Decl>(base);
   if (!isa<CXXRecordDecl>(DD) || !isa<CXXRecordDecl>(BD))
     return INTEROP_RETURN(-1);
+  // The same class, possibly named by another of its declarations.
+  if (DD->getCanonicalDecl() == BD->getCanonicalDecl())
+    return INTEROP_RETURN(0);
   const auto* DCXXRD = cast<CXXRecordDecl>(DD);
   const auto* BCXXRD = cast<CXXRecordDecl>(BD);
   // GCC's -Wmaybe-uninitialized false-positives here only under ASan:
@@ -1697,16 +1721,20 @@ int64_t GetBaseClassOffset(ConstDeclRef derived, ConstDeclRef base,
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wmaybe-uninitialized"
 #endif
-  CXXBasePaths Paths(/*FindAmbiguities=*/false, /*RecordPaths=*/true,
+  CXXBasePaths Paths(/*FindAmbiguities=*/true, /*RecordPaths=*/true,
                      /*DetectVirtual=*/false);
 #if defined(__GNUC__) && !defined(__clang__) && defined(__SANITIZE_ADDRESS__)
 #pragma GCC diagnostic pop
 #endif
-  DCXXRD->isDerivedFrom(BCXXRD, Paths);
+  ASTContext& C = getSema().getASTContext();
+  // There is no offset of a class that is not a base, nor of a base that
+  // occurs more than once, as in a diamond without virtual inheritance.
+  if (!DCXXRD->isDerivedFrom(BCXXRD, Paths) ||
+      Paths.isAmbiguous(C.getCanonicalType(compat::GetTypeFromDecl(BCXXRD))))
+    return INTEROP_RETURN(-1);
 
   // FIXME: We might want to cache these requests as they seem expensive.
-  return INTEROP_RETURN(ComputeBaseOffset(getSema().getASTContext(), DCXXRD,
-                                          Paths.front(), address));
+  return INTEROP_RETURN(ComputeBaseOffset(C, DCXXRD, Paths.front(), address));
 }
 
 template <typename DeclType, typename HandleType>
@@ -1788,7 +1816,8 @@ bool HasDefaultConstructor(ConstDeclRef DRef) {
   const auto* D = unwrap<clang::Decl>(DRef);
 
   if (const auto* CXXRD = llvm::dyn_cast_or_null<CXXRecordDecl>(D))
-    return INTEROP_RETURN(CXXRD->hasDefaultConstructor());
+    if (CXXRD->hasDefinition())
+      return INTEROP_RETURN(CXXRD->hasDefaultConstructor());
 
   return INTEROP_RETURN(false);
 }
@@ -1822,8 +1851,8 @@ FuncRef GetDestructor(ConstDeclRef DRef) {
 
 void DumpScope(ConstDeclRef DRef) {
   INTEROP_TRACE(DRef);
-  const auto* D = unwrap<clang::Decl>(DRef);
-  D->dump();
+  if (const auto* D = unwrap<clang::Decl>(DRef))
+    D->dump();
   return INTEROP_VOID_RETURN();
 }
 
@@ -1858,6 +1887,8 @@ std::vector<FuncRef> GetFunctionsUsingName(ConstDeclRef DRef,
     return INTEROP_RETURN(std::vector<FuncRef>{});
 
   const auto* D = unwrap<Decl>(GetUnderlyingScope(DRef));
+  if (!isa_and_nonnull<DeclContext>(D))
+    return INTEROP_RETURN(std::vector<FuncRef>{});
 
   std::vector<FuncRef> funcs;
   auto& S = getSema();
@@ -2144,6 +2175,8 @@ bool IsDeallocator(ConstFuncRef Fn, std::vector<DeallocType>& VPP) {
 
 bool IsFunctionProtoType(ConstTypeRef TyRef) {
   INTEROP_TRACE(TyRef);
+  if (!TyRef)
+    return INTEROP_RETURN(false);
   QualType QT = QualType::getFromOpaquePtr(TyRef.data);
   const auto* T = QT.getTypePtr();
   return INTEROP_RETURN(llvm::isa_and_nonnull<clang::FunctionProtoType>(T));
@@ -2668,6 +2701,8 @@ bool GetDeallocType(ConstFuncRef Fn, std::vector<DeallocType>& valPerParam) {
 
 void GetFnTypeSignature(ConstTypeRef fn_type, std::vector<TypeRef>& sig) {
   INTEROP_TRACE(fn_type, INTEROP_OUT(sig));
+  if (!fn_type)
+    return INTEROP_VOID_RETURN();
   QualType QT = QualType::getFromOpaquePtr(fn_type.data);
   const auto* FPT = QT->getAs<clang::FunctionProtoType>();
   if (!FPT)
@@ -2727,6 +2762,8 @@ TypeRef GetFunctionArgType(ConstFuncRef func, size_t iarg) {
 
 bool IsTemplateParmType(ConstTypeRef TyRef) {
   INTEROP_TRACE(TyRef);
+  if (!TyRef)
+    return INTEROP_RETURN(false);
   clang::QualType QT = clang::QualType::getFromOpaquePtr(TyRef.data);
   return INTEROP_RETURN(QT->isTemplateTypeParmType());
 }
@@ -2788,9 +2825,9 @@ bool IsTemplateInstantiationOrSpecialization(const Decl* D) {
 
 bool IsFunctionDeleted(ConstFuncRef function) {
   INTEROP_TRACE(function);
-  const auto* FD = cast<FunctionDecl>(
+  const auto* FD = dyn_cast_or_null<FunctionDecl>(
       UnwrapUsingShadowToFunction(unwrap<clang::Decl>(function)));
-  return INTEROP_RETURN(FD->isDeleted());
+  return INTEROP_RETURN(FD && FD->isDeleted());
 }
 
 bool IsTemplatedFunction(ConstFuncRef func) {
@@ -2879,7 +2916,9 @@ bool GetClassTemplatedMethods(const std::string& name, ConstDeclRef parent,
   DeclarationName DName = &getASTContext().Idents.get(name);
   clang::LookupResult R(S, DName, SourceLocation(), Sema::LookupOrdinaryName,
                         RedeclarationKind::ForVisibleRedeclaration);
-  auto* DC = clang::Decl::castToDeclContext(DU);
+  auto* DC = dyn_cast_or_null<DeclContext>(DU);
+  if (!DC)
+    return INTEROP_RETURN(!funcs.empty());
 
   compat::SynthesizingCodeRAII RAII(&getInterp());
   CppInternal::utils::Lookup::Named(&S, R, DC);
@@ -2928,6 +2967,9 @@ BestOverloadFunctionMatch(const std::vector<FuncRef>& candidates,
   auto& C = S.getASTContext();
 
   compat::SynthesizingCodeRAII RAII(&getInterp());
+  // Errors from Sema calls outside an input would fail the next one; reset
+  // them before the synthesized code is committed.
+  compat::DiagnosticsEngineRAII DiagsRAII(S.getDiagnostics());
 
   // The overload resolution interfaces in Sema require a list of expressions.
   // However, unlike handwritten C++, we do not always have a expression.
@@ -3024,7 +3066,7 @@ BestOverloadFunctionMatch(const std::vector<FuncRef>& candidates,
 
   for (auto i : candidates) {
     auto* Found = unwrap<Decl>(i);
-    if (!IsHiddenFriendFoundByADL(Found))
+    if (!Found || !IsHiddenFriendFoundByADL(Found))
       continue;
     auto FoundDeclAccessPair =
         DeclAccessPair::make(cast<NamedDecl>(Found), Found->getAccess());
@@ -3117,7 +3159,7 @@ bool IsPrivateMethod(ConstFuncRef method) {
 bool IsConstructor(ConstFuncRef method) {
   INTEROP_TRACE(method);
   const auto* D = UnwrapUsingShadowToFunction(unwrap<Decl>(method));
-  if (const auto* FTD = dyn_cast<FunctionTemplateDecl>(D))
+  if (const auto* FTD = dyn_cast_or_null<FunctionTemplateDecl>(D))
     return INTEROP_RETURN(IsConstructor(FTD->getTemplatedDecl()));
   return INTEROP_RETURN(llvm::isa_and_nonnull<CXXConstructorDecl>(D));
 }
@@ -3183,6 +3225,8 @@ bool IsConversionOperator(ConstFuncRef func) {
 
 void* GetFunctionAddress(const char* mangled_name) {
   INTEROP_TRACE(mangled_name);
+  if (!mangled_name)
+    return INTEROP_RETURN(nullptr);
   auto& I = getInterp();
   auto FDAorErr = compat::getSymbolAddress(I, mangled_name);
   if (llvm::Error Err = FDAorErr.takeError())
@@ -3513,12 +3557,12 @@ MakeVTableOverlay(void* inst, ConstDeclRef base, const ConstFuncRef* methods,
                   VTableOverlayDtorHook on_destroy, void* cleanup_data) {
   INTEROP_TRACE(inst, base, methods, overlay_fns, n_overlays,
                 n_extra_prefix_slots, on_destroy, cleanup_data);
+  if (!inst || (n_overlays && (!methods || !overlay_fns)))
+    return INTEROP_RETURN(nullptr);
   // Refuse layouts the single-primary-vptr overlay cannot fully express,
   // so the caller cannot silently produce mis-dispatching objects. Must run
   // before vtableMethodSlotCount: on MSVC, getVFTableLayout(RD, offset 0)
   // asserts when a virtual-inheritance class has no VFTable at that offset.
-  if (!inst)
-    return INTEROP_RETURN(nullptr);
   const auto* RD = llvm::dyn_cast_or_null<CXXRecordDecl>(unwrap<Decl>(base));
   if (RD)
     RD = RD->getDefinition();
@@ -3657,6 +3701,8 @@ DeclRef LookupDatamember(const std::string& name, ConstDeclRef parent) {
 
 bool IsLambdaClass(ConstTypeRef TyRef) {
   INTEROP_TRACE(TyRef);
+  if (!TyRef)
+    return INTEROP_RETURN(false);
   QualType QT = QualType::getFromOpaquePtr(TyRef.data);
   compat::SynthesizingCodeRAII RAII(&getInterp());
   if (auto* CXXRD = QT->getAsCXXRecordDecl()) {
@@ -3952,7 +3998,7 @@ intptr_t GetVariableOffset(ConstDeclRef var, ConstDeclRef parent) {
 // Check if the Access Specifier of the variable matches the provided value.
 bool CheckVariableAccess(ConstDeclRef var, AccessSpecifier AS) {
   const auto* D = unwrap<Decl>(var);
-  return D->getAccess() == AS;
+  return D && D->getAccess() == AS;
 }
 
 bool IsPublicVariable(ConstDeclRef var) {
@@ -3994,6 +4040,8 @@ bool IsConstVariable(ConstDeclRef var) {
 
 bool IsRecordType(ConstTypeRef TyRef) {
   INTEROP_TRACE(TyRef);
+  if (!TyRef)
+    return INTEROP_RETURN(false);
   QualType QT = QualType::getFromOpaquePtr(TyRef.data);
   return INTEROP_RETURN(QT->isRecordType());
 }
@@ -4041,6 +4089,8 @@ bool IsSameType(ConstTypeRef type_a, ConstTypeRef type_b) {
 
 bool IsPointerType(ConstTypeRef TyRef) {
   INTEROP_TRACE(TyRef);
+  if (!TyRef)
+    return INTEROP_RETURN(false);
   QualType QT = QualType::getFromOpaquePtr(TyRef.data);
   return INTEROP_RETURN(QT->isPointerType());
 }
@@ -4063,12 +4113,16 @@ TypeRef GetPointeeType(ConstTypeRef TyRef) {
 
 bool IsReferenceType(ConstTypeRef TyRef) {
   INTEROP_TRACE(TyRef);
+  if (!TyRef)
+    return INTEROP_RETURN(false);
   QualType QT = QualType::getFromOpaquePtr(TyRef.data);
   return INTEROP_RETURN(QT->isReferenceType());
 }
 
 ValueKind GetValueKind(ConstTypeRef TyRef) {
   INTEROP_TRACE(TyRef);
+  if (!TyRef)
+    return INTEROP_RETURN(ValueKind::None);
   QualType QT = QualType::getFromOpaquePtr(TyRef.data);
   if (QT->isRValueReferenceType())
     return INTEROP_RETURN(ValueKind::RValue);
@@ -4079,12 +4133,16 @@ ValueKind GetValueKind(ConstTypeRef TyRef) {
 
 TypeRef GetPointerType(ConstTypeRef TyRef) {
   INTEROP_TRACE(TyRef);
+  if (!TyRef)
+    return INTEROP_RETURN(nullptr);
   QualType QT = QualType::getFromOpaquePtr(TyRef.data);
   return INTEROP_RETURN(getASTContext().getPointerType(QT).getAsOpaquePtr());
 }
 
 TypeRef GetReferencedType(ConstTypeRef TyRef, bool rvalue) {
   INTEROP_TRACE(TyRef, rvalue);
+  if (!TyRef)
+    return INTEROP_RETURN(nullptr);
   QualType QT = QualType::getFromOpaquePtr(TyRef.data);
   if (rvalue)
     return INTEROP_RETURN(
@@ -4330,6 +4388,8 @@ TypeRef GetType(const std::string& name, ConstDeclRef parent /*= nullptr*/) {
 
 TypeRef GetComplexType(ConstTypeRef TyRef) {
   INTEROP_TRACE(TyRef);
+  if (!TyRef)
+    return INTEROP_RETURN(nullptr);
   QualType QT = QualType::getFromOpaquePtr(TyRef.data);
 
   return INTEROP_RETURN(getASTContext().getComplexType(QT).getAsOpaquePtr());
@@ -5763,7 +5823,7 @@ static JitCall::DestructorCall make_dtor_wrapper(compat::Interpreter& interp,
 CPPINTEROP_API JitCall MakeFunctionCallable(InterpRef I, ConstFuncRef func) {
   INTEROP_TRACE(I, func);
   const auto* InputD = unwrap<clang::Decl>(func);
-  if (!InputD)
+  if (!I || !InputD)
     return INTEROP_RETURN(JitCall{});
 
   // If the caller passed a using-shadow, unwrap to the target function but
@@ -5802,10 +5862,14 @@ CPPINTEROP_API JitCall MakeFunctionCallable(InterpRef I, ConstFuncRef func) {
     return INTEROP_RETURN(JitCall{});
   }
 
-  if (auto Wrapper =
-          make_wrapper(*interp, cast<FunctionDecl>(D), isUsingShadow)) {
-    return INTEROP_RETURN(JitCall(JitCall::kGenericCall, Wrapper,
-                                  wrap<ConstFuncRef>(cast<FunctionDecl>(D))));
+  // A variable, a class or a function template cannot be called.
+  const auto* FD = dyn_cast<FunctionDecl>(D);
+  if (!FD)
+    return INTEROP_RETURN(JitCall{});
+
+  if (auto Wrapper = make_wrapper(*interp, FD, isUsingShadow)) {
+    return INTEROP_RETURN(
+        JitCall(JitCall::kGenericCall, Wrapper, wrap<ConstFuncRef>(FD)));
   }
   // FIXME: else error we failed to compile the wrapper.
   return INTEROP_RETURN(JitCall{});
@@ -6188,6 +6252,8 @@ const char* GetResourceDir() {
 
 std::string DetectResourceDir(const char* ClangBinaryName /* = clang */) {
   INTEROP_TRACE(ClangBinaryName);
+  if (!ClangBinaryName)
+    return INTEROP_RETURN("");
   std::string cmd = std::string(ClangBinaryName) + " -print-resource-dir";
   std::vector<std::string> outs;
   exec(cmd.c_str(), outs);
@@ -6207,11 +6273,12 @@ std::string DetectResourceDir(const char* ClangBinaryName /* = clang */) {
 void DetectSystemCompilerIncludePaths(std::vector<std::string>& Paths,
                                       const char* CompilerName /*= "c++"*/) {
   INTEROP_TRACE(INTEROP_OUT(Paths), CompilerName);
+  if (!CompilerName)
+    return INTEROP_VOID_RETURN();
   std::string cmd = "LC_ALL=C ";
   cmd += CompilerName;
   cmd += " -xc++ -E -v /dev/null 2>&1 | sed -n -e '/^.include/,${' -e '/^ "
          "\\/.*/p' -e '}'";
-  std::vector<std::string> outs;
   exec(cmd.c_str(), Paths);
   return INTEROP_VOID_RETURN();
 }
@@ -6247,11 +6314,15 @@ static int Declare(compat::Interpreter& I, const char* code, bool silent) {
 
 int Declare(const char* code, bool silent) {
   INTEROP_TRACE(code, silent);
+  if (!code)
+    return INTEROP_RETURN(1);
   return INTEROP_RETURN(Declare(getInterp(), code, silent));
 }
 
 int Process(const char* code) {
   INTEROP_TRACE(code);
+  if (!code)
+    return INTEROP_RETURN(1);
   // Trap diagnostics like Declare: process's rc is kSuccess even when the
   // parse recovered from emitted errors or a wrapped expression failed at
   // run time, so callers cannot rely on it alone.
@@ -6316,6 +6387,8 @@ static Cpp::Box::Kind classifyByQualType(clang::QualType QT) {
 
 Box Evaluate(const char* code) {
   INTEROP_TRACE(code);
+  if (!code)
+    return INTEROP_RETURN(Box{});
   compat::Value V;
   auto res = getInterp().evaluate(code, V);
   CPPINTEROP_MSAN_UNPOISON_VALUE(V);
@@ -6353,6 +6426,11 @@ bool LoadLibrary(const char* lib_stem, bool lookup, std::string* error) {
   INTEROP_TRACE(lib_stem, lookup, error);
   if (error)
     error->clear();
+  if (!lib_stem) {
+    if (error)
+      *error = "no library name";
+    return INTEROP_RETURN(false);
+  }
 #ifdef CPPINTEROP_USE_CLING
   // cling::Interpreter::loadLibrary has no reason channel; report what the
   // lookup alone can tell.
@@ -6382,6 +6460,8 @@ void UnloadLibrary(const char* lib_stem) {
 std::string SearchLibrariesForSymbol(const char* mangled_name,
                                      bool search_system /*true*/) {
   INTEROP_TRACE(mangled_name, search_system);
+  if (!mangled_name)
+    return INTEROP_RETURN("");
   auto* DLM = getInterp().getDynamicLibraryManager();
   return INTEROP_RETURN(
       DLM->searchLibrariesForSymbol(mangled_name, search_system));
@@ -6469,12 +6549,16 @@ bool InsertOrReplaceJitSymbol(compat::Interpreter& I,
 bool InsertOrReplaceJitSymbol(const char* linker_mangled_name,
                               uint64_t address) {
   INTEROP_TRACE(linker_mangled_name, address);
+  if (!linker_mangled_name)
+    return INTEROP_RETURN(true);
   return INTEROP_RETURN(
       InsertOrReplaceJitSymbol(getInterp(), linker_mangled_name, address));
 }
 
 std::string ObjToString(const char* TyRef, void* obj) {
   INTEROP_TRACE(TyRef, obj);
+  if (!TyRef)
+    return INTEROP_RETURN("");
   return INTEROP_RETURN(getInterp().toString(TyRef, obj));
 }
 
@@ -6554,6 +6638,9 @@ Decl* InstantiateTemplate(TemplateDecl* TemplateD,
 DeclRef InstantiateTemplate(compat::Interpreter& I, DeclRef tmpl,
                             const TemplateArgInfo* template_args,
                             size_t template_args_size, bool instantiate_body) {
+  auto* TmplD = dyn_cast_or_null<TemplateDecl>(unwrap<Decl>(tmpl));
+  if (!TmplD)
+    return nullptr;
   auto& S = I.getSema();
   auto& C = S.getASTContext();
 
@@ -6572,7 +6659,6 @@ DeclRef InstantiateTemplate(compat::Interpreter& I, DeclRef tmpl,
     }
   }
 
-  auto* TmplD = unwrap<TemplateDecl>(tmpl);
   // We will create a new decl, push a transaction.
   compat::SynthesizingCodeRAII RAII(&getInterp());
   return InstantiateTemplate(TmplD, TemplateArgs, S, instantiate_body);
@@ -6599,7 +6685,10 @@ DeclRef InstantiateTemplate(DeclRef tmpl,
 void GetClassTemplateArgs(ConstDeclRef templ_instance,
                           std::vector<TemplateArgInfo>& args) {
   INTEROP_TRACE(templ_instance, INTEROP_OUT(args));
-  const auto* CTSD = unwrap<ClassTemplateSpecializationDecl>(templ_instance);
+  const auto* CTSD = dyn_cast_or_null<ClassTemplateSpecializationDecl>(
+      unwrap<Decl>(templ_instance));
+  if (!CTSD)
+    return INTEROP_VOID_RETURN();
   for (const auto& TA : CTSD->getTemplateArgs().asArray()) {
     // FIXME: Support cases with m_IntegralValue.
     args.push_back({TA.getAsType().getAsOpaquePtr()});
@@ -6638,6 +6727,8 @@ void GetClassTemplateInstantiationArgs(ConstDeclRef templ_instance,
 
 FuncRef InstantiateTemplateFunctionFromString(const char* function_template) {
   INTEROP_TRACE(function_template);
+  if (!function_template)
+    return INTEROP_RETURN(nullptr);
   // FIXME: Drop this interface and replace it with the proper overload
   // resolution handling and template instantiation selection.
 
@@ -6648,8 +6739,10 @@ FuncRef InstantiateTemplateFunctionFromString(const char* function_template) {
 
   if (!Cpp::Declare(instance.c_str(), /*silent=*/false)) {
     auto* VD = unwrap<VarDecl>(Cpp::GetNamed(id, nullptr));
-    DeclRefExpr* DRE = (DeclRefExpr*)VD->getInit()->IgnoreImpCasts();
-    return INTEROP_RETURN(DRE->getDecl());
+    // Only an expression that names a function gives one.
+    auto* DRE = dyn_cast<DeclRefExpr>(VD->getInit()->IgnoreImpCasts());
+    if (DRE && isa<FunctionDecl>(DRE->getDecl()))
+      return INTEROP_RETURN(DRE->getDecl());
   }
   return INTEROP_RETURN(nullptr);
 }
@@ -6738,6 +6831,8 @@ std::vector<long int> GetDimensions(ConstTypeRef TyRef) {
 
 bool IsTypeDerivedFrom(ConstTypeRef derived, ConstTypeRef base) {
   INTEROP_TRACE(derived, base);
+  if (!derived || !base)
+    return INTEROP_RETURN(false);
   auto& S = getSema();
   auto fakeLoc = GetValidSLoc(S);
   auto derivedType = clang::QualType::getFromOpaquePtr(derived.data);
@@ -6759,7 +6854,7 @@ std::string GetFunctionArgDefault(ConstFuncRef func, size_t param_index) {
                llvm::dyn_cast_or_null<clang::FunctionTemplateDecl>(D))
     PI = (FD->getTemplatedDecl())->getNonObjectParameter(param_index);
 
-  if (PI->hasDefaultArg()) {
+  if (PI && PI->hasDefaultArg()) {
     // Print the AST with ConstantsAsWritten and the interpreter's ASTContext:
     // literal leaves with valid source ranges then render from source text
     // ("3.14", not the representation-precision "3.1400000000000001"). The
@@ -6825,7 +6920,7 @@ std::string GetFunctionArgName(ConstFuncRef func, size_t param_index) {
                llvm::dyn_cast_or_null<clang::FunctionTemplateDecl>(D))
     PI = (FD->getTemplatedDecl())->getNonObjectParameter(param_index);
 
-  return INTEROP_RETURN(PI->getNameAsString());
+  return INTEROP_RETURN(PI ? PI->getNameAsString() : "");
 }
 
 std::string GetSpellingFromOperator(Operator Operator) {
@@ -6847,7 +6942,7 @@ Operator GetOperatorFromSpelling(const std::string& op) {
 OperatorArity GetOperatorArity(ConstFuncRef op) {
   INTEROP_TRACE(op);
   const auto* D = UnwrapUsingShadowToFunction(unwrap<Decl>(op));
-  if (const auto* FD = llvm::dyn_cast<FunctionDecl>(D)) {
+  if (const auto* FD = llvm::dyn_cast_or_null<FunctionDecl>(D)) {
     if (FD->isOverloadedOperator()) {
       switch (FD->getOverloadedOperator()) {
 #define OVERLOADED_OPERATOR(Name, Spelling, Token, Unary, Binary, MemberOnly)  \
@@ -6908,8 +7003,9 @@ ObjectRef Allocate(DeclRef DRef, size_t count) {
 
 void Deallocate(DeclRef DRef, ObjectRef address, size_t count) {
   INTEROP_TRACE(DRef, address, count);
-  size_t bytes = Cpp::SizeOf(DRef) * count;
-  ::operator delete(address.data, bytes);
+  // Allocate uses the unsized operator new. The sized operator delete exists
+  // only with sized deallocation, which Clang before 19 does not enable.
+  ::operator delete(address.data);
   return INTEROP_VOID_RETURN();
 }
 
@@ -6961,6 +7057,8 @@ bool Destruct(ObjectRef This, DeclRef DRef, bool withFree /*=true*/,
               size_t count /*=0UL*/) {
   INTEROP_TRACE(This, DRef, withFree, count);
   const auto* Class = unwrap<Decl>(DRef);
+  if (!This || !Class)
+    return INTEROP_RETURN(false);
   return INTEROP_RETURN(Destruct(getInterp(), This, Class, withFree, count));
 }
 

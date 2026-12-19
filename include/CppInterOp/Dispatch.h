@@ -61,7 +61,7 @@ inline void* dlGetProcAddress(const char* name,
   }
 
   std::call_once(*init, [customLibPath]() {
-  // Already loaded libCppInterOpclang.so in the process is prefered over
+  // Already loaded libCppInterOp.so in the process is prefered over
   // dlopening.
 #ifdef _WIN32
     if (HMODULE self = GetModuleHandleA(nullptr)) {
@@ -143,7 +143,7 @@ using namespace Cpp;
 // e.g. CN=GetFunctionAddress, DN=GetFunctionAddress_fn.
 //
 // The wrappers have hidden visibility so that the funtion is not exported
-// from the client. Otherwise the dynamic linker could bind libclangCppInterOp's
+// from the client. Otherwise the dynamic linker could bind libCppInterOp's
 // own references to Cpp::*
 #if defined(__GNUC__) && !defined(_WIN32) && !defined(__CYGWIN__)
 #define CPPINTEROP_DISPATCH_HIDDEN __attribute__((__visibility__("hidden")))

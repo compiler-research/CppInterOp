@@ -787,7 +787,9 @@ def GetBaseClassOffset : CppInterOpAPI {
 the offset comes from the record layout of a complete derived object. If address
 points to a live derived object or subobject and the path to base contains a
 virtual base, the offset is read from its vtable/vbtable. This also works when
-the complete object's dynamic type is unknown to the interpreter.}];
+the complete object's dynamic type is unknown to the interpreter. Returns 0 if
+derived and base are the same class, and -1 if derived or base is not a class,
+or if base is not a base of derived exactly once.}];
 
   let ReturnType = "int64_t";
   let Args = [
@@ -1521,7 +1523,8 @@ def HasDefaultConstructor : CppInterOpAPI {
 
 def InsertOrReplaceJitSymbol : CppInterOpAPI {
   let Doc = [{Inserts or replaces a symbol in the JIT with the one provided.
-This is useful for providing implementations for symbols not linked in.}];
+This is useful for providing implementations for symbols not linked in.
+\returns true on failure.}];
   let ReturnType = "bool";
   let Args = [
     Arg<"const char*", "linker_mangled_name">,
@@ -1741,9 +1744,10 @@ overlay does not touch and is rejected outright -- see \returns.
            does not trigger the callback. Pass nullptr to skip the dtor
            hook entirely (zero per-call overhead, slot not patched).
 \param[in] cleanup_data Opaque pointer passed back to \c on_destroy.
-\returns nullptr if \c inst is null, any method is null or not virtual,
-         \c base is not a polymorphic class, or \c base has multiple
-         polymorphic direct bases or any virtual base.}];
+\returns nullptr if \c inst is null, \c methods or \c overlay_fns is
+         null while \c n_overlays is not 0, any method is null or not
+         virtual, \c base is not a polymorphic class, or \c base has
+         multiple polymorphic direct bases or any virtual base.}];
   let NoCWrapper = true;
   let ReturnType = "VTableOverlay*";
   let Args = [

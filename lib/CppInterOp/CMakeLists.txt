@@ -136,7 +136,7 @@ endif(LLVM_LINK_LLVM_DYLIB)
 # The .td source lives here; generated output goes to the build tree's
 # include/CppInterOp/ so that CppInterOp.h can #include them.
 #
-# For cross-compilation (Emscripten), set CPPINTEROP_TABLEGEN_EXE to a
+# For cross-compilation (Non Emscripten), set CPPINTEROP_TABLEGEN_EXE to a
 # pre-built native cppinterop-tblgen binary, or build one in a native
 # build directory first.
 set(CPPINTEROP_TD_DIR ${CMAKE_CURRENT_SOURCE_DIR})
@@ -145,47 +145,62 @@ set(CPPINTEROP_TD_DEPS ${CPPINTEROP_TD_FILE}
                         ${CPPINTEROP_TD_DIR}/CppInterOpAPI.td)
 
 if(CPPINTEROP_TABLEGEN_EXE)
-  # Cross-compilation: use the provided native binary.
+  # Cross-compilation (non Emscripten): use the provided native binary.
   set(CPPINTEROP_TBLGEN_CMD ${CPPINTEROP_TABLEGEN_EXE})
   set(CPPINTEROP_TBLGEN_DEPS ${CPPINTEROP_TD_DEPS})
-elseif(NOT EMSCRIPTEN)
-  # Native build: use the just-built target.
-  set(CPPINTEROP_TBLGEN_CMD $<TARGET_FILE:cppinterop-tblgen>)
+else()
+  if(EMSCRIPTEN)
+    # Emscripten build: tblgen is a .js file that must be run via Node.js
+    set(CPPINTEROP_TBLGEN_CMD $ENV{EMSDK_NODE} $<TARGET_FILE:cppinterop-tblgen>)
+  else()
+    # Native build: use the just-built native binary directly.
+    set(CPPINTEROP_TBLGEN_CMD $<TARGET_FILE:cppinterop-tblgen>)
+  endif()
   set(CPPINTEROP_TBLGEN_DEPS cppinterop-tblgen ${CPPINTEROP_TD_DEPS})
 endif()
 
 if(CPPINTEROP_TBLGEN_CMD)
   file(MAKE_DIRECTORY ${CPPINTEROP_GEN_DIR})
 
+  if(EMSCRIPTEN)
+    set(CPPINTEROP_OPT_INCLUDES "-I/lib/CppInterOp/")
+    set(CPPINTEROP_OPT_PATH     "/lib/CppInterOp/CppInterOp.td")
+    set(CPPINTEROP_OUT_OPTION   ">")
+  else()
+    set(CPPINTEROP_OPT_INCLUDES "-I${CPPINTEROP_TD_DIR}")
+    set(CPPINTEROP_OPT_PATH     "${CPPINTEROP_TD_FILE}")
+    set(CPPINTEROP_OUT_OPTION   "-o")
+  endif()
+
   add_custom_command(
     OUTPUT ${CPPINTEROP_GEN_DIR}/CppInterOpAPI.inc
     COMMAND ${CPPINTEROP_TBLGEN_CMD}
-      -I${CPPINTEROP_TD_DIR} -gen-cppinterop-api
-      ${CPPINTEROP_TD_FILE} -o ${CPPINTEROP_GEN_DIR}/CppInterOpAPI.inc
+      ${CPPINTEROP_OPT_INCLUDES} -gen-cppinterop-api
+      ${CPPINTEROP_OPT_PATH} ${CPPINTEROP_OUT_OPTION} ${CPPINTEROP_GEN_DIR}/CppInterOpAPI.inc
     DEPENDS ${CPPINTEROP_TBLGEN_DEPS}
     COMMENT "Generating CppInterOpAPI.inc...")
 
   add_custom_command(
     OUTPUT ${CPPINTEROP_GEN_DIR}/CppInterOpDecl.inc
     COMMAND ${CPPINTEROP_TBLGEN_CMD}
-      -I${CPPINTEROP_TD_DIR} -gen-cppinterop-decl
-      ${CPPINTEROP_TD_FILE} -o ${CPPINTEROP_GEN_DIR}/CppInterOpDecl.inc
+      ${CPPINTEROP_OPT_INCLUDES} -gen-cppinterop-decl
+      ${CPPINTEROP_OPT_PATH} ${CPPINTEROP_OUT_OPTION} ${CPPINTEROP_GEN_DIR}/CppInterOpDecl.inc
     DEPENDS ${CPPINTEROP_TBLGEN_DEPS}
     COMMENT "Generating CppInterOpDecl.inc...")
 
   add_custom_command(
     OUTPUT ${CPPINTEROP_GEN_DIR}/CXCppInterOpDecl.inc
     COMMAND ${CPPINTEROP_TBLGEN_CMD}
-      -I${CPPINTEROP_TD_DIR} -gen-cx-cppinterop-decl
-      ${CPPINTEROP_TD_FILE} -o ${CPPINTEROP_GEN_DIR}/CXCppInterOpDecl.inc
+      ${CPPINTEROP_OPT_INCLUDES} -gen-cx-cppinterop-decl
+      ${CPPINTEROP_OPT_PATH} ${CPPINTEROP_OUT_OPTION} ${CPPINTEROP_GEN_DIR}/CXCppInterOpDecl.inc
     DEPENDS ${CPPINTEROP_TBLGEN_DEPS}
     COMMENT "Generating CXCppInterOpDecl.inc...")
 
   add_custom_command(
     OUTPUT ${CPPINTEROP_GEN_DIR}/CXCppInterOpImpl.inc
     COMMAND ${CPPINTEROP_TBLGEN_CMD}
-      -I${CPPINTEROP_TD_DIR} -gen-cx-cppinterop-impl
-      ${CPPINTEROP_TD_FILE} -o ${CPPINTEROP_GEN_DIR}/CXCppInterOpImpl.inc
+      ${CPPINTEROP_OPT_INCLUDES} -gen-cx-cppinterop-impl
+      ${CPPINTEROP_OPT_PATH} ${CPPINTEROP_OUT_OPTION} ${CPPINTEROP_GEN_DIR}/CXCppInterOpImpl.inc
     DEPENDS ${CPPINTEROP_TBLGEN_DEPS}
     COMMENT "Generating CXCppInterOpImpl.inc...")
 
@@ -248,7 +263,7 @@ set(_cppinterop_lib_install_args)
 if(NOT CPPINTEROP_INSTALL)
   list(APPEND _cppinterop_lib_install_args BUILDTREE_ONLY)
 endif()
-add_llvm_library(clangCppInterOp
+add_llvm_library(CppInterOp
   ${_cppinterop_lib_install_args}
   DISABLE_LLVM_LINK_LLVM_DYLIB
   CppInterOp.cpp
@@ -266,15 +281,15 @@ add_llvm_library(clangCppInterOp
 # llvm_add_library() stamps LLVM's VERSION/SOVERSION on shared libraries on
 # ELF platforms; unsetting them ships one unversioned file, as on Darwin.
 if(NOT CPPINTEROP_SHARED_LIBRARY_VERSIONING)
-  set_property(TARGET clangCppInterOp PROPERTY VERSION)
-  set_property(TARGET clangCppInterOp PROPERTY SOVERSION)
+  set_property(TARGET CppInterOp PROPERTY VERSION)
+  set_property(TARGET CppInterOp PROPERTY SOVERSION)
 endif()
 
 # The link interface CppInterOpConfig.cmake gives a static Emscripten
-# clangCppInterOp; empty otherwise. A cache entry, so the configure_file()
+# CppInterOp; empty otherwise. A cache entry, so the configure_file()
 # in the parent directory sees it.
 set(CPPINTEROP_CONFIG_INTERFACE_LIBS "" CACHE INTERNAL
-  "Link interface of the static Emscripten clangCppInterOp")
+  "Link interface of the static Emscripten CppInterOp")
 if(EMSCRIPTEN)
   if(BUILD_SHARED_LIBS)
   # FIXME: When dynamically linking the Emscripten shared library to the
@@ -286,11 +301,11 @@ if(EMSCRIPTEN)
   # Replace newlines with spaces
   string(REPLACE "\n" " " SYMBOLS_LIST "${SYMBOLS_LIST}")
 
-  target_compile_options(clangCppInterOp
+  target_compile_options(CppInterOp
     PRIVATE "SHELL: ${CPPINTEROP_LIBRARY_WASM_FLAGS}"
     PRIVATE "SHELL: ${CPPINTEROP_EXTRA_WASM_FLAGS}"
   )
-  target_link_options(clangCppInterOp
+  target_link_options(CppInterOp
     PRIVATE "SHELL: ${SYMBOLS_LIST}"
     PRIVATE "SHELL: ${CPPINTEROP_LIBRARY_WASM_FLAGS}"
     PRIVATE "SHELL: ${CPPINTEROP_EXTRA_WASM_FLAGS}"
@@ -300,17 +315,17 @@ if(EMSCRIPTEN)
     # expected to be in the same folder as the compiled Javascript. Relative to
     # this directory, which is where it is standalone and as an LLVM external
     # project alike.
-    add_custom_command(TARGET clangCppInterOp POST_BUILD
-      COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_FILE:clangCppInterOp>
+    add_custom_command(TARGET CppInterOp POST_BUILD
+      COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_FILE:CppInterOp>
               ${CMAKE_CURRENT_BINARY_DIR}/../../unittests/CppInterOp/
     )
   endif(CPPINTEROP_ENABLE_TESTING)
   else()
-  target_compile_options(clangCppInterOp
+  target_compile_options(CppInterOp
     PRIVATE "SHELL: ${CPPINTEROP_LIBRARY_WASM_FLAGS}"
     PRIVATE "SHELL: ${CPPINTEROP_EXTRA_WASM_FLAGS}"
   )
-  target_link_options(clangCppInterOp
+  target_link_options(CppInterOp
       PRIVATE "SHELL: ${CPPINTEROP_LIBRARY_WASM_FLAGS}"
       PRIVATE "SHELL: ${CPPINTEROP_EXTRA_WASM_FLAGS}"
   )
@@ -372,14 +387,13 @@ if(EMSCRIPTEN)
   get_recursive_interface_libs(_cppinterop_interface_libs ${link_libs})
   set(CPPINTEROP_CONFIG_INTERFACE_LIBS
     "INTERFACE_LINK_LIBRARIES \"${_cppinterop_interface_libs}\"" CACHE INTERNAL
-    "Link interface of the static Emscripten clangCppInterOp")
+    "Link interface of the static Emscripten CppInterOp")
   endif(BUILD_SHARED_LIBS)
 endif(EMSCRIPTEN)
 
 if(TARGET CppInterOpTableGen)
-  add_dependencies(clangCppInterOp CppInterOpTableGen)
+  add_dependencies(CppInterOp CppInterOpTableGen)
 endif()
-target_compile_definitions(clangCppInterOp PUBLIC "_CINDEX_LIB_") # workaround for the use of `CINDEX_LINKAGE`
 
 # Where clang keeps its builtin headers. MakeResourcesPath() derives this
 # from LLVM_BINARY_DIR at runtime, which misses wherever clang's headers are
