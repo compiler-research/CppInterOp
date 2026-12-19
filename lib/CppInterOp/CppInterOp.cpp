@@ -1788,7 +1788,8 @@ bool HasDefaultConstructor(ConstDeclRef DRef) {
   const auto* D = unwrap<clang::Decl>(DRef);
 
   if (const auto* CXXRD = llvm::dyn_cast_or_null<CXXRecordDecl>(D))
-    return INTEROP_RETURN(CXXRD->hasDefaultConstructor());
+    if (CXXRD->hasDefinition())
+      return INTEROP_RETURN(CXXRD->hasDefaultConstructor());
 
   return INTEROP_RETURN(false);
 }
