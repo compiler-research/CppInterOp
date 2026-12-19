@@ -4698,6 +4698,35 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, FunctionReflection_GetFunctionArgName) {
   EXPECT_EQ(Cpp::GetFunctionArgName(Decls[4], 3), "l");
 }
 
+// A null function, or a declaration that is not a function, has no
+// parameters and cannot be called.
+TYPED_TEST(CPPINTEROP_TEST_MODE, FunctionReflection_NullOrWrongKindFunction) {
+  TestFixture::CreateInterpreter();
+  ASSERT_EQ(Cpp::Declare("int gv = 1; struct S {}; int f(int a = 1);"), 0);
+  Cpp::FuncRef f = Cpp::GetNamed("f").data;
+  ASSERT_TRUE(f);
+  for (Cpp::FuncRef F :
+       {Cpp::FuncRef(nullptr), Cpp::FuncRef(Cpp::GetNamed("gv").data),
+        Cpp::FuncRef(Cpp::GetNamed("S").data)}) {
+    EXPECT_FALSE(Cpp::IsConstructor(F));
+    EXPECT_FALSE(Cpp::IsFunctionDeleted(F));
+    EXPECT_EQ(Cpp::GetFunctionArgName(F, 0), "");
+    EXPECT_EQ(Cpp::GetFunctionArgDefault(F, 0), "");
+  }
+  EXPECT_EQ(Cpp::GetOperatorArity(nullptr), Cpp::GetOperatorArity(f));
+  EXPECT_FALSE(Cpp::MakeFunctionCallable(Cpp::InterpRef(nullptr), f));
+  std::vector<Cpp::FuncRef> ambiguous;
+  EXPECT_EQ(Cpp::BestOverloadFunctionMatch(
+                {nullptr, f}, {}, {Cpp::GetType("int").data}, ambiguous),
+            f);
+  int obj = 0;
+  EXPECT_FALSE(Cpp::Destruct(nullptr, Cpp::GetNamed("S")));
+  EXPECT_FALSE(Cpp::Destruct(&obj, nullptr));
+  Cpp::InterpRef I = Cpp::GetInterpreter();
+  Cpp::UseExternalInterpreter(nullptr);
+  EXPECT_EQ(Cpp::GetInterpreter(), I);
+}
+
 TYPED_TEST(CPPINTEROP_TEST_MODE, FunctionReflection_GetFunctionArgDefault) {
   std::vector<Decl*> Decls;
   std::string code = R"(

@@ -235,6 +235,59 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, ScopeReflection_IsAggregate) {
   EXPECT_FALSE(Cpp::IsAggregate(Decls[4]));
 }
 
+// A null declaration is of no kind, and a declaration of the wrong kind has
+// none of the properties of a class or a template.
+TYPED_TEST(CPPINTEROP_TEST_MODE, ScopeReflection_NullOrWrongKindDecl) {
+  TestFixture::CreateInterpreter();
+  ASSERT_EQ(Cpp::Declare(R"(
+    int gv = 1;
+    struct S { virtual ~S() {} };
+    template <class T> struct TS {};
+    template <class T> void ft(T) {}
+  )"),
+            0);
+  Cpp::DeclRef Null = nullptr;
+  Cpp::DeclRef gv = Cpp::GetNamed("gv");
+  Cpp::DeclRef S = Cpp::GetNamed("S");
+  Cpp::DeclRef TS = Cpp::GetNamed("TS");
+  std::vector<Cpp::FuncRef> fts;
+  Cpp::GetClassTemplatedMethods("ft", Cpp::GetGlobalScope(), fts);
+  ASSERT_EQ(fts.size(), 1U);
+  Cpp::DeclRef ft = fts[0].data;
+  ASSERT_TRUE(gv && S && TS);
+
+  EXPECT_FALSE(Cpp::IsAggregate(Null));
+  EXPECT_FALSE(Cpp::IsNamespace(Null));
+  EXPECT_FALSE(Cpp::IsClass(Null));
+  EXPECT_FALSE(Cpp::IsFunction(Null));
+  EXPECT_FALSE(Cpp::IsClassPolymorphic(Null));
+  EXPECT_FALSE(Cpp::IsPublicVariable(Null));
+  EXPECT_FALSE(Cpp::IsProtectedVariable(Null));
+  EXPECT_FALSE(Cpp::IsPrivateVariable(Null));
+  EXPECT_FALSE(Cpp::GetParentScope(Null));
+  EXPECT_EQ(Cpp::SizeOf(Null), 0U);
+  EXPECT_EQ(Cpp::GetBaseClassOffset(Null, S), -1);
+  EXPECT_EQ(Cpp::GetBaseClassOffset(S, Null), -1);
+  EXPECT_EQ(Cpp::GetBaseClassOffset(Null, Null), -1);
+  Cpp::DumpScope(Null);
+  testing::internal::CaptureStderr();
+  Cpp::DumpScope(S);
+  EXPECT_FALSE(testing::internal::GetCapturedStderr().empty());
+
+  std::vector<Cpp::TemplateArgInfo> int_arg = {Cpp::GetType("int").data};
+  for (Cpp::DeclRef D : {Null, gv, S}) {
+    std::vector<Cpp::TemplateArgInfo> args;
+    Cpp::GetClassTemplateArgs(D, args);
+    EXPECT_TRUE(args.empty());
+    EXPECT_FALSE(Cpp::InstantiateTemplate(D, int_arg));
+  }
+  for (Cpp::DeclRef D : {Null, gv, TS, ft}) {
+    std::vector<Cpp::FuncRef> funcs;
+    EXPECT_FALSE(Cpp::GetClassTemplatedMethods("ft", D, funcs));
+    EXPECT_TRUE(Cpp::GetFunctionsUsingName(D, "ft").empty());
+  }
+}
+
 // Check that the CharInfo table has been constructed reasonably.
 TYPED_TEST(CPPINTEROP_TEST_MODE, ScopeReflection_IsNamespace) {
   std::vector<Decl*> Decls;

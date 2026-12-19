@@ -1741,9 +1741,10 @@ overlay does not touch and is rejected outright -- see \returns.
            does not trigger the callback. Pass nullptr to skip the dtor
            hook entirely (zero per-call overhead, slot not patched).
 \param[in] cleanup_data Opaque pointer passed back to \c on_destroy.
-\returns nullptr if \c inst is null, any method is null or not virtual,
-         \c base is not a polymorphic class, or \c base has multiple
-         polymorphic direct bases or any virtual base.}];
+\returns nullptr if \c inst is null, \c methods or \c overlay_fns is
+         null while \c n_overlays is not 0, any method is null or not
+         virtual, \c base is not a polymorphic class, or \c base has
+         multiple polymorphic direct bases or any virtual base.}];
   let NoCWrapper = true;
   let ReturnType = "VTableOverlay*";
   let Args = [
