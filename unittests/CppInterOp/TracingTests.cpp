@@ -1576,6 +1576,8 @@ TEST(TracingCoverageTest, AllPublicAPIsAreTraced) {
   ApiNames.erase("CppInterOpTraceJitCallInvokeImpl");
   ApiNames.erase("CppInterOpTraceJitCallInvokeDestructorImpl");
   ApiNames.erase("CppInterOpTraceJitCallInvokeReturnImpl");
+  // Likewise reached only from JitCall::InvokeConstructor.
+  ApiNames.erase("CppInterOpJitCallInvokeConstructorImpl");
 
   ASSERT_GT(ApiNames.size(), 100u)
       << "Suspiciously few API functions found — regex may be broken";
