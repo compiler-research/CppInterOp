@@ -421,6 +421,23 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, ScopeReflection_SizeOf) {
   EXPECT_EQ(Cpp::SizeOf(Decls[7]), sizeof(B));
 }
 
+// A specialization that failed to instantiate has no layout.
+TYPED_TEST(CPPINTEROP_TEST_MODE, ScopeReflection_SizeOfInvalid) {
+  TestFixture::CreateInterpreter();
+  ASSERT_EQ(
+      Cpp::Declare("template <class T> struct Bad { typename T::nope x; };"),
+      0);
+  std::vector<Cpp::TemplateArgInfo> args = {Cpp::GetType("int").data};
+  // Capture the error: on Windows, MSBuild fails the test step for an
+  // error-like line in its output.
+  testing::internal::CaptureStderr();
+  Cpp::DeclRef BadInt = Cpp::InstantiateTemplate(Cpp::GetNamed("Bad"), args);
+  testing::internal::GetCapturedStderr();
+  ASSERT_TRUE(BadInt);
+  EXPECT_EQ(Cpp::SizeOf(BadInt), 0U);
+  EXPECT_EQ(Cpp::GetSizeOfType(Cpp::GetTypeFromScope(BadInt)), 0U);
+}
+
 TYPED_TEST(CPPINTEROP_TEST_MODE, ScopeReflection_IsBuiltin) {
   // static std::set<std::string> g_builtins =
   // {"bool", "char", "signed char", "unsigned char", "wchar_t", "short", "unsigned short",

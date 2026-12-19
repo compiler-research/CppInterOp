@@ -884,6 +884,9 @@ size_t SizeOf(ConstDeclRef DRef) {
     return INTEROP_RETURN(0);
 
   if (const auto* RD = dyn_cast<RecordDecl>(unwrap<Decl>(DRef))) {
+    // A class that failed to instantiate has no layout.
+    if (RD->isInvalidDecl())
+      return INTEROP_RETURN(0);
     ASTContext& Context = RD->getASTContext();
     compat::SynthesizingCodeRAII RAII(&getInterp());
     const ASTRecordLayout& Layout = Context.getASTRecordLayout(RD);
