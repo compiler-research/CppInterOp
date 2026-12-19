@@ -524,6 +524,18 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, FunctionReflection_HasDefaultConstructor) {
   EXPECT_FALSE(Cpp::HasDefaultConstructor(Decls[3]));
 }
 
+// A class that is only declared has no constructor to query or call.
+TYPED_TEST(CPPINTEROP_TEST_MODE,
+           FunctionReflection_HasDefaultConstructorNoDefinition) {
+  TestFixture::CreateInterpreter();
+  ASSERT_EQ(Cpp::Declare("struct Fwd;"), 0);
+  Cpp::DeclRef Fwd = Cpp::GetNamed("Fwd");
+  ASSERT_TRUE(Fwd);
+  EXPECT_FALSE(Cpp::HasDefaultConstructor(Fwd));
+  EXPECT_FALSE(Cpp::GetDefaultConstructor(Fwd));
+  EXPECT_FALSE(Cpp::Construct(Fwd));
+}
+
 TYPED_TEST(CPPINTEROP_TEST_MODE, FunctionReflection_GetDestructor) {
   std::vector<Decl*> Decls;
   std::string code = R"(
