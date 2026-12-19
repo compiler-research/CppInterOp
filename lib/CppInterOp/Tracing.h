@@ -32,6 +32,7 @@
 #include "llvm/Support/Timer.h"
 #include "llvm/Support/raw_ostream.h"
 
+#include <atomic>
 #include <cassert>
 #include <cstdint>
 #include <functional>
@@ -718,10 +719,19 @@ public:
       m_Data->Returned = true;
   }
 
+#ifndef NDEBUG
+  /// How many signatures countParams parsed, so that a test can check that
+  /// INTEROP_TRACE parses one once per call site.
+  inline static std::atomic<unsigned> NumSignatureParses{0};
+#endif
+
   /// Count parameters from a __PRETTY_FUNCTION__ / __FUNCSIG__ string.
   /// Counts top-level commas between the outermost '(' and ')' of the
   /// function signature, handling nested <>, (), and [] correctly.
   static unsigned countParams(const char* sig) {
+#ifndef NDEBUG
+    ++NumSignatureParses;
+#endif
     // Find the first '(' — that's the start of the parameter list.
     const char* p = sig;
     while (*p && *p != '(')
@@ -786,9 +796,10 @@ public:
   struct Proxy {
     const char* Name;
     const char* Sig;
+    unsigned Params; ///< countParams(Sig), counted once per call site
     template <typename... Args> TraceRegion operator()(Args&&... args) {
 #ifndef NDEBUG
-      unsigned expected = countParams(Sig);
+      unsigned expected = Params;
       unsigned actual = sizeof...(Args);
       if (expected != actual) {
         llvm::errs() << "ERROR: INTEROP_TRACE argument count mismatch in '"
@@ -850,10 +861,19 @@ public:
 #define INTEROP_FUNC_SIG __PRETTY_FUNCTION__
 #endif
 
+#ifndef NDEBUG
+#define INTEROP_TRACE(...)                                                     \
+  static const unsigned _TR_Params =                                           \
+      CppInterOp::Tracing::TraceRegion::countParams(INTEROP_FUNC_SIG);         \
+  CppInterOp::Tracing::TraceRegion _TR =                                       \
+      CppInterOp::Tracing::TraceRegion::Proxy{__func__, INTEROP_FUNC_SIG,      \
+                                              _TR_Params}(__VA_ARGS__)
+#else
 #define INTEROP_TRACE(...)                                                     \
   CppInterOp::Tracing::TraceRegion _TR =                                       \
-      CppInterOp::Tracing::TraceRegion::Proxy{__func__,                        \
-                                              INTEROP_FUNC_SIG}(__VA_ARGS__)
+      CppInterOp::Tracing::TraceRegion::Proxy{__func__, INTEROP_FUNC_SIG,      \
+                                              0}(__VA_ARGS__)
+#endif
 
 #define INTEROP_RETURN(Val) _TR.record(Val)
 #define INTEROP_VOID_RETURN() (_TR.recordVoid())

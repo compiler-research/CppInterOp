@@ -99,6 +99,17 @@ TEST_F(NoTracingTest, RespectsEnvVar) {
   EXPECT_FALSE(TI.isEnabled());
 }
 
+#ifndef NDEBUG
+// The argument count check parses the signature of a traced function once
+// per call site, not on every call.
+TEST_F(NoTracingTest, ParsesSignatureOncePerCallSite) {
+  unsigned Before = TraceRegion::NumSignatureParses;
+  for (int I = 0; I < 3; ++I)
+    EXPECT_EQ(AnnotatedFunction(I), 2 * I);
+  EXPECT_LE(TraceRegion::NumSignatureParses - Before, 1U);
+}
+#endif
+
 // ---------------------------------------------------------------------------
 // Tests: basic tracing
 // ---------------------------------------------------------------------------
