@@ -55,15 +55,6 @@ command = 'mkdir {0}/build; cd {0}/build; cmake ../ -DClang_DIR=/usr/lib/llvm-21
          -DCPPINTEROP_INCLUDE_DOCS=ON'.format(CPPINTEROP_ROOT)
 command_emscripten = r"""
 set -e
- 
-cd ../../;
-curl -L https://micro.mamba.pm/api/micromamba/linux-64/latest | tar -xvj bin/micromamba;
-export PATH="$PWD/bin:$PATH";
-export MAMBA_EXE="$PWD/bin/micromamba";
-export MAMBA_ROOT_PREFIX="$(cd ../.. && pwd)/conda";
-__mamba_setup="$("$MAMBA_EXE" shell hook --shell bash --root-prefix "$MAMBA_ROOT_PREFIX" 2> /dev/null)";
-eval "$__mamba_setup";
-alias micromamba="$MAMBA_EXE";
 
 git clone https://github.com/emscripten-core/emsdk.git {0}/emsdk
 {0}/emsdk/emsdk install 6.0.8
@@ -97,15 +88,15 @@ tar --zstd -xvf "$ARTIFACT_PATH" -C "{0}" --exclude="install/native_build"
 
 cd {0}
 
-micromamba create \
+conda create \
     -f environment-wasm.yml \
     --platform=emscripten-wasm32 \
     -c https://prefix.dev/emscripten-forge/6x \
     -c https://prefix.dev/conda-forge \
     -y
 
-eval "$(micromamba shell hook --shell=bash)"
-micromamba activate CppInterOp-wasm
+
+conda activate CppInterOp-wasm
 
 export PREFIX="$CONDA_PREFIX"
 export CMAKE_PREFIX_PATH="$PREFIX"
@@ -147,17 +138,16 @@ emcmake cmake -G Ninja \
     -DCMAKE_FIND_ROOT_PATH_MODE_PACKAGE=ON \
     -DXEUS_CPP_RESOURCE_DIR="$LLVM_BUILD_DIR/lib/clang/$LLVM_VERSION" \
     -DSYSROOT_PATH="$SYSROOT_PATH" \
-    -DXEUS_CPP_BUILD_TESTS=OFF \
     -DCMAKE_SHARED_LINKER_FLAGS=-L$LLVM_BUILD_DIR/lib \
     -DCMAKE_EXE_LINKER_FLAGS=-L$LLVM_BUILD_DIR/lib \
     -DCMAKE_MODULE_LINKER_FLAGS=-L$LLVM_BUILD_DIR/lib \
     {0}/xeus-cpp/
 
-emmake ninja install
+emmake ninja check-xeus-cpp
 
 cd {0}
 
-micromamba create \
+conda create \
     -n xeus-lite-host \
     jupyterlite-core \
     jupyterlite-xeus \
@@ -168,7 +158,7 @@ micromamba create \
     -c conda-forge \
     -y
 
-micromamba activate xeus-lite-host
+conda activate xeus-lite-host
 
 python -m pip install jupyterlite-xeus jupyter_server
 
