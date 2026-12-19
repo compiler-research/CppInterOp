@@ -1232,8 +1232,11 @@ explicit template arguments (if any) and the argument types.
 
 For a non-static member function candidate, the first entry of \c arg_types
 is the type of the object the function is called on, and the remaining
-entries are the call arguments. With \c is_operator set, the call is
-resolved as an operator call.
+entries are the call arguments. As with the call arguments, an lvalue
+reference type makes the object an lvalue and any other type an rvalue (an
+xvalue); together with the constness of the type, this selects between const
+and ref-qualified overloads. With \c is_operator set, the call is resolved as
+an operator call.
 
 For any call, as with argument-dependent lookup, a friend function declared
 only inside a class (a hidden friend, which \c GetOperator returns for a
