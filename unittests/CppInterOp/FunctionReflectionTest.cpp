@@ -4448,6 +4448,27 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, FunctionReflection_GetFunctionCallWrapper) {
   EXPECT_EQ(f3.getKind(), Cpp::JitCall::Kind::kGenericCall);
 }
 
+// Only a function can be called.
+TYPED_TEST(CPPINTEROP_TEST_MODE,
+           FunctionReflection_MakeFunctionCallableNotAFunction) {
+  TestFixture::CreateInterpreter();
+  ASSERT_EQ(Cpp::Declare(R"(
+    int gv = 1;
+    struct S {};
+    template <class T> T ft(T t) { return t; }
+  )"),
+            0);
+  std::vector<Cpp::FuncRef> ft;
+  Cpp::GetClassTemplatedMethods("ft", Cpp::GetGlobalScope(), ft);
+  ASSERT_EQ(ft.size(), 1U);
+  EXPECT_FALSE(Cpp::MakeFunctionCallable(ft[0]));
+  for (const char* Name : {"gv", "S"}) {
+    Cpp::DeclRef D = Cpp::GetNamed(Name);
+    ASSERT_TRUE(D) << Name;
+    EXPECT_FALSE(Cpp::MakeFunctionCallable(Cpp::FuncRef(D.data))) << Name;
+  }
+}
+
 TYPED_TEST(CPPINTEROP_TEST_MODE,
            FunctionReflection_JitCallNonTrailingParameterPack) {
   // Regression test for https://github.com/root-project/root/issues/14016.
