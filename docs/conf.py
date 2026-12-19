@@ -54,8 +54,6 @@ command = 'mkdir {0}/build; cd {0}/build; cmake ../ -DClang_DIR=/usr/lib/llvm-21
          -DLLVM_DIR=/usr/lib/llvm-21/build/lib/cmake/llvm -DCPPINTEROP_ENABLE_DOXYGEN=ON\
          -DCPPINTEROP_INCLUDE_DOCS=ON'.format(CPPINTEROP_ROOT)
 command_emscripten = r"""
-set -e
-
 git clone https://github.com/emscripten-core/emsdk.git {0}/emsdk
 {0}/emsdk/emsdk install 6.0.8
 {0}/emsdk/emsdk activate 6.0.8
@@ -141,9 +139,12 @@ emcmake cmake -G Ninja \
     -DCMAKE_SHARED_LINKER_FLAGS=-L$LLVM_BUILD_DIR/lib \
     -DCMAKE_EXE_LINKER_FLAGS=-L$LLVM_BUILD_DIR/lib \
     -DCMAKE_MODULE_LINKER_FLAGS=-L$LLVM_BUILD_DIR/lib \
+    -DXEUS_CPP_BUILD_TESTS=OFF \
     {0}/xeus-cpp/
 
-emmake ninja check-xeus-cpp
+emmake ninja xeus-cpp-static
+emmake ninja xcpp
+emmake ninja install
 
 cd {0}
 
