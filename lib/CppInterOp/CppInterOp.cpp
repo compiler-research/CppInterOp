@@ -5814,10 +5814,14 @@ CPPINTEROP_API JitCall MakeFunctionCallable(InterpRef I, ConstFuncRef func) {
     return INTEROP_RETURN(JitCall{});
   }
 
-  if (auto Wrapper =
-          make_wrapper(*interp, cast<FunctionDecl>(D), isUsingShadow)) {
-    return INTEROP_RETURN(JitCall(JitCall::kGenericCall, Wrapper,
-                                  wrap<ConstFuncRef>(cast<FunctionDecl>(D))));
+  // A variable, a class or a function template cannot be called.
+  const auto* FD = dyn_cast<FunctionDecl>(D);
+  if (!FD)
+    return INTEROP_RETURN(JitCall{});
+
+  if (auto Wrapper = make_wrapper(*interp, FD, isUsingShadow)) {
+    return INTEROP_RETURN(
+        JitCall(JitCall::kGenericCall, Wrapper, wrap<ConstFuncRef>(FD)));
   }
   // FIXME: else error we failed to compile the wrapper.
   return INTEROP_RETURN(JitCall{});
