@@ -1,5 +1,6 @@
 #include "CppInterOp/Dispatch.h"
 #include "TestPaths.h"
+#include "CppInterOp/CppInterOpTypes.h"
 
 #include "gtest/gtest.h"
 
@@ -37,6 +38,59 @@ TEST(DispatchTest, DlGetProcAddress_Unimplemented) {
   std::string err = testing::internal::GetCapturedStderr();
   EXPECT_FALSE(err.empty());
   EXPECT_EQ(ptr, nullptr);
+}
+
+namespace {
+void* FakeGetProc(const char* /*Name*/) { return nullptr; }
+unsigned OtherVersion() { return CPPINTEROP_DISPATCH_ABI_VERSION + 1; }
+unsigned ThisVersion() { return CPPINTEROP_DISPATCH_ABI_VERSION; }
+
+// The symbols of a library with CppGetProcAddress and, if Version is not
+// null, CppGetDispatchABIVersion.
+auto FakeLib(unsigned (*Version)()) {
+  return [Version](const char* Name) -> void* {
+    if (std::string(Name) == "CppGetProcAddress")
+      return reinterpret_cast<void*>(&FakeGetProc);
+    if (std::string(Name) == "CppGetDispatchABIVersion")
+      return reinterpret_cast<void*>(Version);
+    return nullptr;
+  };
+}
+} // namespace
+
+// CheckedGetProc returns the CppGetProcAddress of a library of this version
+// and, quietly, null for one without CppGetProcAddress. A library without
+// CppGetDispatchABIVersion has version 1, the version of this client.
+TEST(DispatchTest, CheckedGetProc) {
+  using CppInternal::CheckedGetProc;
+  testing::internal::CaptureStderr();
+  EXPECT_EQ(CheckedGetProc([](const char*) -> void* { return nullptr; }, "L"),
+            nullptr);
+  EXPECT_EQ(CheckedGetProc(FakeLib(ThisVersion), "L"), &FakeGetProc);
+  EXPECT_EQ(CheckedGetProc(FakeLib(nullptr), "L"), &FakeGetProc);
+  EXPECT_EQ(testing::internal::GetCapturedStderr(), "");
+
+  testing::internal::CaptureStderr();
+  EXPECT_EQ(CheckedGetProc(FakeLib(OtherVersion), "L"), nullptr);
+  const std::string Err = testing::internal::GetCapturedStderr();
+  EXPECT_NE(
+      Err.find("L has dispatch ABI version " + std::to_string(OtherVersion())),
+      std::string::npos)
+      << Err;
+}
+
+// A library with another version of the dispatch table is refused, instead
+// of being called with the wrong signatures.
+TEST(DispatchTest, RefusesOtherABIVersion) {
+  Cpp::UnloadDispatchAPI();
+  testing::internal::CaptureStderr();
+  EXPECT_FALSE(Cpp::LoadDispatchAPI(DISPATCH_FAKE_LIB));
+  const std::string Err = testing::internal::GetCapturedStderr();
+  EXPECT_NE(Err.find(DISPATCH_FAKE_LIB " has dispatch ABI version 99"),
+            std::string::npos)
+      << Err;
+  Cpp::UnloadDispatchAPI();
+  EXPECT_TRUE(Cpp::LoadDispatchAPI(TestUtils::GetCppInterOpLibPath().c_str()));
 }
 
 TEST(DispatchTest, LoadUnloadCycle) {

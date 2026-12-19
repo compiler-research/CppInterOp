@@ -47,6 +47,37 @@ using CppFnPtrTy = void (*)();
 ///
 ///\returns the function address of the requested API, or nullptr if not found
 extern "C" CPPINTEROP_API CppFnPtrTy CppGetProcAddress(const char* procname);
+/// The CPPINTEROP_DISPATCH_ABI_VERSION of the library.
+extern "C" CPPINTEROP_API unsigned CppGetDispatchABIVersion();
+
+namespace CppInternal {
+using GetProcFn = void* (*)(const char*);
+
+/// The CppGetProcAddress of a library, which \p Sym looks up symbols in, if
+/// its dispatch table has the version of this client; null if it has none,
+/// and null with a message on stderr if its table has another version. A
+/// library without CppGetDispatchABIVersion predates the version and has
+/// version 1.
+template <typename SymT> GetProcFn CheckedGetProc(SymT Sym, const char* Where) {
+  // NOLINTBEGIN(cppcoreguidelines-pro-type-reinterpret-cast)
+  auto* GetProc = reinterpret_cast<GetProcFn>(Sym("CppGetProcAddress"));
+  if (!GetProc)
+    return nullptr;
+  auto* Version =
+      reinterpret_cast<unsigned (*)()>(Sym("CppGetDispatchABIVersion"));
+  // NOLINTEND(cppcoreguidelines-pro-type-reinterpret-cast)
+  unsigned Found = Version ? Version() : 1;
+  if (Found != CPPINTEROP_DISPATCH_ABI_VERSION) {
+    std::cerr << "[CppInterOp Dispatch] " << Where
+              << " has dispatch ABI version " << Found
+              << ", but this client was built for version "
+              << CPPINTEROP_DISPATCH_ABI_VERSION
+              << "; rebuild it against the Dispatch.h of that library\n";
+    return nullptr;
+  }
+  return GetProc;
+}
+} // namespace CppInternal
 
 // TODO: implement overload that takes an existing opened DL handle
 inline void* dlGetProcAddress(const char* name,
@@ -65,18 +96,20 @@ inline void* dlGetProcAddress(const char* name,
   // dlopening.
 #ifdef _WIN32
     if (HMODULE self = GetModuleHandleA(nullptr)) {
-      if (auto* proc = reinterpret_cast<void* (*)(const char*)>(
-              GetProcAddress(self, "CppGetProcAddress"))) {
-        getProc = proc;
+      if (GetProcAddress(self, "CppGetProcAddress")) {
+        getProc = CppInternal::CheckedGetProc(
+            [self](const char* N) {
+              return reinterpret_cast<void*>(GetProcAddress(self, N));
+            },
+            "the process");
         return;
       }
     }
 #else
     if (void* self = dlopen(nullptr, RTLD_LOCAL | RTLD_NOW)) {
-      // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
-      if (auto* proc = reinterpret_cast<void* (*)(const char*)>(
-              dlsym(self, "CppGetProcAddress"))) {
-        getProc = proc;
+      if (dlsym(self, "CppGetProcAddress")) {
+        getProc = CppInternal::CheckedGetProc(
+            [self](const char* N) { return dlsym(self, N); }, "the process");
         return;
       }
       dlclose(self);
@@ -91,8 +124,11 @@ inline void* dlGetProcAddress(const char* name,
 #ifdef _WIN32
     HMODULE h = LoadLibraryA(path);
     if (h) {
-      getProc = reinterpret_cast<void* (*)(const char*)>(
-          GetProcAddress(h, "CppGetProcAddress"));
+      getProc = CppInternal::CheckedGetProc(
+          [h](const char* N) {
+            return reinterpret_cast<void*>(GetProcAddress(h, N));
+          },
+          path);
       if (!getProc)
         FreeLibrary(h);
     } else {
@@ -102,9 +138,8 @@ inline void* dlGetProcAddress(const char* name,
 #else
     void* handle = dlopen(path, RTLD_LOCAL | RTLD_NOW);
     if (handle) {
-      // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
-      getProc = reinterpret_cast<void* (*)(const char*)>(
-          dlsym(handle, "CppGetProcAddress"));
+      getProc = CppInternal::CheckedGetProc(
+          [handle](const char* N) { return dlsym(handle, N); }, path);
       if (!getProc)
         dlclose(handle);
     } else {

@@ -38,6 +38,11 @@
 #define CPPINTEROP_FRIEND_API
 #endif
 
+// The version of the dispatch table (Dispatch.h). Bump it when a dispatched
+// function changes its signature, so that a client built against the old
+// table refuses the library instead of calling it with the wrong arguments.
+#define CPPINTEROP_DISPATCH_ABI_VERSION 1
+
 // Cross-platform deprecation attribute. Older Clang versions (Cling)
 // mis-parse C++11 `[[deprecated]]` near the return type, so we use
 // the vendor-specific spelling on each compiler.
