@@ -1624,6 +1624,37 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, ScopeReflection_GetBaseClassOffsetWithAddress) 
             (char*)(NearlyEmpty*)pc - (char*)pc);
 }
 
+// There is no offset of a class that is not a base, or that is a base twice.
+TYPED_TEST(CPPINTEROP_TEST_MODE, ScopeReflection_GetBaseClassOffsetNotABase) {
+  TestFixture::CreateInterpreter();
+  ASSERT_EQ(Cpp::Declare(R"(
+    struct A { int a; };
+    struct U { int u; };
+    struct B : A {};
+    struct C : A {};
+    struct D : B, C {};
+    struct F;
+    struct F {};
+    struct G : F {};
+  )"),
+            0);
+  Cpp::DeclRef A = Cpp::GetNamed("A");
+  Cpp::DeclRef B = Cpp::GetNamed("B");
+  Cpp::DeclRef C = Cpp::GetNamed("C");
+  Cpp::DeclRef D = Cpp::GetNamed("D");
+  // GetNamed answers the first declaration of F, not its definition.
+  Cpp::DeclRef FirstF = Cpp::GetNamed("F");
+  Cpp::DeclRef DefF = Cpp::GetOrForceDefinition(FirstF);
+  ASSERT_NE(FirstF.data, DefF.data);
+  EXPECT_EQ(Cpp::GetBaseClassOffset(FirstF, DefF), 0);
+  EXPECT_EQ(Cpp::GetBaseClassOffset(Cpp::GetNamed("G"), DefF), 0);
+  EXPECT_EQ(Cpp::GetBaseClassOffset(Cpp::GetNamed("U"), A), -1);
+  EXPECT_EQ(Cpp::GetBaseClassOffset(A, B), -1);
+  EXPECT_EQ(Cpp::GetBaseClassOffset(D, A), -1);
+  EXPECT_EQ(Cpp::GetBaseClassOffset(D, B), 0);
+  EXPECT_EQ(Cpp::GetBaseClassOffset(D, C), (int64_t)sizeof(int));
+}
+
 TYPED_TEST(CPPINTEROP_TEST_MODE, ScopeReflection_GetAllCppNames) {
   std::vector<Decl *> Decls;
   std::string code = R"(
