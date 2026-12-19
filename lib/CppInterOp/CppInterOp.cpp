@@ -60,6 +60,7 @@
 #include "clang/AST/RecordLayout.h"
 #include "clang/AST/RecursiveASTVisitor.h"
 #include "clang/AST/Stmt.h"
+#include "clang/AST/StmtCXX.h"
 #include "clang/AST/Type.h"
 #include "clang/AST/VTableBuilder.h"
 #include "clang/Basic/Builtins.h"
@@ -2339,6 +2340,54 @@ struct AllocationTraverser : RecursiveASTVisitor<AllocationTraverser> {
     return true;
   }
 
+  bool TraverseCXXTryStmt(clang::CXXTryStmt* TS) {
+    auto* undoLogCopy = undoLog;
+    std::unordered_map<const clang::VarDecl*, std::optional<AllocType>>
+        undoLogTry;
+    undoLog = &undoLogTry;
+    TraverseStmt(TS->getTryBlock());
+
+    // Propagate pre-try values first so later try_emplace calls from catch
+    // handlers preserve the original state for any enclosing branch.
+    if (undoLogCopy) {
+      for (const auto& [VD, oldVal] : undoLogTry)
+        undoLogCopy->try_emplace(VD, oldVal);
+    }
+
+    // An exception may be thrown at any point in the try block, so any
+    // variable modified in try is treated as Unknown on catch entry.
+    std::unordered_map<const clang::VarDecl*, std::optional<AllocType>>
+        mergedValues;
+    for (const auto& [VD, oldVal] : undoLogTry) {
+      mergedValues[VD] = varMap[VD];
+      varMap[VD] = AllocType::Unknown;
+    }
+
+    for (unsigned i = 0; i < TS->getNumHandlers(); ++i) {
+      std::unordered_map<const clang::VarDecl*, std::optional<AllocType>>
+          undoLogHandler;
+      undoLog = &undoLogHandler;
+      TraverseStmt(TS->getHandler(i));
+
+      for (const auto& [VD, entryVal] : undoLogHandler)
+        mergedValues.try_emplace(VD, entryVal);
+      for (auto& [VD, mergedVal] : mergedValues)
+        mergedVal = join(mergedVal, varMap[VD]);
+
+      if (undoLogCopy) {
+        for (const auto& [VD, entryVal] : undoLogHandler)
+          undoLogCopy->try_emplace(VD, entryVal);
+      }
+      undoOnVarMap();
+    }
+
+    for (const auto& [VD, mergedVal] : mergedValues)
+      varMap[VD] = mergedVal;
+
+    undoLog = undoLogCopy;
+    return true;
+  }
+
   bool VisitVarDecl(VarDecl* VD) {
     Expr* expr = VD->getInit();
     if (expr)
@@ -2487,17 +2536,13 @@ AnalyzeAllocType(const clang::FunctionDecl* Fn,
   const clang::QualType QT = Fn->getReturnType();
   if (!QT->isPointerType())
     return AllocType::None;
-  const Stmt* fnBody = Fn->getBody();
+  clang::Stmt* fnBody = Fn->getBody();
   if (!fnBody)
-    return AllocType::Unknown;
-  const auto* CmpStmt = dyn_cast<clang::CompoundStmt>(fnBody);
-  // FIXME:: try catch blocks are not CompoundStmt, only edge case
-  if (!CmpStmt)
     return AllocType::Unknown;
   AllocationTraverser Traverser(visitedFuncs);
   for (auto* parm : Fn->parameters())
     Traverser.VisitVarDecl(parm);
-  Traverser.TraverseStmt(const_cast<clang::CompoundStmt*>(CmpStmt));
+  Traverser.TraverseStmt(fnBody);
   auto res = Traverser.result;
   visitedFuncs[Fn] = res;
   return res;
