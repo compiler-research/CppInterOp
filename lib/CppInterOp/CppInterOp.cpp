@@ -3187,6 +3187,8 @@ bool IsConversionOperator(ConstFuncRef func) {
 
 void* GetFunctionAddress(const char* mangled_name) {
   INTEROP_TRACE(mangled_name);
+  if (!mangled_name)
+    return INTEROP_RETURN(nullptr);
   auto& I = getInterp();
   auto FDAorErr = compat::getSymbolAddress(I, mangled_name);
   if (llvm::Error Err = FDAorErr.takeError())
@@ -6192,6 +6194,8 @@ const char* GetResourceDir() {
 
 std::string DetectResourceDir(const char* ClangBinaryName /* = clang */) {
   INTEROP_TRACE(ClangBinaryName);
+  if (!ClangBinaryName)
+    return INTEROP_RETURN("");
   std::string cmd = std::string(ClangBinaryName) + " -print-resource-dir";
   std::vector<std::string> outs;
   exec(cmd.c_str(), outs);
@@ -6211,11 +6215,12 @@ std::string DetectResourceDir(const char* ClangBinaryName /* = clang */) {
 void DetectSystemCompilerIncludePaths(std::vector<std::string>& Paths,
                                       const char* CompilerName /*= "c++"*/) {
   INTEROP_TRACE(INTEROP_OUT(Paths), CompilerName);
+  if (!CompilerName)
+    return INTEROP_VOID_RETURN();
   std::string cmd = "LC_ALL=C ";
   cmd += CompilerName;
   cmd += " -xc++ -E -v /dev/null 2>&1 | sed -n -e '/^.include/,${' -e '/^ "
          "\\/.*/p' -e '}'";
-  std::vector<std::string> outs;
   exec(cmd.c_str(), Paths);
   return INTEROP_VOID_RETURN();
 }
@@ -6251,11 +6256,15 @@ static int Declare(compat::Interpreter& I, const char* code, bool silent) {
 
 int Declare(const char* code, bool silent) {
   INTEROP_TRACE(code, silent);
+  if (!code)
+    return INTEROP_RETURN(1);
   return INTEROP_RETURN(Declare(getInterp(), code, silent));
 }
 
 int Process(const char* code) {
   INTEROP_TRACE(code);
+  if (!code)
+    return INTEROP_RETURN(1);
   // Trap diagnostics like Declare: process's rc is kSuccess even when the
   // parse recovered from emitted errors or a wrapped expression failed at
   // run time, so callers cannot rely on it alone.
@@ -6320,6 +6329,8 @@ static Cpp::Box::Kind classifyByQualType(clang::QualType QT) {
 
 Box Evaluate(const char* code) {
   INTEROP_TRACE(code);
+  if (!code)
+    return INTEROP_RETURN(Box{});
   compat::Value V;
   auto res = getInterp().evaluate(code, V);
   CPPINTEROP_MSAN_UNPOISON_VALUE(V);
@@ -6357,6 +6368,11 @@ bool LoadLibrary(const char* lib_stem, bool lookup, std::string* error) {
   INTEROP_TRACE(lib_stem, lookup, error);
   if (error)
     error->clear();
+  if (!lib_stem) {
+    if (error)
+      *error = "no library name";
+    return INTEROP_RETURN(false);
+  }
 #ifdef CPPINTEROP_USE_CLING
   // cling::Interpreter::loadLibrary has no reason channel; report what the
   // lookup alone can tell.
@@ -6386,6 +6402,8 @@ void UnloadLibrary(const char* lib_stem) {
 std::string SearchLibrariesForSymbol(const char* mangled_name,
                                      bool search_system /*true*/) {
   INTEROP_TRACE(mangled_name, search_system);
+  if (!mangled_name)
+    return INTEROP_RETURN("");
   auto* DLM = getInterp().getDynamicLibraryManager();
   return INTEROP_RETURN(
       DLM->searchLibrariesForSymbol(mangled_name, search_system));
@@ -6473,12 +6491,16 @@ bool InsertOrReplaceJitSymbol(compat::Interpreter& I,
 bool InsertOrReplaceJitSymbol(const char* linker_mangled_name,
                               uint64_t address) {
   INTEROP_TRACE(linker_mangled_name, address);
+  if (!linker_mangled_name)
+    return INTEROP_RETURN(true);
   return INTEROP_RETURN(
       InsertOrReplaceJitSymbol(getInterp(), linker_mangled_name, address));
 }
 
 std::string ObjToString(const char* TyRef, void* obj) {
   INTEROP_TRACE(TyRef, obj);
+  if (!TyRef)
+    return INTEROP_RETURN("");
   return INTEROP_RETURN(getInterp().toString(TyRef, obj));
 }
 
@@ -6642,6 +6664,8 @@ void GetClassTemplateInstantiationArgs(ConstDeclRef templ_instance,
 
 FuncRef InstantiateTemplateFunctionFromString(const char* function_template) {
   INTEROP_TRACE(function_template);
+  if (!function_template)
+    return INTEROP_RETURN(nullptr);
   // FIXME: Drop this interface and replace it with the proper overload
   // resolution handling and template instantiation selection.
 

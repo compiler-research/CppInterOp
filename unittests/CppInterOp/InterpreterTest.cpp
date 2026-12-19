@@ -1157,3 +1157,26 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, Interpreter_DLMIsPerInterpreter) {
                     << R2 << "', pristine baseline: '" << R0 << "'";
 }
 #endif // !EMSCRIPTEN
+
+// A null string is no code, no name and no path.
+TYPED_TEST(CPPINTEROP_TEST_MODE, Interpreter_NullString) {
+  TestFixture::CreateInterpreter();
+  int x = 5;
+  std::string err;
+  std::vector<std::string> Paths;
+  EXPECT_EQ(Cpp::Declare(nullptr), 1);
+  EXPECT_EQ(Cpp::Process(nullptr), 1);
+  EXPECT_EQ(Cpp::Evaluate(nullptr).getKind(), Cpp::Box::K_Unspecified);
+  EXPECT_EQ(Cpp::DetectResourceDir(nullptr), "");
+  Cpp::DetectSystemCompilerIncludePaths(Paths, nullptr);
+  EXPECT_TRUE(Paths.empty());
+  EXPECT_EQ(Cpp::GetFunctionAddress(static_cast<const char*>(nullptr)),
+            nullptr);
+  EXPECT_TRUE(Cpp::InsertOrReplaceJitSymbol(nullptr, 0));
+  EXPECT_FALSE(Cpp::InstantiateTemplateFunctionFromString(nullptr));
+  EXPECT_FALSE(Cpp::LoadLibrary(nullptr, /*lookup=*/true, &err));
+  EXPECT_FALSE(err.empty());
+  EXPECT_EQ(Cpp::ObjToString(nullptr, &x), "");
+  EXPECT_EQ(Cpp::SearchLibrariesForSymbol(nullptr), "");
+  EXPECT_EQ(Cpp::Declare("int after_null = 1;"), 0);
+}
