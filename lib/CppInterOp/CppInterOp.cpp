@@ -6484,6 +6484,9 @@ std::string ObjToString(const char* TyRef, void* obj) {
 static Decl* InstantiateTemplate(TemplateDecl* TemplateD,
                                  TemplateArgumentListInfo& TLI, Sema& S,
                                  bool instantiate_body) {
+  // An instantiation that fails leaves an error outside any input, which
+  // would fail the next one.
+  compat::DiagnosticsEngineRAII DiagsRAII(S.getDiagnostics());
   // This is not right but we don't have a lot of options to choose from as a
   // template instantiation requires a valid source location.
   SourceLocation fakeLoc = GetValidSLoc(S);
