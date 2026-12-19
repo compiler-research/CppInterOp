@@ -787,7 +787,9 @@ def GetBaseClassOffset : CppInterOpAPI {
 the offset comes from the record layout of a complete derived object. If address
 points to a live derived object or subobject and the path to base contains a
 virtual base, the offset is read from its vtable/vbtable. This also works when
-the complete object's dynamic type is unknown to the interpreter.}];
+the complete object's dynamic type is unknown to the interpreter. Returns 0 if
+derived and base are the same class, and -1 if derived or base is not a class,
+or if base is not a base of derived exactly once.}];
 
   let ReturnType = "int64_t";
   let Args = [
