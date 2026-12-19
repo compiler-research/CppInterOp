@@ -1521,7 +1521,8 @@ def HasDefaultConstructor : CppInterOpAPI {
 
 def InsertOrReplaceJitSymbol : CppInterOpAPI {
   let Doc = [{Inserts or replaces a symbol in the JIT with the one provided.
-This is useful for providing implementations for symbols not linked in.}];
+This is useful for providing implementations for symbols not linked in.
+\returns true on failure.}];
   let ReturnType = "bool";
   let Args = [
     Arg<"const char*", "linker_mangled_name">,
