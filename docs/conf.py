@@ -144,7 +144,7 @@ emcmake cmake -G Ninja \
     -DXEUS_CPP_BUILD_TESTS=OFF \
     {0}/xeus-cpp/
 free -h
-emmake ninja install &
+EMCC_CFLAGS="-O0" emmake ninja install -j 1 &
 NINJA_PID=$!
 
 cd {0}
@@ -164,6 +164,10 @@ conda activate xeus-lite-host
 
 python -m pip install jupyterlite-xeus 
 
+sleep 60
+echo "Keep build alive"
+sleep 60
+echo "Keep build alive"
 sleep 60
 
 wait $NINJA_PID
