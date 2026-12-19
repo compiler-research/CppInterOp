@@ -167,6 +167,8 @@ conda activate xeus-lite-host
 
 python -m pip install jupyterlite-xeus 
 
+sleep 60
+
 wait $NINJA_PID
 
 jupyter lite build \
