@@ -1,0 +1,7 @@
+name: cppinterop-docs
+
+channels:
+  - conda-forge
+
+dependencies:
+  - cmake
