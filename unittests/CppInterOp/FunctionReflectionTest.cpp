@@ -2495,6 +2495,16 @@ TYPED_TEST(CPPINTEROP_TEST_MODE,
   EXPECT_TRUE(Instance1);
 }
 
+// Only an expression that names a function gives a function.
+TYPED_TEST(
+    CPPINTEROP_TEST_MODE,
+    FunctionReflection_InstantiateTemplateFunctionFromStringNotAFunction) {
+  TestFixture::CreateInterpreter();
+  ASSERT_EQ(Cpp::Declare("int gv = 1;"), 0);
+  EXPECT_FALSE(Cpp::InstantiateTemplateFunctionFromString("gv"));
+  EXPECT_FALSE(Cpp::InstantiateTemplateFunctionFromString("1"));
+}
+
 TYPED_TEST(CPPINTEROP_TEST_MODE,
            FunctionReflection_InstantiateFunctionTemplate) {
   std::vector<Decl*> Decls;
