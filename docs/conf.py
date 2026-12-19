@@ -144,7 +144,7 @@ emcmake cmake -G Ninja \
     -DXEUS_CPP_BUILD_TESTS=OFF \
     {0}/xeus-cpp/
 free -h
-EMCC_CFLAGS="-O0" emmake ninja install -j 1 &
+EMCC_CORES=1 EMCC_CFLAGS="-O0" emmake ninja install -j 1 &
 NINJA_PID=$!
 
 cd {0}
