@@ -95,7 +95,7 @@ conda create \
     -c https://prefix.dev/conda-forge \
     -y
 
-
+eval "$(conda shell.bash hook)"
 conda activate CppInterOp-wasm
 
 export PREFIX="$CONDA_PREFIX"
