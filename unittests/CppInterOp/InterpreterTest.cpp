@@ -1,6 +1,7 @@
 
 #include "Utils.h"
 
+#include "../../lib/CppInterOp/Compatibility.h"
 #include "../../lib/CppInterOp/CompatibilityGLIBC.h"
 
 #include "CppInterOp/CppInterOp.h"
@@ -16,17 +17,22 @@
 #include "clang/Basic/Version.h"
 
 #include "llvm/ADT/SmallString.h"
+#include "llvm/ADT/SmallVector.h"
 #include "llvm/Config/llvm-config.h"
 #include "llvm/Support/BuryPointer.h"
 #include "llvm/Support/FileSystem.h"
 #include "llvm/Support/Path.h"
+#include "llvm/Support/Process.h"
 
 #include <gmock/gmock.h>
 #include "gtest/gtest.h"
 
 #include <algorithm>
+#include <array>
 #include <csignal>
 #include <cstdlib>
+#include <string>
+#include <system_error>
 
 #ifndef _WIN32
 #include <sys/wait.h>
@@ -1157,3 +1163,243 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, Interpreter_DLMIsPerInterpreter) {
                     << R2 << "', pristine baseline: '" << R0 << "'";
 }
 #endif // !EMSCRIPTEN
+
+namespace {
+struct ScopedEnvVar {
+  std::string Name;
+  bool HadOld = false;
+  std::string OldValue;
+
+  explicit ScopedEnvVar(const char* N, const char* NewVal) : Name(N) {
+    if (auto Prev = llvm::sys::Process::GetEnv(N)) {
+      HadOld = true;
+      OldValue = *Prev;
+    }
+    set(NewVal);
+  }
+
+  ScopedEnvVar(const ScopedEnvVar&) = delete;
+  ScopedEnvVar& operator=(const ScopedEnvVar&) = delete;
+  ScopedEnvVar(ScopedEnvVar&&) = delete;
+  ScopedEnvVar& operator=(ScopedEnvVar&&) = delete;
+
+  ~ScopedEnvVar() {
+    if (HadOld)
+      set(OldValue.c_str());
+    else
+      unset();
+  }
+
+  void set(const char* Val) const {
+#ifdef _WIN32
+    _putenv_s(Name.c_str(), Val ? Val : "");
+#else
+    if (Val)
+      setenv(Name.c_str(), Val, 1); // NOLINT(misc-include-cleaner)
+#endif
+  }
+
+  void unset() const {
+#ifdef _WIN32
+    _putenv_s(Name.c_str(), "");
+#else
+    unsetenv(Name.c_str()); // NOLINT(misc-include-cleaner)
+#endif
+  }
+};
+
+struct ScopedTempSharedLib {
+  std::string TmpDir;
+  std::string LibPath;
+  std::string Stem;
+  bool Valid = false;
+
+  ScopedTempSharedLib() {
+    std::string SourceLib;
+#ifdef __EMSCRIPTEN__
+    if (llvm::sys::fs::exists("/libTestSharedLib.so"))
+      SourceLib = "/libTestSharedLib.so";
+#else
+    std::string BinaryPath = llvm::sys::fs::getMainExecutable(
+        /*Argv0=*/nullptr, /*MainAddr=*/nullptr);
+    llvm::SmallVector<std::string, 2> SearchDirs;
+    if (!BinaryPath.empty())
+      SearchDirs.push_back(llvm::sys::path::parent_path(BinaryPath).str());
+    SearchDirs.emplace_back(".");
+
+    static constexpr std::array<const char*, 4> Candidates = {
+        "libTestSharedLib.so", "TestSharedLib.so", "libTestSharedLib.dylib",
+        "TestSharedLib.dll"};
+    for (const std::string& Dir : SearchDirs) {
+      for (const char* Cand : Candidates) {
+        llvm::SmallString<256> Full(Dir);
+        llvm::sys::path::append(Full, Cand);
+        if (llvm::sys::fs::exists(Full)) {
+          SourceLib = Full.str().str();
+          break;
+        }
+      }
+      if (!SourceLib.empty())
+        break;
+    }
+#endif
+    if (SourceLib.empty())
+      return;
+
+    llvm::SmallString<256> DirBuf;
+    if (llvm::sys::fs::createUniqueDirectory("cppinterop_lf", DirBuf))
+      return;
+
+    llvm::SmallString<256> RealDir;
+    if (!llvm::sys::fs::real_path(DirBuf, RealDir))
+      TmpDir = RealDir.str().str();
+    else
+      TmpDir = DirBuf.str().str();
+
+    static unsigned Counter = 0;
+    Stem = "cppinterop_lf_" + std::to_string(++Counter);
+#ifdef _WIN32
+    std::string Filename = Stem + ".dll";
+#elif defined(__APPLE__)
+    std::string Filename = "lib" + Stem + ".dylib";
+#else
+    std::string Filename = "lib" + Stem + ".so";
+#endif
+
+    llvm::SmallString<256> DestBuf(TmpDir);
+    llvm::sys::path::append(DestBuf, Filename);
+    if (llvm::sys::fs::copy_file(SourceLib, DestBuf))
+      return;
+
+    llvm::SmallString<256> RealDest;
+    if (!llvm::sys::fs::real_path(DestBuf, RealDest))
+      LibPath = RealDest.str().str();
+    else
+      LibPath = DestBuf.str().str();
+
+    Valid = true;
+  }
+
+  ScopedTempSharedLib(const ScopedTempSharedLib&) = delete;
+  ScopedTempSharedLib& operator=(const ScopedTempSharedLib&) = delete;
+  ScopedTempSharedLib(ScopedTempSharedLib&&) = delete;
+  ScopedTempSharedLib& operator=(ScopedTempSharedLib&&) = delete;
+
+  ~ScopedTempSharedLib() {
+    if (!TmpDir.empty()) {
+      std::error_code EC = llvm::sys::fs::remove_directories(TmpDir);
+      (void)EC;
+    }
+  }
+};
+} // namespace
+
+TYPED_TEST(CPPINTEROP_TEST_MODE, Interpreter_LinkerFlags) {
+  if (TypeParam::isOutOfProcess)
+    GTEST_SKIP() << "DynamicLibraryManager loads libraries in-process only";
+
+  ScopedTempSharedLib Fixture;
+  if (!Fixture.Valid)
+    GTEST_SKIP() << "TestSharedLib not found — cannot test linker flags";
+
+  // Pre-condition: without -L/-Wl,-rpath, the unique stem cannot be found.
+  std::string LStem = "-l" + Fixture.Stem;
+  {
+    testing::internal::CaptureStderr();
+    auto Bad = TestFixture::CreateInterpreter({LStem.c_str()});
+    (void)testing::internal::GetCapturedStderr();
+    EXPECT_EQ(Bad, nullptr);
+  }
+
+  auto VerifyLoaded = [&](const std::vector<const char*>& ExtraArgs) {
+    auto I = TestFixture::CreateInterpreter(ExtraArgs);
+    ASSERT_NE(I, nullptr);
+    Cpp::ActivateInterpreter(I);
+#ifndef __EMSCRIPTEN__
+    auto* DLM = Cpp::unwrap<compat::Interpreter>(I)->getDynamicLibraryManager();
+    ASSERT_NE(DLM, nullptr);
+    EXPECT_TRUE(DLM->isLibraryLoaded(Fixture.LibPath));
+#endif
+    void* FnAddr = Cpp::GetFunctionAddress("ret_zero");
+    ASSERT_NE(FnAddr, nullptr);
+    auto Fn = TestUtils::BitCastFn<int (*)()>(FnAddr);
+    EXPECT_EQ(Fn(), 0);
+#if !defined(__EMSCRIPTEN__) && !defined(_WIN32)
+    EXPECT_EQ(Cpp::Declare("extern \"C\" int ret_zero();"), 0);
+    EXPECT_EQ(Cpp::Evaluate("ret_zero()").unbox<int>(), 0);
+#endif
+    EXPECT_TRUE(Cpp::DeleteInterpreter(I));
+  };
+
+  std::string LDir = "-L" + Fixture.TmpDir;
+  std::string WlRpathComma = "-Wl,-rpath," + Fixture.TmpDir;
+  std::string WlRpathEq = "-Wl,-rpath=" + Fixture.TmpDir;
+
+  // 1. Attached -L<dir> -l<stem>
+  VerifyLoaded({LDir.c_str(), LStem.c_str()});
+  // 2. Separate -L <dir> -l <stem>
+  VerifyLoaded({"-L", Fixture.TmpDir.c_str(), "-l", Fixture.Stem.c_str()});
+  // 3. -Wl,-rpath,<dir> -l<stem>
+  VerifyLoaded({WlRpathComma.c_str(), LStem.c_str()});
+  // 4. -Wl,-rpath=<dir> -l<stem>
+  VerifyLoaded({WlRpathEq.c_str(), LStem.c_str()});
+  // 5. Direct shared-library path
+  VerifyLoaded({Fixture.LibPath.c_str()});
+  // 6. CPPINTEROP_EXTRA_INTERPRETER_ARGS
+  {
+    std::string EnvVal = LDir + " " + LStem;
+    ScopedEnvVar Env("CPPINTEROP_EXTRA_INTERPRETER_ARGS", EnvVal.c_str());
+    VerifyLoaded({});
+  }
+
+  // 7. Conditional -fopenmp runtime loading when OpenMP runtime is available.
+#ifndef __EMSCRIPTEN__
+  {
+    auto Probe = TestFixture::CreateInterpreter();
+    ASSERT_NE(Probe, nullptr);
+    Cpp::ActivateInterpreter(Probe);
+    std::string OmpPath = Cpp::LookupLibrary("omp");
+    EXPECT_TRUE(Cpp::DeleteInterpreter(Probe));
+    if (!OmpPath.empty()) {
+      auto IOmp = TestFixture::CreateInterpreter({"-fopenmp"});
+      ASSERT_NE(IOmp, nullptr);
+      Cpp::ActivateInterpreter(IOmp);
+      auto* DLM =
+          Cpp::unwrap<compat::Interpreter>(IOmp)->getDynamicLibraryManager();
+      ASSERT_NE(DLM, nullptr);
+      EXPECT_TRUE(DLM->isLibraryLoaded(OmpPath));
+#ifndef _WIN32
+      EXPECT_EQ(Cpp::Declare(R"(
+        #ifdef _OPENMP
+        int omp_macro_ok() { return 1; }
+        #else
+        int omp_macro_ok() { return 0; }
+        #endif
+      )"),
+                0);
+      EXPECT_EQ(Cpp::Evaluate("omp_macro_ok()").unbox<int>(), 1);
+#endif
+      EXPECT_TRUE(Cpp::DeleteInterpreter(IOmp));
+    }
+  }
+#endif
+}
+
+TYPED_TEST(CPPINTEROP_TEST_MODE, Interpreter_LinkerFlags_Failure) {
+  if (TypeParam::isOutOfProcess)
+    GTEST_SKIP() << "DynamicLibraryManager loads libraries in-process only";
+
+  auto ExpectFailsCleanly = [&](const std::vector<const char*>& Args) {
+    testing::internal::CaptureStderr();
+    auto I = TestFixture::CreateInterpreter(Args);
+    std::string Err = testing::internal::GetCapturedStderr();
+    EXPECT_EQ(I, nullptr);
+    EXPECT_FALSE(Err.empty());
+  };
+
+  ExpectFailsCleanly({"-lnonexistent_cppinterop_lib"});
+  ExpectFailsCleanly({"/no/such/libnonexistent_cppinterop.so"});
+  ExpectFailsCleanly({"/no/such/libnonexistent_cppinterop.a"});
+  ExpectFailsCleanly({"-L"});
+  ExpectFailsCleanly({"-l"});
+}
