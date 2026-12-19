@@ -1078,10 +1078,9 @@ int64_t GetEnumConstantValue(ConstDeclRef DRef) {
 size_t GetSizeOfType(ConstTypeRef TyRef) {
   INTEROP_TRACE(TyRef);
   QualType QT = QualType::getFromOpaquePtr(TyRef.data);
-  if (const TagType* TT = QT->getAs<TagType>())
-    return INTEROP_RETURN(SizeOf(TT->getDecl()));
+  if (const auto* RT = QT->getAs<RecordType>())
+    return INTEROP_RETURN(SizeOf(RT->getDecl()));
 
-  // FIXME: Can we get the size of a non-tag TyRef?
   auto TI = getSema().getASTContext().getTypeInfo(QT);
   size_t TypeSize = TI.Width;
   return INTEROP_RETURN(TypeSize / 8);

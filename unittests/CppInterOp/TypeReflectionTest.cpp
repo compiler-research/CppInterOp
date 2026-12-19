@@ -83,6 +83,22 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, TypeReflection_GetSizeOfType) {
             sizeof(intptr_t));
 }
 
+TYPED_TEST(CPPINTEROP_TEST_MODE, TypeReflection_GetSizeOfTypeEnum) {
+  TestFixture::CreateInterpreter();
+  ASSERT_EQ(Cpp::Declare(R"(
+    enum E { e };
+    enum E8 : long long { e8 };
+    enum class E1 : char { e1 };
+  )"),
+            0);
+  auto SizeOfEnum = [](const char* Name) {
+    return Cpp::GetSizeOfType(Cpp::GetTypeFromScope(Cpp::GetNamed(Name)));
+  };
+  EXPECT_EQ(SizeOfEnum("E"), sizeof(int));
+  EXPECT_EQ(SizeOfEnum("E8"), sizeof(long long));
+  EXPECT_EQ(SizeOfEnum("E1"), sizeof(char));
+}
+
 TYPED_TEST(CPPINTEROP_TEST_MODE, TypeReflection_GetCanonicalType) {
   std::vector<Decl *> Decls;
   std::string code =  R"(
