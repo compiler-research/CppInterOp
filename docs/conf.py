@@ -147,10 +147,8 @@ emcmake cmake -G Ninja \
 emmake ninja xeus-cpp-static
 export EMCC_CFLAGS="-v"
 export EMCC_DEBUG=2
-emmake ninja xcpp
-exit 1
-emmake ninja install
-exit 1
+emmake ninja install &
+NINJA_PID=$!
 
 cd {0}
 
@@ -167,7 +165,9 @@ conda create \
 
 conda activate xeus-lite-host
 
-python -m pip install jupyterlite-xeus jupyter_server
+python -m pip install jupyterlite-xeus 
+
+wait $NINJA_PID
 
 jupyter lite build \
     --XeusAddon.prefix="$PREFIX" \
