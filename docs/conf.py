@@ -143,8 +143,8 @@ emcmake cmake -G Ninja \
     -DCMAKE_MODULE_LINKER_FLAGS=-L$LLVM_BUILD_DIR/lib \
     -DXEUS_CPP_BUILD_TESTS=OFF \
     {0}/xeus-cpp/
-
-EMCC_CORES=1 EMCC_CFLAGS="-O0" emmake ninja install &
+free -h
+emmake ninja install &
 NINJA_PID=$!
 
 cd {0}
@@ -179,6 +179,13 @@ jupyter lite build \
     --output-dir "$READTHEDOCS_OUTPUT/html/xeus-cpp"
 
 """.format(CPPINTEROP_ROOT)
+
+import sys
+
+sys.stdout.reconfigure(write_through=True)
+sys.stderr.reconfigure(write_through=True)
+
+
 subprocess.call(command, shell=True)
 subprocess.run(['bash', '-c',command_emscripten], check=True)
 # Generate .inc files so doxygen can find the API declarations in CppInterOp.h.
