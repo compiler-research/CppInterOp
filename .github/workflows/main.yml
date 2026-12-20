@@ -52,7 +52,7 @@ jobs:
         # patches. The setup step pairs it with clang-runtime.
         include:
           # Ubuntu Arm
-          - { name: ubu24-arm-gcc12-llvm23-vg, os: ubuntu-24.04-arm, compiler: gcc-12, clang-runtime: '23', Valgrind: On }
+          - { name: ubu24-arm-gcc12-llvm23-vg, os: ubuntu-24.04-arm, compiler: gcc-12, clang-runtime: '23', Valgrind: On, observes: false }
           # Ubuntu X86
           - { name: ubu24-x86-gcc12-llvm23, os: ubuntu-24.04, compiler: gcc-12, clang-runtime: '23' }
           - { name: ubu24-x86-gcc12-llvm22, os: ubuntu-24.04, compiler: gcc-12, clang-runtime: '22' }
@@ -62,7 +62,7 @@ jobs:
           - { name: ubu24-x86-gcc12-llvm21, os: ubuntu-24.04, compiler: gcc-12, clang-runtime: '21', flavor: system }
           - { name: ubu24-x86-clang23-llvm23-asan-ubsan, os: ubuntu-24.04, compiler: clang-23, clang-runtime: '23', sanitizer: "Address;Undefined", flavor: asan }
           - { name: ubu24-x86-clang23-llvm23-msan, os: ubuntu-24.04, compiler: clang-23, clang-runtime: '23', sanitizer: "Memory", flavor: msan }
-          - { name: ubu24-x86-gcc12-llvm23-vg, os: ubuntu-24.04, compiler: gcc-12, clang-runtime: '23', Valgrind: On }
+          - { name: ubu24-x86-gcc12-llvm23-vg, os: ubuntu-24.04, compiler: gcc-12, clang-runtime: '23', Valgrind: On, observes: false }
           - { name: ubu24-x86-gcc14-cling-asan, os: ubuntu-24.04, compiler: gcc-14, clang-runtime: *cling_llvm_major, cling: 'On', sanitizer: "Address", flavor: cling, cling-patches: cling }
           # selfh-ubu22-x86-gcc12-llvm22-cuda lives in `build-selfhost`
           # below; it's the only row that needs the dell awake.
@@ -71,6 +71,7 @@ jobs:
             compiler: gcc-12
             clang-runtime: '22'
             Valgrind: On
+            observes: false
           # MacOS Arm
           - { name: osx26-arm-clang-llvm23-cov, os: macos-26, compiler: clang, clang-runtime: '23', coverage: true }
           - { name: osx26-arm-clang-llvm22, os: macos-26, compiler: clang, clang-runtime: '22', flavor: system }
@@ -84,11 +85,15 @@ jobs:
           # MSVC environment by default. ci-workflows can publish arm64
           # .libs once `arch: arm64` lands in install-build-deps and the
           # poisoned arm64 cache entry is purged; restore the row then.
-          - { name: win2025-msvc-llvm22, os: windows-2025, compiler: msvc, clang-runtime: '22' }
-          - { name: win2025-msvc-cling, os: windows-2025, compiler: msvc, clang-runtime: *cling_llvm_major, cling: 'On', flavor: cling, cling-patches: cling }
+          - { name: win2025-msvc-llvm22, os: windows-2025, compiler: msvc, clang-runtime: '22', observes: false }
+          - { name: win2025-msvc-cling, os: windows-2025, compiler: msvc, clang-runtime: *cling_llvm_major, cling: 'On', flavor: cling, cling-patches: cling, observes: false }
 
     steps: &build_steps
     - uses: actions/checkout@v6
+      with:
+        # A pull request is checked out as its merge commit, whose parents
+        # the baseline check below compares.
+        fetch-depth: ${{ github.event_name == 'pull_request' && 2 || 1 }}
 
     - name: Set up Python
       uses: actions/setup-python@v6
@@ -179,6 +184,41 @@ jobs:
         verbose: true
         token: ${{ secrets.CODECOV_TOKEN }}
 
+    # The tests a pull request adds or edits must fail without its change, on
+    # some row. Once this row has built and tested the change: revert all but
+    # the tests, rebuild, run the touched tests, restore and rebuild. A row
+    # opts out with observes: false: the Valgrind rows are slow, and the
+    # Windows build cannot be rebuilt in place.
+    - name: Revert functional hunks for the baseline
+      if: ${{ github.event_name == 'pull_request' && matrix.observes != false }}
+      uses: compiler-research/ci-workflows/actions/observes-change@main
+      with:
+        mode: revert
+        runner: gtest
+        test-dirs: unittests
+        functional-dirs: lib include
+        functional-suffixes: .h .cpp .inc .def .td .in
+
+    - name: Check the touched tests against the baseline
+      if: ${{ !cancelled() && env.observes_check == '1' }}
+      uses: compiler-research/ci-workflows/actions/observes-change@main
+      env:
+        ASAN_OPTIONS: ${{ matrix.cling == 'On' && matrix.sanitizer == 'Address' && 'allow_user_poisoning=0' || '' }}
+        LSAN_OPTIONS: ${{ matrix.cling == 'On' && matrix.sanitizer == 'Address' && format('suppressions={0}/etc/lsan-cling.supp', github.workspace) || '' }}
+      with:
+        mode: check
+        platform: ${{ matrix.name }}
+        build-dir: build
+        rebuild-command: cmake --build build --target CppInterOpUnitTests --parallel ${{ env.ncpus }} -- -k 0
+
+    - name: Upload the baseline verdict
+      if: ${{ !cancelled() && env.observes_check == '1' }}
+      uses: actions/upload-artifact@v4
+      with:
+        name: observes-change-${{ matrix.name }}
+        path: observes/
+        overwrite: true
+
     - name: Show debug info
       if: ${{ failure() }}
       shell: bash
@@ -243,13 +283,51 @@ jobs:
             coverage: true
     steps: *build_steps
 
+  # A touched test that passes without the change on every row that ran it
+  # fails this, unless the pull request is labelled no-baseline-check. It
+  # waits for the self-hosted row, the only one with a GPU, so a CUDA test is
+  # measured too; when the dell never wakes, that row reports nothing. See
+  # https://github.com/compiler-research/ci-workflows/blob/main/docs/observes-change.md
+  observes-change:
+    name: Tests observe the change
+    if: ${{ !cancelled() && github.event_name == 'pull_request' }}
+    needs: [build, build-selfhost]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      pull-requests: read
+    env:
+      PR_NUMBER: ${{ github.event.pull_request.number }}
+      HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: observes-change-*
+          path: verdicts
+        continue-on-error: true
+      - uses: compiler-research/ci-workflows/actions/observes-change@main
+        with:
+          mode: verdict
+          verdict-dir: verdicts
+      # Kept even when the check passes: across pull requests, a test that is
+      # never the only one to fail is a candidate for merging. Not named
+      # observes-change-*, which a re-run of this job would read as a verdict.
+      - name: Upload the summary record
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: observes-summary
+          path: observes-change-summary.json
+          if-no-files-found: ignore
+          overwrite: true
+
   # The check of this workflow to require, for example for auto-merge. Not
   # `!cancelled()`: a skipped required check counts as passed. After a cancel
   # it only reports the cancellation.
   all-passed:
     name: CI passed
     if: always()
-    needs: [build, prepare-dell, build-selfhost]
+    needs: [build, prepare-dell, build-selfhost, observes-change]
     permissions:
       actions: read
     runs-on: ubuntu-latest
