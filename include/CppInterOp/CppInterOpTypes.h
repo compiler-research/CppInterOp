@@ -201,6 +201,7 @@ struct ConstFuncRef {
 #endif // __cplusplus
 
 #ifdef __cplusplus
+#include <atomic>
 #include <cassert>
 #include <cstddef>
 #include <cstdint>
@@ -228,24 +229,6 @@ template <> struct std::hash<Cpp::ObjectRef> {
     return std::hash<void*>{}(obj.data);
   }
 };
-
-namespace Cpp {
-class JitCall;
-}
-namespace CppInternal {
-namespace DispatchRaw {
-// Trace-hook slot forward decls; the X-macro expansion of
-// CppInterOpAPI.inc re-declares these with identical types. They're
-// here so JitCall::Invoke's inline body below can reference them.
-extern CPPINTEROP_API void (*CppInterOpTraceJitCallInvokeImpl)(
-    const Cpp::JitCall* JC, void* result, void** args, std::size_t nargs,
-    void* self);
-extern CPPINTEROP_API void (*CppInterOpTraceJitCallInvokeDestructorImpl)(
-    const Cpp::JitCall* JC, void* object, unsigned long nary, int withFree);
-extern CPPINTEROP_API void (*CppInterOpTraceJitCallInvokeReturnImpl)(
-    const Cpp::JitCall* JC, void* result);
-} // namespace DispatchRaw
-} // namespace CppInternal
 
 #endif // __cplusplus
 
@@ -517,6 +500,21 @@ public:
   using ConstructorCall = void (*)(void*, size_t, size_t, void**, void*);
   // (self, nary, withFree)
   using DestructorCall = void (*)(void*, size_t, int);
+  /// What tracing records about an invocation. The library owns one table,
+  /// with every hook set, and a pointer to it that is null until tracing
+  /// starts. Each valid JitCall points to that pointer, so the inline calls
+  /// below reach the tracer through no symbol of their own, whether the
+  /// library is linked or reached through Dispatch.h.
+  struct TraceHooks {
+    void (*Invoke)(ConstFuncRef FD, void* result, void** args, size_t nargs,
+                   void* self);
+    void (*InvokeDestructor)(ConstFuncRef FD, void* object, unsigned long nary,
+                             int withFree);
+    void (*InvokeReturn)(ConstFuncRef FD, void* result);
+  };
+  /// Null until tracing starts; read relaxed, as the table it then points to
+  /// is constant.
+  using ActiveTraceHooks = std::atomic<const TraceHooks*>;
 
 private:
   union {
@@ -526,23 +524,18 @@ private:
   };
   Kind m_Kind;
   ConstFuncRef m_FD;
-  JitCall() : m_GenericCall(nullptr), m_Kind(kUnknown), m_FD(nullptr) {}
-  JitCall(Kind K, GenericCall C, ConstFuncRef FD)
-      : m_GenericCall(C), m_Kind(K), m_FD(FD) {}
-  JitCall(Kind K, ConstructorCall C, ConstFuncRef Ctor)
-      : m_ConstructorCall(C), m_Kind(K), m_FD(Ctor) {}
-  JitCall(Kind K, DestructorCall C, ConstFuncRef Dtor)
-      : m_DestructorCall(C), m_Kind(K), m_FD(Dtor) {}
-
-  // Trace-hook impls need private m_FD for the function-name lookup.
-  friend CPPINTEROP_FRIEND_API void
-  CppInterOpTraceJitCallInvokeImpl(const JitCall*, void* result, void** args,
-                                   std::size_t nargs, void* self);
-  friend CPPINTEROP_FRIEND_API void
-  CppInterOpTraceJitCallInvokeDestructorImpl(const JitCall*, void* object,
-                                             unsigned long nary, int withFree);
-  friend CPPINTEROP_FRIEND_API void
-  CppInterOpTraceJitCallInvokeReturnImpl(const JitCall*, void* result);
+  const ActiveTraceHooks* m_Trace;
+  JitCall()
+      : m_GenericCall(nullptr), m_Kind(kUnknown), m_FD(nullptr),
+        m_Trace(nullptr) {}
+  JitCall(Kind K, GenericCall C, ConstFuncRef FD, const ActiveTraceHooks* T)
+      : m_GenericCall(C), m_Kind(K), m_FD(FD), m_Trace(T) {}
+  JitCall(Kind K, ConstructorCall C, ConstFuncRef Ctor,
+          const ActiveTraceHooks* T)
+      : m_ConstructorCall(C), m_Kind(K), m_FD(Ctor), m_Trace(T) {}
+  JitCall(Kind K, DestructorCall C, ConstFuncRef Dtor,
+          const ActiveTraceHooks* T)
+      : m_DestructorCall(C), m_Kind(K), m_FD(Dtor), m_Trace(T) {}
 
   /// Checks if the passed arguments are valid for the given function.
   CPPINTEROP_API bool AreArgumentsValid(void* result, ArgList args, void* self,
@@ -580,13 +573,11 @@ public:
     case kGenericCall:
       // We pass 1UL to nary which is only relevant for structors
       assert(AreArgumentsValid(result, args, self, 1UL) && "Invalid args!");
-      if (auto fn =
-              ::CppInternal::DispatchRaw::CppInterOpTraceJitCallInvokeImpl)
-        fn(this, result, args.m_Args, args.m_ArgSize, self);
+      if (const TraceHooks* Hooks = m_Trace->load(std::memory_order_relaxed))
+        Hooks->Invoke(m_FD, result, args.m_Args, args.m_ArgSize, self);
       m_GenericCall(self, args.m_ArgSize, args.m_Args, result);
-      if (auto fn = ::CppInternal::DispatchRaw::
-              CppInterOpTraceJitCallInvokeReturnImpl)
-        fn(this, result);
+      if (const TraceHooks* Hooks = m_Trace->load(std::memory_order_relaxed))
+        Hooks->InvokeReturn(m_FD, result);
       break;
 
     case kConstructorCall:
@@ -612,9 +603,8 @@ public:
   void InvokeDestructor(void* object, unsigned long nary = 0,
                         int withFree = true) const {
     assert(m_Kind == kDestructorCall && "Wrong overload!");
-    if (auto fn = ::CppInternal::DispatchRaw::
-            CppInterOpTraceJitCallInvokeDestructorImpl)
-      fn(this, object, nary, withFree);
+    if (const TraceHooks* Hooks = m_Trace->load(std::memory_order_relaxed))
+      Hooks->InvokeDestructor(m_FD, object, nary, withFree);
     m_DestructorCall(object, nary, withFree);
   }
 
@@ -632,12 +622,11 @@ public:
     assert(m_Kind == kConstructorCall && "Wrong overload!");
     assert(AreArgumentsValid(result, args, /*self=*/nullptr, nary) &&
            "Invalid args!");
-    if (auto fn = ::CppInternal::DispatchRaw::CppInterOpTraceJitCallInvokeImpl)
-      fn(this, result, args.m_Args, args.m_ArgSize, nullptr);
+    if (const TraceHooks* Hooks = m_Trace->load(std::memory_order_relaxed))
+      Hooks->Invoke(m_FD, result, args.m_Args, args.m_ArgSize, nullptr);
     m_ConstructorCall(result, nary, args.m_ArgSize, args.m_Args, is_arena);
-    if (auto fn =
-            ::CppInternal::DispatchRaw::CppInterOpTraceJitCallInvokeReturnImpl)
-      fn(this, result);
+    if (const TraceHooks* Hooks = m_Trace->load(std::memory_order_relaxed))
+      Hooks->InvokeReturn(m_FD, result);
   }
 };
 

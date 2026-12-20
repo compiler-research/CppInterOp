@@ -25,21 +25,6 @@
 #include <dlfcn.h>
 #endif
 
-// libCppInterOp's own trace-hook slot storage; Dispatch.h
-// consumers carry their per-DSO copies, populated by LoadDispatchAPI.
-namespace CppInternal {
-namespace DispatchRaw {
-CPPINTEROP_API void (*CppInterOpTraceJitCallInvokeImpl)(const Cpp::JitCall*,
-                                                        void*, void**,
-                                                        std::size_t,
-                                                        void*) = nullptr;
-CPPINTEROP_API void (*CppInterOpTraceJitCallInvokeDestructorImpl)(
-    const Cpp::JitCall*, void*, unsigned long, int) = nullptr;
-CPPINTEROP_API void (*CppInterOpTraceJitCallInvokeReturnImpl)(
-    const Cpp::JitCall*, void*) = nullptr;
-} // namespace DispatchRaw
-} // namespace CppInternal
-
 namespace CppInterOp {
 namespace Tracing {
 
@@ -49,14 +34,7 @@ void InitTracing() {
   assert(!TheTraceInfo);
   static llvm::ManagedStatic<TraceInfo> TI;
   TheTraceInfo = &*TI;
-  // Wire libCppInterOp's own slots; Dispatch.h consumers do
-  // the equivalent via the X-macro in LoadDispatchAPI.
-  ::CppInternal::DispatchRaw::CppInterOpTraceJitCallInvokeImpl =
-      &Cpp::CppInterOpTraceJitCallInvokeImpl;
-  ::CppInternal::DispatchRaw::CppInterOpTraceJitCallInvokeDestructorImpl =
-      &Cpp::CppInterOpTraceJitCallInvokeDestructorImpl;
-  ::CppInternal::DispatchRaw::CppInterOpTraceJitCallInvokeReturnImpl =
-      &Cpp::CppInterOpTraceJitCallInvokeReturnImpl;
+  Cpp::EnableJitCallTracing();
 }
 
 std::optional<uint64_t> TraceRegion::lookupOutMask(llvm::StringRef Name) {
