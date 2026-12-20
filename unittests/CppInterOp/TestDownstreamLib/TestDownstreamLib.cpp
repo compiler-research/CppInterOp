@@ -29,5 +29,8 @@ int downstream_verify_trace_slots(const char* libpath) {
     return 3;
   if (!CppInternal::DispatchRaw::CppInterOpTraceJitCallInvokeReturnImpl)
     return 4;
+  // Not a trace hook: InvokeConstructor's placement and array paths need it.
+  if (!CppInternal::DispatchRaw::CppInterOpJitCallInvokeConstructorImpl)
+    return 5;
   return 0;
 }
