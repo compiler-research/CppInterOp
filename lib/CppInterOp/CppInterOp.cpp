@@ -501,48 +501,6 @@ static bool EmitVariableViaOdrUse(compat::Interpreter& I, VarDecl* VD) {
 }
 
 #define DEBUG_TYPE "jitcall"
-bool JitCall::AreArgumentsValid(void* result, ArgList args, void* self,
-                                size_t nary) const {
-  bool Valid = true;
-  if (Cpp::IsConstructor(m_FD)) {
-    assert(result && "Must pass the location of the created object!");
-    Valid &= (bool)result;
-  }
-  if (Cpp::GetFunctionRequiredArgs(m_FD) > args.m_ArgSize) {
-    assert(0 && "Must pass at least the minimal number of args!");
-    Valid = false;
-  }
-  if (args.m_ArgSize) {
-    assert(args.m_Args != nullptr && "Must pass an argument list!");
-    Valid &= (bool)args.m_Args;
-  }
-  if (!Cpp::IsConstructor(m_FD) && !Cpp::IsDestructor(m_FD) &&
-      Cpp::IsMethod(m_FD) && !Cpp::IsStaticMethod(m_FD)) {
-    assert(self && "Must pass the pointer to object");
-    Valid &= (bool)self;
-  }
-  const auto* FD = cast<FunctionDecl>(unwrap<Decl>(m_FD));
-  if (!FD->getReturnType()->isVoidType() && !result) {
-    assert(0 && "We are discarding the return TyRef of the function!");
-    Valid = false;
-  }
-  if (Cpp::IsConstructor(m_FD) && nary == 0UL) {
-    assert(0 && "Number of objects to construct should be atleast 1");
-    Valid = false;
-  }
-  if (Cpp::IsConstructor(m_FD)) {
-    const auto* CD = cast<CXXConstructorDecl>(unwrap<Decl>(m_FD));
-    if (CD->getMinRequiredArguments() != 0 && nary > 1) {
-      assert(0 &&
-             "Cannot pass initialization parameters to array new construction");
-      Valid = false;
-    }
-  }
-  assert(m_Kind != kDestructorCall && "Wrong overload!");
-  Valid &= m_Kind != kDestructorCall;
-  return Valid;
-}
-
 // Trace-hook impls reached through JitCall::TraceHooks from JitCall's inline
 // body. Off-trace the hooks are null and these never run.
 static void CppInterOpTraceJitCallInvokeImpl(ConstFuncRef Func, void* result,
@@ -5145,6 +5103,22 @@ void make_narg_call_with_return(compat::Interpreter& I, const FunctionDecl* FD,
   }
 }
 
+// The number of arguments a wrapper of FD takes, at least and at most. A
+// C++23 explicit object parameter is bound via the `obj->` receiver of the
+// emitted member call, not from the args[] array (see make_narg_call). Clang
+// synthesizes an inheriting constructor without default arguments; calls
+// through it use those of the inherited constructor. The checks of a JitCall
+// count the same way.
+std::pair<unsigned, unsigned> getWrapperArity(const FunctionDecl* FD) {
+  unsigned MinArgs = FD->getMinRequiredExplicitArguments();
+  const auto* CD = dyn_cast<CXXConstructorDecl>(FD);
+  if (CD && CD->isInheritingConstructor())
+    MinArgs = CD->getInheritedConstructor()
+                  .getConstructor()
+                  ->getMinRequiredArguments();
+  return {MinArgs, FD->getNumNonObjectParams()};
+}
+
 int get_wrapper_code(compat::Interpreter& I, const FunctionDecl* FD,
                      std::string& wrapper_name, std::string& wrapper) {
   assert(FD && "generate_wrapper called without a function decl!");
@@ -5505,18 +5479,7 @@ int get_wrapper_code(compat::Interpreter& I, const FunctionDecl* FD,
     } break;
     }
   }
-  // A C++23 explicit object parameter is bound via the `obj->` receiver of the
-  // emitted member call, not from the args[] array, so it is excluded from the
-  // wrapper's argument arity (see make_narg_call).
-  unsigned min_args = FD->getMinRequiredExplicitArguments();
-  unsigned num_params = FD->getNumNonObjectParams();
-  // Clang synthesizes an inheriting constructor without default arguments.
-  // Calls through it use those of the inherited constructor.
-  const auto* CD = dyn_cast<CXXConstructorDecl>(FD);
-  if (CD && CD->isInheritingConstructor())
-    min_args = CD->getInheritedConstructor()
-                   .getConstructor()
-                   ->getMinRequiredArguments();
+  auto [min_args, num_params] = getWrapperArity(FD);
   //
   //  Make the wrapper name.
   //
@@ -5838,6 +5801,31 @@ static JitCall::DestructorCall make_dtor_wrapper(compat::Interpreter& interp,
 
 CPPINTEROP_API JitCall MakeFunctionCallable(InterpRef I, ConstFuncRef func) {
   INTEROP_TRACE(I, func);
+  // Makes the JitCall of Wrapper, which reports FD, with what the inline
+  // checks of a call need to know about Called, the function Wrapper calls:
+  // FD itself, unless FD is a constructor inherited into Called's class.
+  auto makeJitCall = [](JitCall::Kind K, auto Wrapper, const FunctionDecl* FD,
+                        const FunctionDecl* Called = nullptr) {
+    JitCall JC(K, Wrapper, wrap<ConstFuncRef>(FD), &activeTraceHooks());
+    if (!Called)
+      Called = FD;
+    auto [MinArgs, NumParams] = getWrapperArity(Called);
+    if (NumParams > UINT8_MAX) {
+      JC.m_Flags |= JitCall::kCountsUnknown;
+    } else {
+      JC.m_NumParams = NumParams;
+      JC.m_MinArgs = MinArgs;
+    }
+    const auto* MD = dyn_cast<CXXMethodDecl>(Called);
+    const auto* CD = dyn_cast<CXXConstructorDecl>(Called);
+    if (MD && !MD->isStatic() && !CD && !isa<CXXDestructorDecl>(MD))
+      JC.m_Flags |= JitCall::kNeedsSelf;
+    if (!CD && !Called->getReturnType()->isVoidType())
+      JC.m_Flags |= JitCall::kReturnsValue;
+    if (CD && CD->isDefaultConstructor())
+      JC.m_Flags |= JitCall::kArrayNew;
+    return JC;
+  };
   const auto* InputD = unwrap<clang::Decl>(func);
   if (!I || !InputD)
     return INTEROP_RETURN(JitCall{});
@@ -5853,9 +5841,8 @@ CPPINTEROP_API JitCall MakeFunctionCallable(InterpRef I, ConstFuncRef func) {
   // FIXME: Unify with make_wrapper.
   if (const auto* Dtor = dyn_cast<CXXDestructorDecl>(D)) {
     if (auto Wrapper = make_dtor_wrapper(*interp, Dtor->getParent()))
-      return INTEROP_RETURN(JitCall(JitCall::kDestructorCall, Wrapper,
-                                    wrap<ConstFuncRef>(Dtor),
-                                    &activeTraceHooks()));
+      return INTEROP_RETURN(
+          makeJitCall(JitCall::kDestructorCall, Wrapper, Dtor));
     // FIXME: else error we failed to compile the wrapper.
     return INTEROP_RETURN(JitCall{});
   }
@@ -5873,9 +5860,8 @@ CPPINTEROP_API JitCall MakeFunctionCallable(InterpRef I, ConstFuncRef func) {
           const_cast<ConstructorUsingShadowDecl*>(CUSD));
     }
     if (auto Wrapper = make_wrapper(*interp, WrapFD, isUsingShadow))
-      return INTEROP_RETURN(JitCall(JitCall::kConstructorCall, Wrapper,
-                                    wrap<ConstFuncRef>(Ctor),
-                                    &activeTraceHooks()));
+      return INTEROP_RETURN(
+          makeJitCall(JitCall::kConstructorCall, Wrapper, Ctor, WrapFD));
     // FIXME: else error we failed to compile the wrapper.
     return INTEROP_RETURN(JitCall{});
   }
@@ -5886,8 +5872,7 @@ CPPINTEROP_API JitCall MakeFunctionCallable(InterpRef I, ConstFuncRef func) {
     return INTEROP_RETURN(JitCall{});
 
   if (auto Wrapper = make_wrapper(*interp, FD, isUsingShadow)) {
-    return INTEROP_RETURN(JitCall(JitCall::kGenericCall, Wrapper,
-                                  wrap<ConstFuncRef>(FD), &activeTraceHooks()));
+    return INTEROP_RETURN(makeJitCall(JitCall::kGenericCall, Wrapper, FD));
   }
   // FIXME: else error we failed to compile the wrapper.
   return INTEROP_RETURN(JitCall{});

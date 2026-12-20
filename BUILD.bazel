@@ -277,10 +277,7 @@ cc_library(
     name = "test_downstream_lib",
     srcs = ["unittests/CppInterOp/TestDownstreamLib/TestDownstreamLib.cpp"],
     hdrs = ["unittests/CppInterOp/TestDownstreamLib/TestDownstreamLib.h"] + [":headers"],
-    # NDEBUG (from BASE_COPTS) drops the JitCall asserts that call
-    # AreArgumentsValid; this DSO is deliberately NOT linked against
-    # CppInterOp, so leaving the asserts in would make that an undefined
-    # symbol. Mirrors cppyy's release backend.
+    # NDEBUG (from BASE_COPTS) mirrors cppyy's release backend.
     copts = BASE_COPTS,
     includes = [
         "include",
