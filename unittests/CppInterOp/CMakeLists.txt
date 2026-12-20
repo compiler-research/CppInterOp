@@ -187,6 +187,7 @@ if(NOT EMSCRIPTEN AND BUILD_SHARED_LIBS)
     DispatchInit.cpp
     DispatchTest.cpp
     DispatchSmokeTest.cpp
+    OutputCheck.cpp
   )
   add_dependencies(CppInterOpUnitTests DispatchTests)
   if(TARGET CppInterOpTableGen)
