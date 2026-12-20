@@ -1863,6 +1863,23 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, ScopeReflection_InstantiateTemplate) {
   EXPECT_TRUE(TA4_1.getAsIntegral() == 3);
 }
 
+// A class template that does not instantiate must not fail the next input.
+TYPED_TEST(CPPINTEROP_TEST_MODE,
+           ScopeReflection_InstantiateTemplate_ErrorDoesNotStick) {
+  TestFixture::CreateInterpreter();
+  ASSERT_EQ(
+      Cpp::Declare("template <class T> struct Bad { typename T::nope x; };"),
+      0);
+  std::vector<Cpp::TemplateArgInfo> args = {Cpp::GetType("int").data};
+  // Capture the error: on Windows, MSBuild fails the test step for an
+  // error-like line in its output.
+  testing::internal::CaptureStderr();
+  Cpp::InstantiateTemplate(Cpp::GetNamed("Bad"), args);
+  std::string err = testing::internal::GetCapturedStderr();
+  EXPECT_NE(err.find("Bad<int>"), std::string::npos);
+  EXPECT_EQ(Cpp::Declare("int after_bad = 1;"), 0);
+}
+
 TYPED_TEST(CPPINTEROP_TEST_MODE, ScopeReflection_GetClassTemplateArgs) {
   std::vector<Decl*> Decls;
   std::string code = R"(
