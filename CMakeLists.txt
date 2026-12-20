@@ -266,7 +266,7 @@ endif()
     set (CMAKE_CXX_STANDARD 17)
   endif()
   if (CMAKE_CXX_STANDARD LESS 17)
-    message(fatal "LLVM/CppInterOp requires c++17 or later")
+    message(FATAL_ERROR  "LLVM/CppInterOp requires c++17 or later")
   endif()
 
   ## Find supported Cling
