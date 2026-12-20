@@ -1599,7 +1599,6 @@ TEST(TracingCoverageTest, AllPublicAPIsAreTraced) {
 
   // Exclude JitCall member functions declared with CPPINTEROP_API — they
   // are class members, not free API functions we annotate.
-  ApiNames.erase("AreArgumentsValid");
   ApiNames.erase("ReportInvokeStart");
   ApiNames.erase("ReportInvokeEnd");
 

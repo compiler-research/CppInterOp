@@ -3866,8 +3866,71 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, FunctionReflection_JitCallDebug) {
   Cpp::Deallocate(Decls[0], result, 5);
   Cpp::Destruct(object_C, scope_C, /*withFree=*/true, /*count=*/0);
 }
+// A call that breaks a rule the wrapper relies on is refused before it reaches
+// the wrapper, which would call nothing, drop arguments or crash.
+TYPED_TEST(CPPINTEROP_TEST_MODE, FunctionReflection_JitCallArgumentRules) {
+  if (TypeParam::isOutOfProcess)
+    GTEST_SKIP() << "Test fails for OOP JIT builds";
+  TestFixture::CreateInterpreter();
+  ASSERT_EQ(0, Cpp::Declare(R"(
+    #include <new>
+    int withDefault(int a, int b = 2) { return a + b; }
+    int noDefault(int a) { return a; }
+    struct D { int v; D(int x = 5) : v(x) {} ~D() {} };
+  )"));
+  ::testing::FLAGS_gtest_death_test_style = "threadsafe";
+  int A = 1;
+  int Result = 0;
+  std::array<void*, 3> Args = {&A, &A, &A};
+  auto WithDefault = Cpp::MakeFunctionCallable(
+      Cpp::FuncRef{Cpp::GetNamed("withDefault").data});
+  // With defaults, no clause of the wrapper takes three arguments.
+  EXPECT_DEATH(WithDefault.Invoke(&Result, {Args.data(), 3}),
+               "Must not pass more arguments than parameters!");
+  auto NoDefault =
+      Cpp::MakeFunctionCallable(Cpp::FuncRef{Cpp::GetNamed("noDefault").data});
+  EXPECT_DEATH(NoDefault.Invoke(&Result, {Args.data(), 2}),
+               "Must not pass more arguments than parameters!");
+  std::array<void*, 1> NullArg = {nullptr};
+  EXPECT_DEATH(NoDefault.Invoke(&Result, {NullArg.data(), 1}),
+               "Must pass the address of every argument!");
+  Cpp::DeclRef D = Cpp::GetNamed("D");
+  auto Ctor = Cpp::MakeFunctionCallable(Cpp::GetDefaultConstructor(D));
+  void* Arena = nullptr;
+  // Array new constructs with the defaults and would drop the argument.
+  EXPECT_DEATH(
+      Ctor.InvokeConstructor(static_cast<void*>(&Arena), 3UL, {Args.data(), 1}),
+      "Cannot pass initialization parameters to array new");
+  auto Dtor = Cpp::MakeFunctionCallable(Cpp::GetDestructor(D));
+  EXPECT_DEATH(Dtor.InvokeDestructor(nullptr, 0UL, /*withFree=*/false),
+               "Must pass the object to destroy!");
+}
 #endif // _WIN32
 #endif
+
+// A function with more parameters than a JitCall records is still callable;
+// only the checks of the argument count are left out.
+TYPED_TEST(CPPINTEROP_TEST_MODE, FunctionReflection_JitCallManyParameters) {
+  if (TypeParam::isOutOfProcess)
+    GTEST_SKIP() << "Test fails for OOP JIT builds";
+  TestFixture::CreateInterpreter();
+  std::string Code = "#include <new>\nint many(";
+  for (int I = 0; I < 256; ++I)
+    Code += (I ? ", int a" : "int a") + std::to_string(I);
+  Code += ") { return a0 + a255; }";
+  ASSERT_EQ(0, Cpp::Declare(Code.c_str()));
+  auto JC = Cpp::MakeFunctionCallable(Cpp::FuncRef{Cpp::GetNamed("many").data});
+  ASSERT_TRUE(JC.isValid());
+  std::vector<int> Values(256, 1);
+  Values[255] = 41;
+  std::vector<void*> Args;
+  Args.reserve(Values.size());
+  for (int& V : Values)
+    Args.push_back(&V);
+  int Result = 0;
+  JC.Invoke(&Result, {Args.data(), Args.size()});
+  EXPECT_EQ(Result, 42);
+}
 
 template <typename T> T instantiation_in_host() { return T(0); }
 #if defined(_WIN32)

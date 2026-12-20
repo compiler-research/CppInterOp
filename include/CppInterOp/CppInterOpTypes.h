@@ -523,6 +523,17 @@ private:
     DestructorCall m_DestructorCall;
   };
   Kind m_Kind;
+  // What the checks of a call need to know about the function, recorded when
+  // it is made callable. With m_Kind they fill what would be padding.
+  enum : uint8_t {
+    kNeedsSelf = 1,     // a non-static method other than a structor
+    kReturnsValue = 2,  // a function, not a constructor, with a result
+    kArrayNew = 4,      // a default constructor, which can construct arrays
+    kCountsUnknown = 8, // more parameters than m_NumParams can hold
+  };
+  uint8_t m_Flags = 0;
+  uint8_t m_NumParams = 0;
+  uint8_t m_MinArgs = 0;
   ConstFuncRef m_FD;
   const ActiveTraceHooks* m_Trace;
   JitCall()
@@ -537,9 +548,44 @@ private:
           const ActiveTraceHooks* T)
       : m_DestructorCall(C), m_Kind(K), m_FD(Dtor), m_Trace(T) {}
 
-  /// Checks if the passed arguments are valid for the given function.
-  CPPINTEROP_API bool AreArgumentsValid(void* result, ArgList args, void* self,
-                                        size_t nary) const;
+  /// Checks the arguments of a call against what was recorded of the
+  /// function. Each assertion names the rule a call breaks.
+  bool AreArgumentsValid(void* result, ArgList args, void* self,
+                         size_t nary) const {
+    bool Valid = true;
+    if (!(m_Flags & kCountsUnknown)) {
+      assert(args.m_ArgSize >= m_MinArgs &&
+             "Must pass at least the minimal number of args!");
+      assert(args.m_ArgSize <= m_NumParams &&
+             "Must not pass more arguments than parameters!");
+      Valid &= args.m_ArgSize >= m_MinArgs && args.m_ArgSize <= m_NumParams;
+    }
+    if (args.m_ArgSize) {
+      assert(args.m_Args && "Must pass an argument list!");
+      Valid &= args.m_Args != nullptr;
+      for (size_t I = 0; Valid && I < args.m_ArgSize; ++I) {
+        assert(args.m_Args[I] && "Must pass the address of every argument!");
+        Valid &= args.m_Args[I] != nullptr;
+      }
+    }
+    if (m_Flags & kNeedsSelf) {
+      assert(self && "Must pass the pointer to object");
+      Valid &= self != nullptr;
+    }
+    if (m_Kind == kConstructorCall) {
+      assert(result && "Must pass the location of the created object!");
+      assert(nary && "Number of objects to construct should be atleast 1");
+      const bool ArrayOK =
+          nary <= 1 || ((m_Flags & kArrayNew) && !args.m_ArgSize);
+      assert(ArrayOK &&
+             "Cannot pass initialization parameters to array new construction");
+      Valid &= result && nary && ArrayOK;
+    } else if (m_Flags & kReturnsValue) {
+      assert(result && "We are discarding the return TyRef of the function!");
+      Valid &= result != nullptr;
+    }
+    return Valid;
+  }
 
 public:
   [[nodiscard]] Kind getKind() const { return m_Kind; }
@@ -603,6 +649,8 @@ public:
   void InvokeDestructor(void* object, unsigned long nary = 0,
                         int withFree = true) const {
     assert(m_Kind == kDestructorCall && "Wrong overload!");
+    // Only delete may be given a null pointer.
+    assert((object || withFree) && "Must pass the object to destroy!");
     if (const TraceHooks* Hooks = m_Trace->load(std::memory_order_relaxed))
       Hooks->InvokeDestructor(m_FD, object, nary, withFree);
     m_DestructorCall(object, nary, withFree);
@@ -629,6 +677,9 @@ public:
       Hooks->InvokeReturn(m_FD, result);
   }
 };
+// The checks of a call keep what they need in what would be padding.
+static_assert(sizeof(JitCall) == 4 * sizeof(void*),
+              "JitCall has grown; it is passed and stored by value");
 
 /// Opaque handle returned by MakeVTableOverlay. Owns a writable copy
 /// of an instance's vtable with selected slots replaced, and the
