@@ -143,8 +143,7 @@ emcmake cmake -G Ninja \
     -DCMAKE_EXE_LINKER_FLAGS=-L$LLVM_BUILD_DIR/lib \
     -DXEUS_CPP_BUILD_TESTS=OFF \
     {0}/xeus-cpp/
-free -h
-EMCC_CORES=1 EMCC_CFLAGS="-fno-lto -O0 -Wl,--threads=1" emmake ninja install -j 1 &
+EMCC_CORES=1 EMCC_CFLAGS="-sENVIRONMENT=web" emmake ninja install -j 1 &
 NINJA_PID=$!
 
 cd {0}
