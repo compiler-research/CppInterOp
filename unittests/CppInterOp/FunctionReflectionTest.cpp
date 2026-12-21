@@ -3438,6 +3438,7 @@ TYPED_TEST(CPPINTEROP_TEST_MODE,
       template <typename T> static T st(T t) { return t; }
       int m(int) { return 0; }
       int get() { return 0; }
+      template <typename T> int mt(T) { return 0; }
     };
     struct BOKindsDerived : BOKinds {
       using BOKinds::m;
@@ -3448,7 +3449,7 @@ TYPED_TEST(CPPINTEROP_TEST_MODE,
   GetAllTopLevelDecls(code, Decls);
   ASSERT_EQ(Decls.size(), 3U);
   GetAllSubDecls(Decls[0], SubDecls, /*filter_implicitGenerated=*/true);
-  ASSERT_EQ(SubDecls.size(), 6U);
+  ASSERT_EQ(SubDecls.size(), 7U);
   GetAllSubDecls(Decls[1], DerivedDecls);
 
   Cpp::TypeRef Int = Cpp::GetType("int");
@@ -3476,6 +3477,14 @@ TYPED_TEST(CPPINTEROP_TEST_MODE,
   EXPECT_FALSE(Cpp::BestOverloadFunctionMatch({SubDecls[2]}, {}, {KindsTy.data},
                                               ambiguous_candidates));
   EXPECT_TRUE(ambiguous_candidates.empty());
+
+  // A method is not viable on an object that is not a class.
+  std::vector<Cpp::FuncRef> methods = {SubDecls[4], SubDecls[6]};
+  EXPECT_FALSE(Cpp::BestOverloadFunctionMatch(methods, {}, {Int.data, Int.data},
+                                              ambiguous_candidates));
+  EXPECT_TRUE(ambiguous_candidates.empty());
+  EXPECT_EQ(Match(methods, {KindsTy.data, Double.data}),
+            "template<> int BOKinds::mt<double>(double)");
 
   // A method brought in by a using-declaration is a candidate too.
   Decl* Shadow = nullptr;

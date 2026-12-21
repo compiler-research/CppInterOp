@@ -3045,6 +3045,11 @@ BestOverloadFunctionMatch(const std::vector<FuncRef>& candidates,
     auto FoundDeclAccessPair =
         DeclAccessPair::make(cast<NamedDecl>(Found), Found->getAccess());
     auto* D = UnwrapUsingShadowToFunction(Found);
+    // Sema calls a method only on an object of class type.
+    if (IsCalledOnObject(
+            dyn_cast_or_null<CXXMethodDecl>(UnwrapToFunctionDecl(D))) &&
+        !Args.front()->getType()->isRecordType())
+      continue;
     if (auto* CXXMD = dyn_cast<CXXMethodDecl>(D); IsCalledOnObject(CXXMD)) {
       S.AddMethodCandidate(FoundDeclAccessPair, Args.front()->getType(),
                            Args.front()->Classify(C),
