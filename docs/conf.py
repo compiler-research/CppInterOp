@@ -131,6 +131,8 @@ cd {0}/xeus-cpp/build
 
 export LLVM_VERSION="23"
 
+ps aux --sort=-%mem
+
 emcmake cmake -G Ninja \
     -DCMAKE_BUILD_TYPE=Release \
     -DCMAKE_PREFIX_PATH="$PREFIX" \
@@ -142,7 +144,7 @@ emcmake cmake -G Ninja \
     -DXEUS_CPP_BUILD_TESTS=OFF \
     {0}/xeus-cpp/
 free -h
-EMCC_CORES=1 EMCC_CFLAGS="-Oz -Wl,--threads=1" emmake ninja install -j 1 &
+EMCC_CORES=1 EMCC_CFLAGS="-fno-lto -O0 -Wl,--threads=1" emmake ninja install -j 1 &
 NINJA_PID=$!
 
 cd {0}
