@@ -21,7 +21,7 @@ option(CPPINTEROP_INSTALL "Generate install rules for CppInterOp" ON)
 # the Darwin layout: archives that cannot carry symlinks (Python wheels)
 # would otherwise materialize the SOVERSION namelink as a second full copy.
 option(CPPINTEROP_SHARED_LIBRARY_VERSIONING
-  "Attach the LLVM SOVERSION and namelink to shared CppInterOp" ON)
+  "Attach CppInterOp's SOVERSION (major.minor) and namelink on ELF" ON)
 
 set(CPPINTEROP_BAKED_INTERPRETER_ARGS "" CACHE STRING
   "Space-separated arguments passed at interpreter creation (no quoting: arguments containing spaces are not supported)")
