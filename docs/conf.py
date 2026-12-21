@@ -103,7 +103,7 @@ export CMAKE_PREFIX_PATH="$PREFIX"
 export CMAKE_SYSTEM_PREFIX_PATH="$PREFIX"
 export LLVM_BUILD_DIR="{0}/install/build"
 
-mkdir cd {0}/build_emscripten/
+mkdir {0}/build_emscripten/
 cd {0}/build_emscripten/
 
 emcmake cmake -G Ninja -DCMAKE_BUILD_TYPE=Release           \
@@ -142,7 +142,7 @@ emcmake cmake -G Ninja \
     -DXEUS_CPP_BUILD_TESTS=OFF \
     {0}/xeus-cpp/
 free -h
-EMCC_CORES=1 EMCC_CFLAGS="-O0 -Wl,--threads=1" emmake ninja install -j 1 &
+EMCC_CORES=1 EMCC_CFLAGS="-O1 -Wl,--threads=1" emmake ninja install -j 1 &
 NINJA_PID=$!
 
 cd {0}
