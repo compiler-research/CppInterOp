@@ -23,14 +23,17 @@
 //
 //===----------------------------------------------------------------------===//
 
+#include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringMap.h"
 #include "llvm/ADT/StringRef.h"
 #include "llvm/ADT/Twine.h"
 #include "llvm/Support/Format.h"
 #include "llvm/Support/raw_ostream.h"
+#include "llvm/TableGen/Error.h"
 #include "llvm/TableGen/Record.h"
 
+#include <cstddef>
 #include <cstdint>
 #include <utility>
 #include <vector>
@@ -46,7 +49,15 @@ struct ArgInfo {
   bool IsOut = false;
 };
 
+/// That a function may return an error of a kind, and when.
+struct ErrorUse {
+  StringRef Kind; ///< the C++ name in Cpp::, also the def name
+  int64_t Number; ///< its place in Cpp::Errors::Kinds
+  StringRef When;
+};
+
 struct APIRecord {
+  const Record* Rec = nullptr;
   StringRef Name;
   StringRef CppName;
   StringRef DispatchName;
@@ -55,6 +66,7 @@ struct APIRecord {
   StringRef Deprecated;
   bool NoCWrapper = false;
   std::vector<ArgInfo> Args;
+  std::vector<ErrorUse> Errors;
 };
 
 /// C type mapping entry, read from CTypeMap records in the .td file.
@@ -66,10 +78,41 @@ struct CTypeMapEntry {
   std::string ElementCType;   // C element type for collections
 };
 
+/// The kinds, in the order of their numbers, which are unique and fit the
+/// masks of CPPINTEROP_API_ERRORS.
+std::vector<const Record*> kindsByNumber(const RecordKeeper& Records) {
+  auto Kinds = Records.getAllDerivedDefinitions("ErrorKind");
+  std::vector<const Record*> Sorted(Kinds.begin(), Kinds.end());
+  llvm::sort(Sorted, [](const Record* A, const Record* B) {
+    return A->getValueAsInt("Number") < B->getValueAsInt("Number");
+  });
+  for (size_t I = 0; I < Sorted.size(); ++I) {
+    const int64_t N = Sorted[I]->getValueAsInt("Number");
+    if (N < 1 || N > 63)
+      PrintFatalError(Sorted[I]->getLoc(),
+                      "the Number of an ErrorKind is 1-63");
+    if (I && Sorted[I - 1]->getValueAsInt("Number") == N)
+      PrintFatalError(Sorted[I]->getLoc(),
+                      "two ErrorKinds have Number " + Twine(N));
+  }
+  return Sorted;
+}
+
+/// The number of SystemError, which any function may return: for what has no
+/// kind of its own, and for a LinkError on Emscripten.
+int64_t systemErrorNumber(const RecordKeeper& Records) {
+  const Record* SystemError = Records.getDef("SystemError");
+  if (!SystemError || !SystemError->isSubClassOf("ErrorKind"))
+    PrintFatalError("no ErrorKind SystemError");
+  return SystemError->getValueAsInt("Number");
+}
+
 std::vector<APIRecord> collectAPIs(const RecordKeeper& Records) {
+  (void)kindsByNumber(Records); // checks the numbers
   std::vector<APIRecord> APIs;
   for (const auto* Rec : Records.getAllDerivedDefinitions("CppInterOpAPI")) {
     APIRecord R;
+    R.Rec = Rec;
     R.Name = Rec->getName();
     R.CppName = Rec->getValueAsString("CppName");
     R.DispatchName = Rec->getValueAsString("DispatchName");
@@ -85,6 +128,34 @@ std::vector<APIRecord> collectAPIs(const RecordKeeper& Records) {
       A.IsOut = ArgRec->getValueAsBit("IsOut");
       R.Args.push_back(A);
     }
+    for (const auto* Use : Rec->getValueAsListOfDefs("Errors")) {
+      const Record* Kind = Use->getValueAsDef("Kind");
+      R.Errors.push_back({Kind->getName(), Kind->getValueAsInt("Number"),
+                          Use->getValueAsString("When")});
+    }
+    // A function that returns a Result says what it may return, so that the
+    // docs and the check of checking builds cannot miss it.
+    const bool ReturnsResult = R.ReturnType.contains("Result<");
+    if (ReturnsResult && R.Errors.empty())
+      PrintFatalError(Rec->getLoc(),
+                      R.CppName + " returns a Result: list its Errors");
+    if (!ReturnsResult && !R.Errors.empty())
+      PrintFatalError(Rec->getLoc(), R.CppName +
+                                         " lists Errors but does not return a "
+                                         "Result");
+    // Overloads share the name that INTEROP_TRACE checks the kinds by.
+    auto KindsOf = [](const APIRecord& A) {
+      std::vector<int64_t> Ks;
+      Ks.reserve(A.Errors.size());
+      for (const auto& E : A.Errors)
+        Ks.push_back(E.Number);
+      llvm::sort(Ks);
+      return Ks;
+    };
+    for (const auto& Other : APIs)
+      if (Other.CppName == R.CppName && KindsOf(Other) != KindsOf(R))
+        PrintFatalError(Rec->getLoc(), "the overloads of " + R.CppName +
+                                           " list different Errors");
     APIs.push_back(std::move(R));
   }
   return APIs;
@@ -126,11 +197,29 @@ void EmitCppInterOpAPI(const RecordKeeper& Records, raw_ostream& OS) {
   OS << "#ifndef CPPINTEROP_API_OUT\n";
   OS << "#define CPPINTEROP_API_OUT(CppName, OutMask)\n";
   OS << "#define CPPINTEROP_API_OUT_DEFINED_LOCALLY\n";
+  OS << "#endif\n";
+  // CPPINTEROP_API_ERRORS(CppName, KindMask): bit N set iff the function may
+  // return an error of the kind numbered N in Cpp::Errors::Kinds.
+  OS << "#ifndef CPPINTEROP_API_ERRORS\n";
+  OS << "#define CPPINTEROP_API_ERRORS(CppName, KindMask)\n";
+  OS << "#define CPPINTEROP_API_ERRORS_DEFINED_LOCALLY\n";
+  OS << "#endif\n\n";
+
+  // A return type such as Result<T, Error> has a comma, which would split the
+  // macro argument; CPPINTEROP_API_COMMA becomes the comma after the split. So
+  // a consumer does not stringize ReturnType.
+  OS << "#ifndef CPPINTEROP_API_COMMA\n";
+  OS << "#define CPPINTEROP_API_COMMA ,\n";
+  OS << "#define CPPINTEROP_API_COMMA_DEFINED_LOCALLY\n";
   OS << "#endif\n\n";
 
   for (const auto& R : collectAPIs(Records)) {
+    std::string Ret = R.ReturnType.str();
+    for (size_t Pos = Ret.find(','); Pos != std::string::npos;
+         Pos = Ret.find(',', Pos))
+      Ret.replace(Pos, 1, " CPPINTEROP_API_COMMA");
     OS << "CPPINTEROP_API_FUNC(" << R.DispatchName << ", " << R.CppName << ", "
-       << R.ReturnType << ", ";
+       << Ret << ", ";
 
     // DeclArgs: (Type name = default, ...)
     OS << "(";
@@ -168,12 +257,28 @@ void EmitCppInterOpAPI(const RecordKeeper& Records, raw_ostream& OS) {
         Mask |= (uint64_t{1} << I);
     OS << "CPPINTEROP_API_OUT(" << R.CppName << ", 0x"
        << format_hex_no_prefix(Mask, 1) << "ULL)\n";
+
+    if (!R.Errors.empty()) {
+      uint64_t Kinds = uint64_t{1} << systemErrorNumber(Records);
+      for (const auto& E : R.Errors)
+        Kinds |= uint64_t{1} << E.Number;
+      OS << "CPPINTEROP_API_ERRORS(" << R.CppName << ", 0x"
+         << format_hex_no_prefix(Kinds, 1) << "ULL)\n";
+    }
   }
 
   OS << "\n#undef CPPINTEROP_API_FUNC\n";
+  OS << "#ifdef CPPINTEROP_API_COMMA_DEFINED_LOCALLY\n";
+  OS << "#undef CPPINTEROP_API_COMMA\n";
+  OS << "#undef CPPINTEROP_API_COMMA_DEFINED_LOCALLY\n";
+  OS << "#endif\n";
   OS << "#ifdef CPPINTEROP_API_OUT_DEFINED_LOCALLY\n";
   OS << "#undef CPPINTEROP_API_OUT\n";
   OS << "#undef CPPINTEROP_API_OUT_DEFINED_LOCALLY\n";
+  OS << "#endif\n";
+  OS << "#ifdef CPPINTEROP_API_ERRORS_DEFINED_LOCALLY\n";
+  OS << "#undef CPPINTEROP_API_ERRORS\n";
+  OS << "#undef CPPINTEROP_API_ERRORS_DEFINED_LOCALLY\n";
   OS << "#endif\n";
 }
 
@@ -193,6 +298,15 @@ void EmitCppInterOpDecl(const RecordKeeper& Records, raw_ostream& OS) {
           OS << "///\n";
         else
           OS << "/// " << Trimmed << "\n";
+      }
+    }
+    if (!R.Errors.empty()) {
+      OS << "///\n/// \\par Errors\n";
+      for (const auto& E : R.Errors) {
+        OS << "/// - Cpp::" << E.Kind;
+        if (!E.When.empty())
+          OS << ": " << E.When;
+        OS << "\n";
       }
     }
 
@@ -512,4 +626,125 @@ void EmitCXCppInterOpImpl(const RecordKeeper& Records, raw_ostream& OS) {
   OS << "    free(arr.data[_i]);\n";
   OS << "  free(arr.data);\n";
   OS << "}\n";
+}
+
+/// Writes \p Example ("File.cpp:marker") as a literalinclude of the code
+/// between the two "// [marker]" comments of a test, in a path from the top
+/// of the docs, as the generated file is included by another one.
+static void emitExample(StringRef Example, raw_ostream& OS) {
+  auto [File, Marker] = Example.split(':');
+  OS << ".. literalinclude:: /../unittests/CppInterOp/" << File << "\n"
+     << "   :language: cpp\n"
+     << "   :start-after: // [" << Marker << "]\n"
+     << "   :end-before: // [" << Marker << "]\n"
+     << "   :dedent:\n\n";
+}
+
+/// Code for a unittest that fails to compile where the kinds and reasons of
+/// the .td differ from those of Error.h: a kind with another number, or an
+/// enumerator that is missing (-Werror=switch) or misspelled. Written to a
+/// directory that is not a system one, so that the warning is not suppressed.
+// NOLINTNEXTLINE(misc-use-internal-linkage): called from TableGen.cpp.
+void EmitCppInterOpErrorChecks(const RecordKeeper& Records, raw_ostream& OS) {
+  OS << "// Auto-generated by cppinterop-tblgen. Do not edit.\n\n";
+  const auto Kinds = kindsByNumber(Records);
+  // The whole list: no kind missing on either side, none in another place.
+  OS << "static_assert(std::is_same<Cpp::Errors::Kinds, "
+        "cppinterop_result::Kinds<";
+  for (size_t I = 0; I < Kinds.size(); ++I)
+    OS << (I ? ", " : "") << "Cpp::" << Kinds[I]->getName();
+  OS << ">>::value,\n              \"Cpp::Errors::Kinds is not the list of "
+        "ErrorKinds of CppInterOp.td, in the order of their numbers\");\n";
+  unsigned EnumIndex = 0;
+  for (const auto* Kind : Kinds) {
+    for (const auto* Set : Kind->getValueAsListOfDefs("Reasons")) {
+      StringRef Enum = Set->getValueAsString("Enum");
+      const auto Reasons = Set->getValueAsListOfDefs("Reasons");
+      OS << "inline void cppinterop_check_reasons_" << EnumIndex++ << "("
+         << Enum << " R) {\n";
+      // Before the switch: between its labels, they would be statements that
+      // fall through.
+      int64_t Value = Set->getValueAsInt("First");
+      for (const auto* Reason : Reasons) {
+        StringRef Name = Reason->getValueAsString("Name");
+        OS << "  static_assert(static_cast<unsigned>(" << Enum << "::" << Name
+           << ") == " << Value++ << ", \"" << Enum << "::" << Name
+           << " has another value in Error.h\");\n";
+      }
+      OS << "  switch (R) {\n";
+      for (const auto* Reason : Reasons)
+        OS << "  case " << Enum << "::" << Reason->getValueAsString("Name")
+           << ":\n";
+      OS << "    break;\n  }\n}\n";
+    }
+  }
+}
+
+// NOLINTNEXTLINE(misc-use-internal-linkage): called from TableGen.cpp.
+void EmitCppInterOpErrorDocs(const RecordKeeper& Records, raw_ostream& OS) {
+  const std::vector<APIRecord> APIs = collectAPIs(Records);
+  // The functions that may return Kind, once each, with when.
+  auto ReturnedBy = [&](StringRef Kind) {
+    std::vector<std::pair<StringRef, StringRef>> Uses;
+    for (const auto& R : APIs)
+      for (const auto& E : R.Errors)
+        if (E.Kind == Kind && llvm::none_of(Uses, [&](const auto& U) {
+              return U.first == R.CppName;
+            }))
+          Uses.emplace_back(R.CppName, E.When);
+    return Uses;
+  };
+
+  OS << ".. Generated by cppinterop-tblgen from lib/CppInterOp/CppInterOp.td."
+        " Do not edit.\n\n";
+  OS << ".. list-table::\n   :header-rows: 1\n\n"
+     << "   * - Error\n     - Meaning\n     - Returned by\n";
+  const auto Kinds = kindsByNumber(Records);
+  for (const auto* Kind : Kinds) {
+    OS << "   * - :ref:`" << Kind->getName() << " <error-kind-"
+       << Kind->getName() << ">`\n     - " << Kind->getValueAsString("Meaning")
+       << "\n     - ";
+    const auto Uses = ReturnedBy(Kind->getName());
+    if (Uses.empty())
+      OS << "(none yet)";
+    for (size_t I = 0; I < Uses.size(); ++I)
+      OS << (I ? ", " : "") << "``" << Uses[I].first << "``";
+    OS << "\n";
+  }
+  OS << "\n";
+
+  for (const auto* Kind : Kinds) {
+    StringRef Name = Kind->getName();
+    OS << ".. _error-kind-" << Name << ":\n\n"
+       << Name << "\n"
+       << std::string(Name.size(), '-') << "\n\n"
+       << Kind->getValueAsString("Meaning") << "\n\n";
+    const auto Uses = ReturnedBy(Name);
+    if (!Uses.empty()) {
+      OS << "Returned by:\n\n";
+      for (const auto& [Fn, When] : Uses) {
+        OS << "- ``" << Fn << "``";
+        if (!When.empty())
+          OS << ": " << When;
+        OS << "\n";
+      }
+      OS << "\n";
+    }
+    if (StringRef Example = Kind->getValueAsString("Example"); !Example.empty())
+      emitExample(Example, OS);
+    for (const auto* Set : Kind->getValueAsListOfDefs("Reasons")) {
+      OS << "``" << Set->getValueAsString("Enum") << "``:\n\n";
+      for (const auto* Reason : Set->getValueAsListOfDefs("Reasons"))
+        OS << "- ``" << Reason->getValueAsString("Name")
+           << "``: " << Reason->getValueAsString("Meaning") << "\n";
+      OS << "\n";
+      for (const auto* Reason : Set->getValueAsListOfDefs("Reasons")) {
+        StringRef Example = Reason->getValueAsString("Example");
+        if (Example.empty())
+          continue;
+        OS << "``" << Reason->getValueAsString("Name") << "``:\n\n";
+        emitExample(Example, OS);
+      }
+    }
+  }
 }

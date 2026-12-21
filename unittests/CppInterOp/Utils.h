@@ -85,7 +85,22 @@ inline Cpp::FuncRef FindMethod(Cpp::DeclRef scope, const std::string& name,
       return m;
   return nullptr;
 }
+
+// The value of \p R. If \p R has an error, fails the test at \p File and
+// \p Line with its message and returns a default T. Use VALUE_OF.
+template <typename T, typename E>
+T valueOf(cppinterop_result::Result<T, E>&& R, const char* File, int Line) {
+  if (!R.ok()) {
+    ADD_FAILURE_AT(File, Line) << "unexpected error: " << R.message();
+    return T();
+  }
+  return std::move(R).value();
+}
 } // end namespace TestUtils
+
+// The value of a Result that the test expects to succeed; an error fails the
+// test where VALUE_OF is used.
+#define VALUE_OF(...) TestUtils::valueOf((__VA_ARGS__), __FILE__, __LINE__)
 
 bool IsTargetX86();
 

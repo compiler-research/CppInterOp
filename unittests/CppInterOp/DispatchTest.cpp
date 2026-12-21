@@ -1,5 +1,6 @@
 #include "CppInterOp/Dispatch.h"
 #include "TestPaths.h"
+#include "CppInterOp/Config.h"
 
 #include "gtest/gtest.h"
 
@@ -43,6 +44,27 @@ TEST(DispatchTest, DlGetProcAddress_Unimplemented) {
   EXPECT_FALSE(err.empty());
   EXPECT_EQ(ptr, nullptr);
 }
+
+#ifdef DISPATCH_FAKE_MODE // only the CMake build makes the library
+// A library whose Results have the other check mode is refused, with a
+// message that names the guard symbol of this client's mode.
+TEST(DispatchTest, RefusesOtherCheckMode) {
+#if CPPINTEROP_ENABLE_ABI_BREAKING_CHECKS
+  const std::string Expected =
+      "does not define cppinterop_abi_breaking_checks_on";
+#else
+  const std::string Expected =
+      "does not define cppinterop_abi_breaking_checks_off";
+#endif
+  Cpp::UnloadDispatchAPI();
+  testing::internal::CaptureStderr();
+  EXPECT_FALSE(Cpp::LoadDispatchAPI(DISPATCH_FAKE_MODE));
+  const std::string Err = testing::internal::GetCapturedStderr();
+  EXPECT_NE(Err.find(Expected), std::string::npos) << Err;
+  Cpp::UnloadDispatchAPI();
+  EXPECT_TRUE(Cpp::LoadDispatchAPI(TestUtils::GetCppInterOpLibPath().c_str()));
+}
+#endif // DISPATCH_FAKE_MODE
 
 TEST(DispatchTest, LoadUnloadCycle) {
   std::string libPath = TestUtils::GetCppInterOpLibPath();

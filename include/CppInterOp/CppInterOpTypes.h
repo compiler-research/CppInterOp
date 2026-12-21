@@ -251,6 +251,8 @@ typedef struct CppInterOpStringArray {
 
 /// Holds information for instantiating a template.
 /// Standard-layout, C-compatible.
+/* Frozen: DeductionError of CppInterOp/Error.h holds it by value, and its
+   layout crosses libraries of other versions. */
 typedef struct TemplateArgInfo {
   void* m_Type;
   const char* m_IntegralValue;
@@ -259,6 +261,10 @@ typedef struct TemplateArgInfo {
       : m_Type(type), m_IntegralValue(integral_value) {}
 #endif
 } TemplateArgInfo;
+#ifdef __cplusplus
+static_assert(sizeof(TemplateArgInfo) == 2 * sizeof(void*),
+              "TemplateArgInfo is frozen");
+#endif
 
 #ifdef __cplusplus
 namespace Cpp {

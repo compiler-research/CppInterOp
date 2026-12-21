@@ -18,6 +18,7 @@
 
 #include <cassert>
 #include <cstdint>
+#include <cstdlib>
 #include <system_error>
 
 #if defined(__linux__) || defined(__APPLE__)
@@ -43,12 +44,36 @@ std::optional<uint64_t> TraceRegion::lookupOutMask(llvm::StringRef Name) {
 #define CPPINTEROP_API_FUNC(DN, CN, Ret, DA, CA, RT)
 #define CPPINTEROP_API_OUT(CN, OutMask) {#CN, OutMask},
 #include "CppInterOp/CppInterOpAPI.inc"
+#undef CPPINTEROP_API_OUT
   };
   auto It = Map.find(Name);
   if (It == Map.end())
     return std::nullopt;
   return It->second;
 }
+
+#if CPPINTEROP_ENABLE_ABI_BREAKING_CHECKS
+void TraceRegion::checkErrorKind(const char* Func, unsigned Kind) {
+  // Built once from CppInterOpAPI.inc: the kinds each function may return.
+  // Keyed by __func__, so overloads share one entry; the emitter requires
+  // them to list the same Errors.
+  static const llvm::StringMap<uint64_t> Map = {
+#define CPPINTEROP_API_FUNC(DN, CN, Ret, DA, CA, RT)
+#define CPPINTEROP_API_ERRORS(CN, KindMask) {#CN, KindMask},
+#include "CppInterOp/CppInterOpAPI.inc"
+#undef CPPINTEROP_API_ERRORS
+  };
+  auto It = Map.find(Func ? Func : "");
+  // Not a function of the API that returns a Result.
+  if (It == Map.end())
+    return;
+  if (Kind < 64 && ((It->second >> Kind) & 1U) != 0)
+    return;
+  llvm::errs() << "CppInterOp: " << Func << " returned an error of kind "
+               << Kind << ", which its Errors in CppInterOp.td do not list\n";
+  std::abort();
+}
+#endif
 
 /// RAII: hold m_Dumping while the reproducer is being emitted.
 namespace {

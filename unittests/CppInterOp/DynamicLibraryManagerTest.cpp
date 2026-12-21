@@ -92,7 +92,7 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, DynamicLibraryManager_Sanity) {
       << "Cannot find: '" << PathToTestSharedLib << "' in '" << Dir.str()
       << "'";
 
-  EXPECT_TRUE(Cpp::LoadLibrary(PathToTestSharedLib.c_str()));
+  EXPECT_TRUE(Cpp::LoadLibrary(PathToTestSharedLib.c_str()).ok());
   // Force ExecutionEngine to be created.
   Cpp::Process("");
   // FIXME: Conda returns false to run this code on osx.
@@ -107,7 +107,7 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, DynamicLibraryManager_Sanity) {
   // EXPECT_FALSE(Cpp::GetFunctionAddress("ret_zero"));
 }
 
-// A failed dlopen must report the dlerror() text on stderr.
+// A failed dlopen is a SystemError with the dlerror() text; nothing is printed.
 TYPED_TEST(CPPINTEROP_TEST_MODE, DynamicLibraryManager_LoadFailureReason) {
 #if defined(__EMSCRIPTEN__) || defined(_WIN32)
   GTEST_SKIP() << "Test checks dlerror-style messages";
@@ -127,39 +127,17 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, DynamicLibraryManager_LoadFailureReason) {
   }
 
   testing::internal::CaptureStderr();
-  EXPECT_FALSE(Cpp::LoadLibrary(BadLib.c_str(), /*lookup=*/false));
-  std::string Err = testing::internal::GetCapturedStderr();
-  // dlerror() names the failing file.
-  EXPECT_NE(Err.find(llvm::sys::path::filename(BadLib).str()),
-            std::string::npos)
-      << "stderr was: '" << Err << "'";
-
-  // With an out-parameter the reason goes there and not to stderr.
-  std::string Reason = "stale";
-  testing::internal::CaptureStderr();
-  EXPECT_FALSE(Cpp::LoadLibrary(BadLib.c_str(), /*lookup=*/false, &Reason));
+  auto R = Cpp::LoadLibrary(BadLib.c_str(), /*lookup=*/false);
 #ifdef CPPINTEROP_USE_CLING
   testing::internal::GetCapturedStderr(); // cling still prints its own text
 #else
   EXPECT_EQ(testing::internal::GetCapturedStderr(), "");
-#endif
-  EXPECT_NE(Reason.find(llvm::sys::path::filename(BadLib).str()),
+  // dlerror() names the failing file.
+  EXPECT_NE(R.message().find(llvm::sys::path::filename(BadLib).str()),
             std::string::npos)
-      << "reason was: '" << Reason << "'";
-
-  // A failed lookup reports that too.
-  EXPECT_FALSE(
-      Cpp::LoadLibrary("no-such-cppinterop-lib", /*lookup=*/true, &Reason));
-  EXPECT_NE(Reason.find("no-such-cppinterop-lib"), std::string::npos)
-      << "reason was: '" << Reason << "'";
-
-  // Success clears a stale reason.
-  std::string BinaryPath = GetExecutablePath(/*Argv0=*/nullptr);
-  Cpp::AddSearchPath(llvm::sys::path::parent_path(BinaryPath).str().c_str());
-  Reason = "stale";
-  EXPECT_TRUE(Cpp::LoadLibrary("TestSharedLib", /*lookup=*/true, &Reason))
-      << "reason was: '" << Reason << "'";
-  EXPECT_EQ(Reason, "");
+      << "reason was: '" << R.message() << "'";
+#endif
+  EXPECT_TRUE(R.getAs<Cpp::SystemError>());
 
   EXPECT_FALSE(llvm::sys::fs::remove(BadLib));
 }
@@ -176,7 +154,7 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, DynamicLibraryManager_BasicSymbolLookup) {
 
   // Load the library manually. Use known preload path (MEMFS path)
   const char* wasmLibPath = "libTestSharedLib.so";  // Preloaded path in MEMFS
-  EXPECT_TRUE(Cpp::LoadLibrary(wasmLibPath, false));
+  EXPECT_TRUE(Cpp::LoadLibrary(wasmLibPath, false).ok());
 
   Cpp::Process("");
 
@@ -229,7 +207,7 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, DynamicLibraryManager_SharedWeakGlobals) {
     }
   }
   ASSERT_STRNE("", PathToTestSharedLib.c_str());
-  ASSERT_TRUE(Cpp::LoadLibrary(PathToTestSharedLib.c_str()));
+  ASSERT_TRUE(Cpp::LoadLibrary(PathToTestSharedLib.c_str()).ok());
   Cpp::Process(""); // force the execution engine into existence
 
   // Repeat TestSharedLib.h's singleton definitions in the JIT (the mangled
@@ -311,7 +289,7 @@ TYPED_TEST(CPPINTEROP_TEST_MODE,
   ASSERT_TRUE(TestFixture::CreateInterpreter());
   std::string PathToTestSharedLib = ResolveTestSharedLibPath();
   ASSERT_STRNE("", PathToTestSharedLib.c_str());
-  ASSERT_TRUE(Cpp::LoadLibrary(PathToTestSharedLib.c_str()));
+  ASSERT_TRUE(Cpp::LoadLibrary(PathToTestSharedLib.c_str()).ok());
   Cpp::Process(""); // force the execution engine into existence
 
   auto GetFn = [](const char* Name) {
@@ -381,7 +359,7 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, DynamicLibraryManager_SharedUsedWeakGlobal) {
   ASSERT_TRUE(TestFixture::CreateInterpreter());
   std::string PathToTestSharedLib = ResolveTestSharedLibPath();
   ASSERT_STRNE("", PathToTestSharedLib.c_str());
-  ASSERT_TRUE(Cpp::LoadLibrary(PathToTestSharedLib.c_str()));
+  ASSERT_TRUE(Cpp::LoadLibrary(PathToTestSharedLib.c_str()).ok());
   Cpp::Process(""); // force the execution engine into existence
 
   // g_used_singleton is mutable and process-defined (demoted); g_used_kept is

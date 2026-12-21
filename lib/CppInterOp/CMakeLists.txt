@@ -204,6 +204,41 @@ if(CPPINTEROP_TBLGEN_CMD)
     DEPENDS ${CPPINTEROP_TBLGEN_DEPS}
     COMMENT "Generating CXCppInterOpImpl.inc...")
 
+  # The error reference of the docs, which docs/conf.py appends to
+  # docs/ErrorReference.rst: built only for the docs.
+  if(NOT EMSCRIPTEN)
+    set(_cppinterop_error_docs
+      ${CPPINTEROP_BINARY_DIR}/docs-gen/ErrorReference.rst.inc)
+    file(MAKE_DIRECTORY ${CPPINTEROP_BINARY_DIR}/docs-gen)
+    add_custom_command(
+      OUTPUT ${_cppinterop_error_docs}
+      COMMAND ${CPPINTEROP_TBLGEN_CMD}
+        ${CPPINTEROP_OPT_INCLUDES} -gen-cppinterop-error-docs
+        ${CPPINTEROP_OPT_PATH} ${CPPINTEROP_OUT_OPTION} ${_cppinterop_error_docs}
+      DEPENDS ${CPPINTEROP_TBLGEN_DEPS}
+      COMMENT "Generating ErrorReference.rst.inc...")
+    add_custom_target(CppInterOpErrorDocs DEPENDS ${_cppinterop_error_docs})
+    if(TARGET sphinx-cppinterop)
+      add_dependencies(sphinx-cppinterop CppInterOpErrorDocs)
+    endif()
+  endif()
+
+  # The check of the error kinds of a unittest, only for the tests, in a
+  # directory that is not a system one, so that its warnings show.
+  if(NOT EMSCRIPTEN AND CPPINTEROP_ENABLE_TESTING)
+    set(_cppinterop_error_checks
+      ${CPPINTEROP_BINARY_DIR}/unittests-gen/ErrorKindsCheck.inc)
+    file(MAKE_DIRECTORY ${CPPINTEROP_BINARY_DIR}/unittests-gen)
+    add_custom_command(
+      OUTPUT ${_cppinterop_error_checks}
+      COMMAND ${CPPINTEROP_TBLGEN_CMD}
+        ${CPPINTEROP_OPT_INCLUDES} -gen-cppinterop-error-checks
+        ${CPPINTEROP_OPT_PATH} ${CPPINTEROP_OUT_OPTION} ${_cppinterop_error_checks}
+      DEPENDS ${CPPINTEROP_TBLGEN_DEPS}
+      COMMENT "Generating ErrorKindsCheck.inc...")
+    add_custom_target(CppInterOpErrorChecks DEPENDS ${_cppinterop_error_checks})
+  endif()
+
   add_custom_target(CppInterOpTableGen DEPENDS
     ${CPPINTEROP_GEN_DIR}/CppInterOpAPI.inc
     ${CPPINTEROP_GEN_DIR}/CppInterOpDecl.inc
@@ -270,7 +305,8 @@ add_llvm_library(CppInterOp
   CppInterOpDispatch.cpp
   CXCppInterOp.cpp
   CXCppInterOpGenerated.cpp
-  ErrorInternal.cpp
+  ABIBreak.cpp
+  ErrorImpl.cpp
   Tracing.cpp
   ${DLM}
   LINK_LIBS

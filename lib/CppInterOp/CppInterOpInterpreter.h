@@ -592,12 +592,19 @@ public:
   CompilationResult process(const std::string& input, clang::Value* V = 0,
                             clang::PartialTranslationUnit** PTU = nullptr,
                             bool disableValuePrinting = false) {
-    auto PTUOrErr = Parse(input);
-    if (!PTUOrErr) {
-      llvm::logAllUnhandledErrors(PTUOrErr.takeError(), llvm::errs(),
-                                  "Failed to parse via ::process:");
+    if (auto Err = processOrError(input, PTU)) {
+      llvm::logAllUnhandledErrors(std::move(Err), llvm::errs(),
+                                  "Failed to process:");
       return Interpreter::kFailure;
     }
+    return Interpreter::kSuccess;
+  }
+
+  llvm::Error processOrError(const std::string& input,
+                             clang::PartialTranslationUnit** PTU = nullptr) {
+    auto PTUOrErr = Parse(input);
+    if (!PTUOrErr)
+      return PTUOrErr.takeError();
 
     if (PTU)
       *PTU = &*PTUOrErr;
@@ -613,12 +620,7 @@ public:
       compat::bindProcessWeakGlobals(*PTUOrErr->TheModule);
 #endif
 
-    if (auto Err = Execute(*PTUOrErr)) {
-      llvm::logAllUnhandledErrors(std::move(Err), llvm::errs(),
-                                  "Failed to execute via ::process:");
-      return Interpreter::kFailure;
-    }
-    return Interpreter::kSuccess;
+    return Execute(*PTUOrErr);
   }
 
   CompilationResult evaluate(const std::string& input, clang::Value& V) {

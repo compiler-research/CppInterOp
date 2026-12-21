@@ -38,6 +38,9 @@ endif()
 
 set(CPPINTEROP_EXPORTED_TARGETS "CppInterOp")
 set(CPPINTEROP_CMAKE_DIR "${_cmake}")
+# The ABI-breaking checks of the installed headers (0 or 1): a client
+# built in the other mode does not link or load.
+set(CPPINTEROP_ENABLE_ABI_BREAKING_CHECKS @CPPINTEROP_ENABLE_ABI_BREAKING_CHECKS@)
 set(CPPINTEROP_INCLUDE_DIRS "${_include}")
 set(CPPINTEROP_LIBRARIES "${_lib}")
 

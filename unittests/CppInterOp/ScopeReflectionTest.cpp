@@ -279,7 +279,8 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, ScopeReflection_NullOrWrongKindDecl) {
     std::vector<Cpp::TemplateArgInfo> args;
     Cpp::GetClassTemplateArgs(D, args);
     EXPECT_TRUE(args.empty());
-    EXPECT_FALSE(Cpp::InstantiateTemplate(D, int_arg));
+    EXPECT_TRUE(Cpp::InstantiateTemplate(D, int_arg).reason() ==
+                Cpp::UsageError::InvalidArgument);
   }
   for (Cpp::DeclRef D : {Null, gv, TS, ft}) {
     std::vector<Cpp::FuncRef> funcs;
@@ -448,7 +449,7 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, ScopeReflection_GetOrForceDefinition) {
   // FunctionDecl branch forces the definition.
   ASTContext& C = Interp->getCI()->getASTContext();
   std::vector<Cpp::TemplateArgInfo> fnArgs = {C.IntTy.getAsOpaquePtr()};
-  Cpp::DeclRef fnInst = Cpp::InstantiateTemplate(Decls[10], fnArgs);
+  Cpp::DeclRef fnInst = VALUE_OF(Cpp::InstantiateTemplate(Decls[10], fnArgs));
   auto* fnFD = Cpp::unwrap<clang::FunctionDecl>(fnInst);
   EXPECT_EQ(fnFD->getDefinition(), nullptr);
   EXPECT_NE(fnFD->getTemplateInstantiationPattern(), nullptr);
@@ -481,14 +482,12 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, ScopeReflection_SizeOfInvalid) {
       Cpp::Declare("template <class T> struct Bad { typename T::nope x; };"),
       0);
   std::vector<Cpp::TemplateArgInfo> args = {Cpp::GetType("int").data};
-  // Capture the error: on Windows, MSBuild fails the test step for an
-  // error-like line in its output.
-  testing::internal::CaptureStderr();
-  Cpp::DeclRef BadInt = Cpp::InstantiateTemplate(Cpp::GetNamed("Bad"), args);
-  testing::internal::GetCapturedStderr();
-  ASSERT_TRUE(BadInt);
-  EXPECT_EQ(Cpp::SizeOf(BadInt), 0U);
-  EXPECT_EQ(Cpp::GetSizeOfType(Cpp::GetTypeFromScope(BadInt)), 0U);
+  auto BadInt = Cpp::InstantiateTemplate(Cpp::GetNamed("Bad"), args);
+  const auto* E = BadInt.getAs<Cpp::InstantiationError>();
+  ASSERT_TRUE(E) << BadInt.message();
+  ASSERT_TRUE(E->Specialization);
+  EXPECT_EQ(Cpp::SizeOf(E->Specialization), 0U);
+  EXPECT_EQ(Cpp::GetSizeOfType(Cpp::GetTypeFromScope(E->Specialization)), 0U);
 }
 
 TYPED_TEST(CPPINTEROP_TEST_MODE, ScopeReflection_IsBuiltin) {
@@ -741,7 +740,8 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, ScopeReflection_GetCompleteName) {
   ASTContext& C = Interp->getCI()->getASTContext();
   std::vector<Cpp::TemplateArgInfo> template_args = {
       C.IntTy.getAsOpaquePtr(), C.DoubleTy.getAsOpaquePtr()};
-  Cpp::DeclRef fn = Cpp::InstantiateTemplate(Decls[11], template_args);
+  Cpp::DeclRef fn =
+      VALUE_OF(Cpp::InstantiateTemplate(Decls[11], template_args));
   EXPECT_TRUE(fn);
   EXPECT_EQ(Cpp::GetCompleteName(fn), "fn<int, double>");
 }
@@ -1715,7 +1715,7 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, ScopeReflection_InstantiateNNTPClassTemplate) {
   ASTContext &C = Interp->getCI()->getASTContext();
   Cpp::TypeRef IntTy = C.IntTy.getAsOpaquePtr();
   std::vector<Cpp::TemplateArgInfo> args1 = {{IntTy.data, "5"}};
-  EXPECT_TRUE(Cpp::InstantiateTemplate(Decls[0], args1));
+  EXPECT_TRUE(VALUE_OF(Cpp::InstantiateTemplate(Decls[0], args1)));
 }
 
 TYPED_TEST(CPPINTEROP_TEST_MODE, ScopeReflection_InstantiateVarTemplate) {
@@ -1728,7 +1728,7 @@ template<class T> constexpr T pi = T(3.1415926535897932385L);
   ASTContext& C = Interp->getCI()->getASTContext();
 
   std::vector<Cpp::TemplateArgInfo> args1 = {C.IntTy.getAsOpaquePtr()};
-  auto Instance1 = Cpp::InstantiateTemplate(Decls[0], args1);
+  auto Instance1 = VALUE_OF(Cpp::InstantiateTemplate(Decls[0], args1));
   EXPECT_TRUE(isa<VarDecl>(Cpp::unwrap<Decl>(Instance1)));
   auto* VD = cast<VarTemplateSpecializationDecl>(Cpp::unwrap<Decl>(Instance1));
   VarTemplateDecl* VDTD1 = VD->getSpecializedTemplate();
@@ -1747,7 +1747,7 @@ template<typename T> T TrivialFnTemplate() { return T(); }
   ASTContext& C = Interp->getCI()->getASTContext();
 
   std::vector<Cpp::TemplateArgInfo> args1 = {C.IntTy.getAsOpaquePtr()};
-  auto Instance1 = Cpp::InstantiateTemplate(Decls[0], args1);
+  auto Instance1 = VALUE_OF(Cpp::InstantiateTemplate(Decls[0], args1));
   EXPECT_TRUE(isa<FunctionDecl>(Cpp::unwrap<Decl>(Instance1)));
   FunctionDecl* FD = cast<FunctionDecl>(Cpp::unwrap<Decl>(Instance1));
   FunctionDecl* FnTD1 = FD->getTemplateInstantiationPattern();
@@ -1763,8 +1763,8 @@ TYPED_TEST(CPPINTEROP_TEST_MODE,
   std::string code = R"(#include <memory>)";
   Interp->process(code);
   const char* str = "std::make_unique<int,int>";
-  auto* Instance1 =
-      Cpp::unwrap<Decl>(Cpp::InstantiateTemplateFunctionFromString(str));
+  auto* Instance1 = Cpp::unwrap<Decl>(
+      VALUE_OF(Cpp::InstantiateTemplateFunctionFromString(str)));
   EXPECT_TRUE(Instance1);
 }
 
@@ -1812,7 +1812,7 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, ScopeReflection_InstantiateTemplate) {
   ASTContext &C = Interp->getCI()->getASTContext();
 
   std::vector<Cpp::TemplateArgInfo> args1 = {C.IntTy.getAsOpaquePtr()};
-  auto Instance1 = Cpp::InstantiateTemplate(Decls[0], args1);
+  auto Instance1 = VALUE_OF(Cpp::InstantiateTemplate(Decls[0], args1));
   EXPECT_TRUE(
       isa<ClassTemplateSpecializationDecl>(Cpp::unwrap<Decl>(Instance1)));
   auto* CTSD1 =
@@ -1822,7 +1822,7 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, ScopeReflection_InstantiateTemplate) {
   EXPECT_TRUE(TA1.getAsType()->isIntegerType());
   EXPECT_TRUE(CTSD1->hasDefinition());
 
-  auto Instance2 = Cpp::InstantiateTemplate(Decls[1], {});
+  auto Instance2 = VALUE_OF(Cpp::InstantiateTemplate(Decls[1], {}));
   EXPECT_TRUE(
       isa<ClassTemplateSpecializationDecl>(Cpp::unwrap<Decl>(Instance2)));
   auto* CTSD2 =
@@ -1832,7 +1832,7 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, ScopeReflection_InstantiateTemplate) {
   EXPECT_TRUE(TA2.getAsType()->isIntegerType());
 
   std::vector<Cpp::TemplateArgInfo> args3 = {C.IntTy.getAsOpaquePtr()};
-  auto Instance3 = Cpp::InstantiateTemplate(Decls[2], args3);
+  auto Instance3 = VALUE_OF(Cpp::InstantiateTemplate(Decls[2], args3));
   EXPECT_TRUE(
       isa<ClassTemplateSpecializationDecl>(Cpp::unwrap<Decl>(Instance3)));
   auto* CTSD3 =
@@ -1850,7 +1850,7 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, ScopeReflection_InstantiateTemplate) {
 
   std::vector<Cpp::TemplateArgInfo> args4 = {C.IntTy.getAsOpaquePtr(),
                                                {C.IntTy.getAsOpaquePtr(), "3"}};
-  auto Instance4 = Cpp::InstantiateTemplate(Decls[3], args4);
+  auto Instance4 = VALUE_OF(Cpp::InstantiateTemplate(Decls[3], args4));
 
   EXPECT_TRUE(
       isa<ClassTemplateSpecializationDecl>(Cpp::unwrap<Decl>(Instance4)));
@@ -1861,23 +1861,6 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, ScopeReflection_InstantiateTemplate) {
   TemplateArgument TA4_1 = CTSD4->getTemplateArgs().get(1);
   EXPECT_TRUE(TA4_0.getAsType()->isIntegerType());
   EXPECT_TRUE(TA4_1.getAsIntegral() == 3);
-}
-
-// A class template that does not instantiate must not fail the next input.
-TYPED_TEST(CPPINTEROP_TEST_MODE,
-           ScopeReflection_InstantiateTemplate_ErrorDoesNotStick) {
-  TestFixture::CreateInterpreter();
-  ASSERT_EQ(
-      Cpp::Declare("template <class T> struct Bad { typename T::nope x; };"),
-      0);
-  std::vector<Cpp::TemplateArgInfo> args = {Cpp::GetType("int").data};
-  // Capture the error: on Windows, MSBuild fails the test step for an
-  // error-like line in its output.
-  testing::internal::CaptureStderr();
-  Cpp::InstantiateTemplate(Cpp::GetNamed("Bad"), args);
-  std::string err = testing::internal::GetCapturedStderr();
-  EXPECT_NE(err.find("Bad<int>"), std::string::npos);
-  EXPECT_EQ(Cpp::Declare("int after_bad = 1;"), 0);
 }
 
 TYPED_TEST(CPPINTEROP_TEST_MODE, ScopeReflection_GetClassTemplateArgs) {

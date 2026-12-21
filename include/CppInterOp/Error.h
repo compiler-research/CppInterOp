@@ -1,4 +1,4 @@
-//===--- Error.h - Result<T>, ErrorRef, DiagnosticRef -----------*- C++ -*-===//
+//===--- Error.h - What can go wrong in CppInterOp -------------*- C++ -*-===//
 //
 // Part of the compiler-research project, under the Apache License v2.0 with
 // LLVM Exceptions.
@@ -6,411 +6,348 @@
 //
 //===----------------------------------------------------------------------===//
 //
-// Cpp::Result<T> carries either a T or an ErrorRef. ErrorRef encodes
-// either an inline Status code (no allocation) or a pointer to an
-// ErrorSlice owning drained Clang diagnostics, an optional structured
-// payload, and producer attribution.
+// Configures Result.h for CppInterOp: its C names start with cppinterop_
+// (cppinterop_error), and its C++ templates are in the namespace
+// cppinterop_result, where C++ also sees the C names. Include this header,
+// never Result.h. Valid C and C++: the payloads have one definition for both,
+// whose layout the C API that follows can use.
+//
+// It also lists what can go wrong in CppInterOp, and what each kind of error
+// and each of its reasons means; Cpp::Error and Cpp::Result are Result.h's
+// Error and Result over this list. The errors are classified by the
+// step that failed, because that decides what an error can tell and what the
+// caller can do about it. Result.h has the rules to extend the list: kinds and
+// reasons only go to the end, and payloads only grow at their end.
+//
+// The handles and strings in a payload live as long as the error, and the
+// declarations and types they refer to as long as the interpreter. message()
+// is made from them on first use: ask for it while the interpreter lives, and
+// before an Undo that removes them.
 //
 //===----------------------------------------------------------------------===//
 
 #ifndef CPPINTEROP_ERROR_H
 #define CPPINTEROP_ERROR_H
 
-#include "CppInterOp/CppInterOpTypes.h"
+/* CPPINTEROP_ENABLE_ABI_BREAKING_CHECKS, from the build of CppInterOp. */
+#include "CppInterOp/Config.h" // IWYU pragma: export
+
+/* CppInterOp defines the guard symbol, cppinterop_abi_breaking_checks_on or
+   _off (ABIBreak.cpp), which a client that links it references; one that loads
+   it through Dispatch.h (CPPINTEROP_DISPATCH_CLIENT) has LoadDispatchAPI() look
+   it up. Only this header sets RESULT_H_DEFINE_CHECKS_SYMBOL, so that a
+   definition meant for another configuration never defines CppInterOp's. */
+#ifdef RESULT_H_DEFINE_CHECKS_SYMBOL
+#error "define CPPINTEROP_DEFINE_ABI_BREAKING_CHECKS instead"
+#endif
+#ifdef CPPINTEROP_DEFINE_ABI_BREAKING_CHECKS
+#define RESULT_H_DEFINE_CHECKS_SYMBOL
+#elif defined(CPPINTEROP_DISPATCH_CLIENT)
+#define RESULT_H_NO_CHECKS_REFERENCE
+#endif
+#define RESULT_H_ENABLE_CHECKS CPPINTEROP_ENABLE_ABI_BREAKING_CHECKS
+#define RESULT_H_PREFIX cppinterop
+#define RESULT_H_NAMESPACE cppinterop_result
+#include "CppInterOp/Result.h" // IWYU pragma: export
 
 #ifdef __cplusplus
+// Also where this file is included in an extern "C" block, as Result.h is.
+extern "C++" {
+#include "CppInterOp/CppInterOpTypes.h"
 
 #include <cstddef>
 #include <cstdint>
-#include <new>
 #include <string>
-#include <type_traits>
-#include <utility>
-#include <vector>
 
 namespace Cpp {
 
-/// Outcome of a fallible API call.
-enum class Status : uint8_t {
-  Ok = 0,
-  NotFound,        // name lookup found nothing
-  InvalidArgument, // precondition violated by caller
-  Ambiguous,       // name lookup returned multiple matches
-  ParseError,      // Clang parser rejected the input
-  CompileError,    // Sema/codegen rejected the input
+using cppinterop_result::ListView;
+
+/// No single entity for a name. Often a normal answer, which a caller asks
+/// about with reason() == LookupError::NotFound. Also a library, a symbol or a
+/// directory that is not there.
+enum class LookupError : uint8_t {
+  NotFound = 1, ///< nothing has the name
+  Ambiguous,    ///< several entities have it, and none hides the others
+  WrongKind,    ///< not what was asked for, such as a variable for a scope
 };
+/// A reason that a later version added is not taken for a known one.
+inline std::string describe(LookupError E) {
+  switch (E) {
+  case LookupError::NotFound:
+    return "name not found";
+  case LookupError::Ambiguous:
+    return "ambiguous name";
+  case LookupError::WrongKind:
+    return "name of another kind of entity";
+  }
+  return "unknown lookup error reason (" +
+         std::to_string(static_cast<unsigned>(E)) + ")";
+}
 
-/// Severity of a captured diagnostic.
-enum class DiagnosticSeverity : uint8_t { Note, Warning, Error, Fatal };
-
-/// Non-owning view over a contiguous range. Returned from accessors so
-/// callers can iterate without committing to a container type.
-template <typename T> struct ArrayView {
-  const T* Data = nullptr;
-  size_t Size = 0;
-
-  [[nodiscard]] const T* begin() const { return Data; }
-  [[nodiscard]] const T* end() const { return Data + Size; }
-  [[nodiscard]] size_t size() const { return Size; }
-  [[nodiscard]] bool empty() const { return Size == 0; }
-  const T& operator[](size_t I) const { return Data[I]; }
+/// The request makes no sense, and the caller has to change it: trying again
+/// with the same arguments fails again.
+enum class UsageError : uint8_t {
+  InvalidArgument = 1, ///< such as a null handle, or a handle of another kind
+  Unsupported,         ///< not available with this build, backend or platform
 };
-
-/// 8-byte opaque handle to one captured diagnostic. Valid while the
-/// owning error (or interpreter) keeps its storage alive.
-struct DiagnosticRef {
-  const void* data = nullptr;
-
-  [[nodiscard]] bool isNull() const { return data == nullptr; }
-
-  // Member-function surface (forwarders defined in ErrorInternal.cpp).
-  CPPINTEROP_API DiagnosticSeverity severity() const;
-  CPPINTEROP_API const char* message() const;
-  CPPINTEROP_API const char* file() const;
-  CPPINTEROP_API unsigned line() const;
-  CPPINTEROP_API unsigned column() const;
-};
-
-/// Field accessors. The TableGen binding surface; member functions
-/// above forward here. Safe to call on a null DiagnosticRef: empty
-/// strings, zero positions, Severity::Note.
-CPPINTEROP_API DiagnosticSeverity GetDiagnosticSeverity(DiagnosticRef D);
-CPPINTEROP_API const char* GetDiagnosticMessage(DiagnosticRef D);
-CPPINTEROP_API const char* GetDiagnosticFile(DiagnosticRef D);
-CPPINTEROP_API unsigned GetDiagnosticLine(DiagnosticRef D);
-CPPINTEROP_API unsigned GetDiagnosticColumn(DiagnosticRef D);
-
-//
-// Encoding (8 bytes, single uintptr_t):
-//   bits == 0      : Ok.
-//   bits & 1 == 1  : inline Status in bits[1..7]. No allocation.
-//   bits & 1 == 0,
-//   bits != 0      : pointer to ErrorSlice (diagnostics, payload,
-//                    refcount). Result<T> manages the refcount.
-
-struct ErrorSlice; // defined in lib/CppInterOp/ErrorInternal.h
-
-struct ErrorRef {
-  uintptr_t bits = 0;
-
-  [[nodiscard]] bool isOk() const { return bits == 0; }
-  [[nodiscard]] bool isInline() const { return (bits & 1U) == 1U; }
-  [[nodiscard]] bool isSlice() const { return bits != 0 && (bits & 1U) == 0u; }
-
-  /// Pack a Status code into the ErrorRef bits. Status::Ok produces
-  /// the canonical null encoding so isOk() stays a single comparison.
-  static ErrorRef makeInline(Status S) {
-    if (S == Status::Ok)
-      return ErrorRef{};
-    return ErrorRef{(static_cast<uintptr_t>(S) << 1) | 1U};
+/// A reason that a later version added is not taken for a known one.
+inline std::string describe(UsageError E) {
+  switch (E) {
+  case UsageError::InvalidArgument:
+    return "invalid argument";
+  case UsageError::Unsupported:
+    return "not supported";
   }
+  return "unknown usage error reason (" +
+         std::to_string(static_cast<unsigned>(E)) + ")";
+}
 
-  /// The inline-encoded Status. Only meaningful when isInline() is
-  /// true; callers should prefer status() which handles both shapes.
-  [[nodiscard]] Status inlineStatus() const {
-    return static_cast<Status>(bits >> 1);
-  }
-
-  /// Wrap a slice pointer. The slice's alignment must keep bit 0 clear
-  /// (ErrorSlice is alignas(16) for this reason).
-  static ErrorRef makeSlice(const ErrorSlice* S) {
-    return ErrorRef{reinterpret_cast<uintptr_t>(S)};
-  }
-  [[nodiscard]] const ErrorSlice* slice() const {
-    return isSlice() ? reinterpret_cast<const ErrorSlice*>(bits) : nullptr;
-  }
-
-  // Member-function surface (defined in Error.cpp).
-  CPPINTEROP_API Status status() const;
-  CPPINTEROP_API ArrayView<DiagnosticRef> diagnostics() const;
-  CPPINTEROP_API const char* producer() const;
-  CPPINTEROP_API const char* producerSignature() const;
-  CPPINTEROP_API class ErrorRecord record() const;
-};
-
-/// Free-function aliases over the ErrorRef accessors. The TableGen
-/// binding surface; the member functions above forward here.
-CPPINTEROP_API Status GetStatus(ErrorRef E);
-CPPINTEROP_API ArrayView<DiagnosticRef> GetDiagnostics(ErrorRef E);
-
-/// Refcount hooks. Result<T> calls these around copy/move/dtor; they
-/// are no-ops on Ok and inline encodings.
-CPPINTEROP_API void RetainErrorRef(ErrorRef E);
-CPPINTEROP_API void ReleaseErrorRef(ErrorRef E);
-
-//
-// Deep-copy snapshot for callers that want a plain value-type and do
-// not need the originating slice kept alive. Strings are copied;
-// nothing points back into slice storage.
-
-struct DiagnosticInfo {
-  DiagnosticSeverity Severity = DiagnosticSeverity::Error;
-  std::string Message;
-  std::string File;
-  unsigned Line = 0;
-  unsigned Column = 0;
-};
-
-class ErrorRecord {
-public:
-  Status Code = Status::Ok;
-  std::vector<DiagnosticInfo> Diagnostics;
-  // Pointers into static __func__ / __PRETTY_FUNCTION__ storage. No
-  // copying needed; the storage outlives every record.
-  const char* Producer = nullptr;
-  const char* ProducerSignature = nullptr;
-};
-
-//
-// Extends a slice's lifetime past the originating Result<T> via one
-// refcount bump on construction and one decrement on destruction.
-// Inline errors are pure value -- no refcount work.
-
-class [[nodiscard]] CapturedError {
-  ErrorRef Ref;
-
-public:
-  CapturedError() = default;
-  explicit CapturedError(ErrorRef E) : Ref(E) { RetainErrorRef(Ref); }
-
-  CapturedError(const CapturedError& O) : Ref(O.Ref) { RetainErrorRef(Ref); }
-  CapturedError(CapturedError&& O) noexcept : Ref(O.Ref) { O.Ref = ErrorRef{}; }
-
-  CapturedError& operator=(const CapturedError& O) {
-    if (this != &O) {
-      ReleaseErrorRef(Ref);
-      Ref = O.Ref;
-      RetainErrorRef(Ref);
-    }
-    return *this;
-  }
-  CapturedError& operator=(CapturedError&& O) noexcept {
-    if (this != &O) {
-      ReleaseErrorRef(Ref);
-      Ref = O.Ref;
-      O.Ref = ErrorRef{};
-    }
-    return *this;
-  }
-
-  ~CapturedError() { ReleaseErrorRef(Ref); }
-
-  [[nodiscard]] bool ok() const { return Ref.isOk(); }
-  explicit operator bool() const { return ok(); }
-  [[nodiscard]] Status status() const { return Ref.status(); }
-  [[nodiscard]] ErrorRef ref() const { return Ref; }
-
-  [[nodiscard]] ArrayView<DiagnosticRef> diagnostics() const {
-    return Ref.diagnostics();
-  }
-  [[nodiscard]] const char* producer() const { return Ref.producer(); }
-  [[nodiscard]] const char* producerSignature() const {
-    return Ref.producerSignature();
-  }
-  [[nodiscard]] ErrorRecord record() const { return Ref.record(); }
-};
-
-[[noreturn]] CPPINTEROP_API void ResultAbort_ValueOnError(const ErrorRef& Err);
-
-#ifndef NDEBUG
-[[noreturn]] CPPINTEROP_API void
-ResultAbort_UncheckedOnDtor(const ErrorRef& Err);
-#endif
-
-template <typename T> class [[nodiscard]] Result {
-  static_assert(!std::is_same<T, void>::value,
-                "Result<void> is provided via specialization below");
-
-  static constexpr size_t kStorageSize = sizeof(T) > sizeof(ErrorRef)
-                                             ? sizeof(T)
-                                             : sizeof(ErrorRef);
-  static constexpr size_t kStorageAlign = alignof(T) > alignof(ErrorRef)
-                                              ? alignof(T)
-                                              : alignof(ErrorRef);
-
-  union {
-    alignas(kStorageAlign) unsigned char m_ValueBytes[kStorageSize];
-    ErrorRef m_ErrState;
-  };
-  bool m_HasError = false;
-
-#ifndef NDEBUG
-  mutable bool m_Unchecked = true;
-  void markChecked() const { m_Unchecked = false; }
 #else
-  void markChecked() const {}
-#endif
-
-  T* valuePtr() { return reinterpret_cast<T*>(m_ValueBytes); }
-  const T* valuePtr() const { return reinterpret_cast<const T*>(m_ValueBytes); }
-
-public:
-  Result() { new (m_ValueBytes) T(); }
-
-  Result(T V) { new (m_ValueBytes) T(std::move(V)); }
-
-  /// An Ok \p E carries no value, so the Result holds a default-constructed
-  /// T, same as Result().
-  Result(ErrorRef E) : m_ErrState(E), m_HasError(!E.isOk()) {
-    if (m_HasError)
-      RetainErrorRef(m_ErrState);
-    else
-      new (m_ValueBytes) T();
-  }
-
-  Result(const Result& Other) : m_HasError(Other.m_HasError) {
-    if (m_HasError) {
-      m_ErrState = Other.m_ErrState;
-      RetainErrorRef(m_ErrState);
-    } else {
-      new (m_ValueBytes) T(*Other.valuePtr());
-    }
-#ifndef NDEBUG
-    m_Unchecked = Other.m_Unchecked;
-    Other.m_Unchecked = false;
-#endif
-  }
-
-  Result(Result&& Other) noexcept : m_HasError(Other.m_HasError) {
-    if (m_HasError) {
-      // Share the error. Other holds no T, so it cannot turn into a success.
-      m_ErrState = Other.m_ErrState;
-      RetainErrorRef(m_ErrState);
-    } else {
-      new (m_ValueBytes) T(std::move(*Other.valuePtr()));
-    }
-#ifndef NDEBUG
-    m_Unchecked = Other.m_Unchecked;
-    Other.m_Unchecked = false;
-#endif
-  }
-
-  ~Result() {
-#ifndef NDEBUG
-    if (m_Unchecked && m_HasError)
-      ResultAbort_UncheckedOnDtor(m_ErrState);
-#endif
-    if (m_HasError)
-      ReleaseErrorRef(m_ErrState);
-    else
-      valuePtr()->~T();
-  }
-
-  Result& operator=(const Result&) = delete;
-  Result& operator=(Result&&) = delete;
-
-  void ignore() const { markChecked(); }
-
-  [[nodiscard]] bool ok() const {
-    markChecked();
-    return !m_HasError;
-  }
-  explicit operator bool() const { return ok(); }
-
-  [[nodiscard]] Status status() const {
-    markChecked();
-    return m_HasError ? m_ErrState.status() : Status::Ok;
-  }
-
-  [[nodiscard]] ErrorRef error() const {
-    markChecked();
-    return m_HasError ? m_ErrState : ErrorRef{};
-  }
-
-  /// Share ownership of the carried ErrorRef with a CapturedError so
-  /// the error outlives this Result. One refcount bump on slice
-  /// errors; no-op for inline ones.
-  [[nodiscard]] CapturedError share() const {
-    markChecked();
-    return m_HasError ? CapturedError(m_ErrState) : CapturedError();
-  }
-
-  T value() const {
-    markChecked();
-    if (m_HasError)
-      ResultAbort_ValueOnError(m_ErrState);
-    return *valuePtr();
-  }
-
-  T value_or(T fallback) const {
-    markChecked();
-    return m_HasError ? std::move(fallback) : *valuePtr();
-  }
-};
-
-// Void specialization.
-
-template <> class [[nodiscard]] Result<void> {
-  ErrorRef m_ErrState;
-#ifndef NDEBUG
-  mutable bool m_Unchecked = true;
-  void markChecked() const { m_Unchecked = false; }
-#else
-  void markChecked() const {}
-#endif
-
-public:
-  Result() = default;
-  Result(ErrorRef E) : m_ErrState(E) {
-    if (!E.isOk())
-      RetainErrorRef(m_ErrState);
-  }
-
-  Result(const Result& O) : m_ErrState(O.m_ErrState) {
-    if (!m_ErrState.isOk())
-      RetainErrorRef(m_ErrState);
-#ifndef NDEBUG
-    m_Unchecked = O.m_Unchecked;
-    O.m_Unchecked = false;
-#endif
-  }
-
-  Result(Result&& O) noexcept : m_ErrState(O.m_ErrState) {
-#ifndef NDEBUG
-    m_Unchecked = O.m_Unchecked;
-    O.m_Unchecked = false;
-#endif
-    O.m_ErrState = ErrorRef{};
-  }
-
-  ~Result() {
-#ifndef NDEBUG
-    if (m_Unchecked && !m_ErrState.isOk())
-      ResultAbort_UncheckedOnDtor(m_ErrState);
-#endif
-    if (!m_ErrState.isOk())
-      ReleaseErrorRef(m_ErrState);
-  }
-
-  Result& operator=(const Result&) = delete;
-  Result& operator=(Result&&) = delete;
-
-  void ignore() const { markChecked(); }
-
-  [[nodiscard]] bool ok() const {
-    markChecked();
-    return m_ErrState.isOk();
-  }
-  explicit operator bool() const { return ok(); }
-
-  [[nodiscard]] Status status() const {
-    markChecked();
-    return m_ErrState.status();
-  }
-
-  [[nodiscard]] ErrorRef error() const {
-    markChecked();
-    return m_ErrState;
-  }
-
-  [[nodiscard]] CapturedError share() const {
-    markChecked();
-    return CapturedError(m_ErrState);
-  }
-};
-
-} // namespace Cpp
-
+#include "CppInterOp/CppInterOpTypes.h"
 #endif // __cplusplus
 
-#endif // CPPINTEROP_ERROR_H
+/* The payloads, one definition for C and C++ with the same layout. C++ spells
+   them as Cpp::LinkError and so on, with the reasons as their nested enum
+   Reason; C as CppInterOpLinkError, with the reasons as uint8_t, the lists as
+   the list of Result.h and the handles as CppDeclRef and so on. C gets the
+   struct layouts only, for the C API that follows: not the values of the
+   reasons, NoIndex or the numbers of the kinds. The Why of a payload is the
+   reason that reason() returns for it.
+   FIXME: these could be generated from CppInterOp.td, fields and docs, which
+   would remove these macros; it would also have to emit those values for C. */
+#ifdef __cplusplus
+#define CPPINTEROP_ERROR_H_PAYLOAD(Name) Name
+#define CPPINTEROP_ERROR_H_ENUM(Type) Type
+#define CPPINTEROP_ERROR_H_LIST(T) ListView<T>
+#define CPPINTEROP_ERROR_H_HANDLE(H) H
+#else
+#define CPPINTEROP_ERROR_H_PAYLOAD(Name) CppInterOp##Name
+#define CPPINTEROP_ERROR_H_ENUM(Type) uint8_t
+#define CPPINTEROP_ERROR_H_LIST(T) cppinterop_error_list
+#define CPPINTEROP_ERROR_H_HANDLE(H) Cpp##H
+#endif
+
+// The typedefs name the structs in C too, and the layout checks are C.
+// NOLINTBEGIN(modernize-use-using,cppcoreguidelines-avoid-c-arrays,modernize-avoid-c-arrays,cppcoreguidelines-pro-type-cstyle-cast,modernize-use-nullptr)
+#ifdef __cplusplus
+/// How serious a Diagnostic is, as Clang ranks it.
+enum class DiagnosticSeverity : uint8_t { Note, Warning, Error, Fatal };
+#endif
+
+/// What Clang reported. The strings are never null.
+typedef struct CPPINTEROP_ERROR_H_PAYLOAD(Diagnostic) {
+  CPPINTEROP_ERROR_H_ENUM(DiagnosticSeverity) Severity; ///< note to fatal
+  uint32_t Line;        ///< 0 if there is no location
+  uint32_t Column;      ///< 0 if there is no location
+  const char* File;     ///< "" if there is no location
+  const char* Message;  ///< the text alone
+  const char* Rendered; ///< as Clang prints it, with the source line
+} CPPINTEROP_ERROR_H_PAYLOAD(Diagnostic);
+
+/// The given code does not compile. Diagnostics has the errors, and the notes
+/// and warnings that came with them, in the order Clang reported them.
+typedef struct CPPINTEROP_ERROR_H_PAYLOAD(CompileError) {
+  CPPINTEROP_ERROR_H_LIST(Diagnostic) Diagnostics; ///< in Clang's order
+} CPPINTEROP_ERROR_H_PAYLOAD(CompileError);
+/// Something outside of C++: a file, a library that does not load, an option,
+/// an interpreter that cannot be made. Also what has no kind of its own.
+typedef struct CPPINTEROP_ERROR_H_PAYLOAD(SystemError) {
+  const char* Message; ///< what the system or LLVM said
+} CPPINTEROP_ERROR_H_PAYLOAD(SystemError);
+/// Why the arguments of a template could not be deduced, or do not fit. Has
+/// what is needed to choose the arguments and to instantiate again. Returned
+/// alone by InstantiateTemplate, and is part of a candidate of an
+/// OverloadError.
+typedef struct CPPINTEROP_ERROR_H_PAYLOAD(DeductionError) {
+#ifdef __cplusplus
+  /// Why the arguments do not fit.
+  enum Reason : uint8_t {
+    Other = 1,          ///< Clang has nothing more specific
+    Incomplete,         ///< nothing determines the parameter
+    Conflicting,        ///< the parameter was deduced as First and as Second
+    Mismatch,           ///< First is expected, the call argument has Second
+    InvalidExplicitArg, ///< the argument given for the parameter does not fit
+    Substitution,       ///< the declaration is ill-formed with Deduced
+    Constraint,         ///< Deduced does not satisfy the constraints
+  };
+  /// An index that does not apply.
+  enum : uint32_t { NoIndex = ~0U };
+#endif
+
+  CPPINTEROP_ERROR_H_ENUM(Reason) Why;         ///< why the arguments do not fit
+  CPPINTEROP_ERROR_H_HANDLE(DeclRef) Template; ///< the template that was tried
+  /// The template parameter at fault, or NoIndex and "".
+  uint32_t ParamIndex;
+  const char* ParamName; ///< the name of ParamIndex, or ""
+  /// The entry of arg_types at fault, or NoIndex.
+  uint32_t ArgIndex;
+  /// Null where Clang has nothing, or neither a type nor an integer.
+  TemplateArgInfo First;
+  TemplateArgInfo Second; ///< see Reason
+  /// The arguments by parameter, as far as Clang knows them.
+  CPPINTEROP_ERROR_H_LIST(TemplateArgInfo) Deduced;
+  /// What Clang says about it, or the two arguments if First and Second cannot
+  /// hold them, or "".
+  const char* Detail;
+} CPPINTEROP_ERROR_H_PAYLOAD(DeductionError);
+/// One of the functions that were tried for a call, and why it does not fit:
+/// OverloadError::Candidate in C++.
+typedef struct CPPINTEROP_ERROR_H_PAYLOAD(OverloadErrorCandidate) {
+#ifdef __cplusplus
+  /// Why it does not fit. Not the reason of a payload, so it starts at 0.
+  enum Reason : uint8_t {
+    Other,        ///< Clang has nothing more specific
+    Viable,       ///< it fits; for Ambiguous and Deleted
+    TooFewArgs,   ///< of the call
+    TooManyArgs,  ///< of the call
+    NoConversion, ///< of entry ArgIndex of arg_types, From a type To another
+    Deduction,    ///< see Deduced
+    Constraint,   ///< the constraints are not satisfied
+  };
+#endif
+  CPPINTEROP_ERROR_H_ENUM(Reason) Why; ///< why it does not fit
+  /// The function; for a template, the candidate as it was passed in, or the
+  /// specialization if its template arguments could be deduced.
+  CPPINTEROP_ERROR_H_HANDLE(FuncRef) Func;
+  /// For NoConversion, else NoIndex and null.
+  uint32_t ArgIndex;
+  CPPINTEROP_ERROR_H_HANDLE(TypeRef) From; ///< the type of the argument
+  CPPINTEROP_ERROR_H_HANDLE(TypeRef) To;   ///< the type of the parameter
+  /// For Deduction one element, else none. A list, as DeductionError may
+  /// grow.
+  CPPINTEROP_ERROR_H_LIST(DeductionError) Deduced;
+} CPPINTEROP_ERROR_H_PAYLOAD(OverloadErrorCandidate);
+/// Why there is no best function for a call.
+typedef struct CPPINTEROP_ERROR_H_PAYLOAD(OverloadError) {
+#ifdef __cplusplus
+  /// Why there is no best function.
+  enum Reason : uint8_t {
+    NoViable = 1, ///< Candidates has all of them
+    Ambiguous,    ///< Candidates has those that are equally good
+    Deleted,      ///< Candidates has the best one, which is deleted
+  };
+  /// An index that does not apply.
+  enum : uint32_t { NoIndex = ~0U };
+  using Candidate = OverloadErrorCandidate;
+#endif
+
+  CPPINTEROP_ERROR_H_ENUM(Reason) Why; ///< why there is no best one
+  CPPINTEROP_ERROR_H_LIST(OverloadErrorCandidate) Candidates; ///< see Reason
+} CPPINTEROP_ERROR_H_PAYLOAD(OverloadError);
+/// The template arguments are known, but the template does not compile with
+/// them. The specialization becomes invalid: later calls for it fail too,
+/// without the diagnostics, which Clang reports once.
+typedef struct CPPINTEROP_ERROR_H_PAYLOAD(InstantiationError) {
+  /// Null if the arguments were already rejected.
+  CPPINTEROP_ERROR_H_HANDLE(DeclRef) Specialization;
+  CPPINTEROP_ERROR_H_LIST(Diagnostic) Diagnostics; ///< reported for it
+} CPPINTEROP_ERROR_H_PAYLOAD(InstantiationError);
+/// The code compiles, but the JIT cannot link it. The same call can succeed
+/// after a library with the symbol was loaded.
+typedef struct CPPINTEROP_ERROR_H_PAYLOAD(LinkError) {
+#ifdef __cplusplus
+  /// What went wrong.
+  enum Reason : uint8_t {
+    Undefined = 1, ///< a symbol is missing
+    Duplicate,     ///< a symbol is defined twice
+  };
+#endif
+  CPPINTEROP_ERROR_H_ENUM(Reason) Why;          ///< missing or duplicate
+  CPPINTEROP_ERROR_H_LIST(const char*) Symbols; ///< as the linker knows them
+} CPPINTEROP_ERROR_H_PAYLOAD(LinkError);
+// The payloads cross libraries of other versions: their layout is frozen, and
+// a field only goes at the end (see Result.h). C and C++ check the same table,
+// in words of a pointer; a reason is one byte in both.
+// clang-format off
+#define CPPINTEROP_ERROR_H_AT(T, F, Words)                                     \
+  (offsetof(CPPINTEROP_ERROR_H_PAYLOAD(T), F) == (Words) * sizeof(void*))
+#define CPPINTEROP_ERROR_H_SIZE(T, Words)                                      \
+  (sizeof(CPPINTEROP_ERROR_H_PAYLOAD(T)) == (Words) * sizeof(void*))
+#define CPPINTEROP_ERROR_H_BYTE(T, F)                                          \
+  (sizeof(((CPPINTEROP_ERROR_H_PAYLOAD(T)*)0)->F) == 1)
+#define CPPINTEROP_ERROR_H_FROZEN(T, Cond)                                     \
+  typedef char CppInterOpFrozen##T[(Cond) ? 1 : -1];
+CPPINTEROP_ERROR_H_FROZEN(Diagnostic,
+    sizeof(void*) == sizeof(size_t) && CPPINTEROP_ERROR_H_BYTE(Diagnostic, Severity) &&
+    offsetof(CPPINTEROP_ERROR_H_PAYLOAD(Diagnostic), Line) == 4 &&
+    offsetof(CPPINTEROP_ERROR_H_PAYLOAD(Diagnostic), Column) == 8 &&
+    CPPINTEROP_ERROR_H_AT(Diagnostic, File, sizeof(void*) == 8 ? 2 : 3) &&
+    CPPINTEROP_ERROR_H_AT(Diagnostic, Rendered, sizeof(void*) == 8 ? 4 : 5) &&
+    CPPINTEROP_ERROR_H_SIZE(Diagnostic, sizeof(void*) == 8 ? 5 : 6))
+CPPINTEROP_ERROR_H_FROZEN(CompileError, CPPINTEROP_ERROR_H_SIZE(CompileError, 3))
+CPPINTEROP_ERROR_H_FROZEN(SystemError, CPPINTEROP_ERROR_H_SIZE(SystemError, 1))
+CPPINTEROP_ERROR_H_FROZEN(DeductionError,
+    CPPINTEROP_ERROR_H_BYTE(DeductionError, Why) &&
+    CPPINTEROP_ERROR_H_AT(DeductionError, Template, 1) &&
+    CPPINTEROP_ERROR_H_AT(DeductionError, ParamIndex, 2) &&
+    CPPINTEROP_ERROR_H_AT(DeductionError, ParamName, 3) &&
+    CPPINTEROP_ERROR_H_AT(DeductionError, ArgIndex, 4) &&
+    CPPINTEROP_ERROR_H_AT(DeductionError, First, 5) &&
+    CPPINTEROP_ERROR_H_AT(DeductionError, Second, 7) &&
+    CPPINTEROP_ERROR_H_AT(DeductionError, Deduced, 9) &&
+    CPPINTEROP_ERROR_H_AT(DeductionError, Detail, 12) &&
+    CPPINTEROP_ERROR_H_SIZE(DeductionError, 13))
+CPPINTEROP_ERROR_H_FROZEN(OverloadErrorCandidate,
+    CPPINTEROP_ERROR_H_BYTE(OverloadErrorCandidate, Why) &&
+    CPPINTEROP_ERROR_H_AT(OverloadErrorCandidate, Func, 1) &&
+    CPPINTEROP_ERROR_H_AT(OverloadErrorCandidate, ArgIndex, 2) &&
+    CPPINTEROP_ERROR_H_AT(OverloadErrorCandidate, From, 3) &&
+    CPPINTEROP_ERROR_H_AT(OverloadErrorCandidate, To, 4) &&
+    CPPINTEROP_ERROR_H_AT(OverloadErrorCandidate, Deduced, 5) &&
+    CPPINTEROP_ERROR_H_SIZE(OverloadErrorCandidate, 8))
+CPPINTEROP_ERROR_H_FROZEN(OverloadError,
+    CPPINTEROP_ERROR_H_BYTE(OverloadError, Why) &&
+    CPPINTEROP_ERROR_H_AT(OverloadError, Candidates, 1) &&
+    CPPINTEROP_ERROR_H_SIZE(OverloadError, 4))
+CPPINTEROP_ERROR_H_FROZEN(InstantiationError,
+    CPPINTEROP_ERROR_H_AT(InstantiationError, Diagnostics, 1) &&
+    CPPINTEROP_ERROR_H_SIZE(InstantiationError, 4))
+CPPINTEROP_ERROR_H_FROZEN(LinkError,
+    CPPINTEROP_ERROR_H_BYTE(LinkError, Why) &&
+    CPPINTEROP_ERROR_H_AT(LinkError, Symbols, 1) &&
+    CPPINTEROP_ERROR_H_SIZE(LinkError, 4))
+// clang-format on
+#undef CPPINTEROP_ERROR_H_AT
+#undef CPPINTEROP_ERROR_H_SIZE
+#undef CPPINTEROP_ERROR_H_BYTE
+#undef CPPINTEROP_ERROR_H_FROZEN
+// NOLINTEND(modernize-use-using,cppcoreguidelines-avoid-c-arrays,modernize-avoid-c-arrays,cppcoreguidelines-pro-type-cstyle-cast,modernize-use-nullptr)
+
+#undef CPPINTEROP_ERROR_H_PAYLOAD
+#undef CPPINTEROP_ERROR_H_ENUM
+#undef CPPINTEROP_ERROR_H_LIST
+#undef CPPINTEROP_ERROR_H_HANDLE
+
+#ifdef __cplusplus
+
+/// What can go wrong in CppInterOp. Append only: the number of a kind is its
+/// place in the list.
+struct Errors {
+  /// The kinds, in the order that gives their numbers.
+  using Kinds =
+      cppinterop_result::Kinds<LookupError, UsageError, CompileError,
+                               SystemError, OverloadError, DeductionError,
+                               InstantiationError, LinkError>;
+};
+
+/// What went wrong in CppInterOp, or nothing: one of the kinds of Errors.
+/// Copies as a shared_ptr.
+using Error = cppinterop_result::Error<Errors>;
+/// An error of LookupError or UsageError, which are only reasons: plain data,
+/// which widens to an Error.
+using Reason = cppinterop_result::Reason<Errors>;
+/// A T, or the error E that says why there is none. Result<T> fails only with
+/// a Reason and is plain data; Result<T, Error> fails with any Error. With the
+/// ABI-breaking checks of the build of CppInterOp
+/// (CPPINTEROP_ABI_BREAKING_CHECKS),
+/// a Result<T, Error> whose error nobody looked at aborts when it is
+/// destroyed.
+template <typename T, typename E = Reason>
+using Result = cppinterop_result::Result<T, E>;
+
+} // namespace Cpp
+} // extern "C++"
+#endif // __cplusplus
+
+#endif /* CPPINTEROP_ERROR_H */

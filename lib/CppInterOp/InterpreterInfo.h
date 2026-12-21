@@ -7,7 +7,7 @@
 //===----------------------------------------------------------------------===//
 //
 // Impl-only header centralising the per-interpreter state struct used by
-// CppInterOp.cpp and Error.cpp. Not part of the public API; never
+// CppInterOp.cpp and ErrorImpl.cpp. Not part of the public API; never
 // included from include/CppInterOp/.
 //
 //===----------------------------------------------------------------------===//
@@ -16,7 +16,8 @@
 #define CPPINTEROP_LIB_INTERPRETERINFO_H
 
 #include "Compatibility.h"
-#include "ErrorInternal.h"
+
+#include "CppInterOp/CppInterOpTypes.h"
 
 #include "clang/AST/Decl.h"
 #include "clang/AST/DeclBase.h"
@@ -27,12 +28,18 @@
 #include "llvm/ADT/StringMap.h"
 
 #include <cstdint>
-#include <deque>
 #include <string>
 #include <utility>
 #include <vector>
 
 namespace Cpp {
+
+class CaptureConsumer;
+
+/// Gives the JIT session of \p I a reporter that prints, as the one that
+/// InstallSessionReporter() installs refers to the compiler of \p I, which may
+/// be deleted before the session. Defined in ErrorImpl.cpp.
+void ResetSessionReporter(compat::Interpreter& I);
 
 struct InterpreterInfo {
   compat::Interpreter* Interpreter = nullptr;
@@ -48,9 +55,8 @@ struct InterpreterInfo {
   // query, no bump-allocator growth). A 0 entry records a deterministic
   // materialization failure.
   llvm::DenseMap<const clang::VarDecl*, intptr_t> ConstArrayValueStore;
-  // A deque keeps element addresses stable so DiagnosticRef::data
-  // survives push_back.
-  std::deque<StoredDiagView> StoredDiags;
+  // The consumer of the interpreter's diagnostics, which owns it.
+  CaptureConsumer* Consumer = nullptr;
   // Owns the string arguments passed to clang during creation, since the
   // interpreter keeps the raw argv pointers for its whole lifetime
   std::vector<std::string> ArgvStorage;
@@ -68,7 +74,7 @@ struct InterpreterInfo {
 
   InterpreterInfo(InterpreterInfo&& Other) noexcept
       : Interpreter(Other.Interpreter), isOwned(Other.isOwned),
-        ArgvStorage(std::move(Other.ArgvStorage)),
+        Consumer(Other.Consumer), ArgvStorage(std::move(Other.ArgvStorage)),
         OdrUseCounter(Other.OdrUseCounter),
         MaterializedODRVariables(std::move(Other.MaterializedODRVariables)) {
     Other.Interpreter = nullptr;
@@ -76,10 +82,13 @@ struct InterpreterInfo {
   }
   InterpreterInfo& operator=(InterpreterInfo&& Other) noexcept {
     if (this != &Other) {
-      if (isOwned)
+      if (isOwned) {
+        ResetSessionReporter(*Interpreter);
         delete Interpreter;
+      }
       Interpreter = Other.Interpreter;
       isOwned = Other.isOwned;
+      Consumer = Other.Consumer;
       ArgvStorage = std::move(Other.ArgvStorage);
       OdrUseCounter = Other.OdrUseCounter;
       MaterializedODRVariables = std::move(Other.MaterializedODRVariables);
@@ -90,8 +99,10 @@ struct InterpreterInfo {
   }
 
   ~InterpreterInfo() {
-    if (isOwned)
+    if (isOwned) {
+      ResetSessionReporter(*Interpreter);
       delete Interpreter;
+    }
   }
 
   InterpreterInfo(const InterpreterInfo&) = delete;
@@ -102,10 +113,8 @@ struct InterpreterInfo {
 /// returns the active (last-created) interpreter.
 CPPINTEROP_API InterpreterInfo* GetInterpInfo(InterpRef I = nullptr);
 
-/// Wire CppInterOp's DiagnosticConsumer into the interpreter's
-/// DiagnosticsEngine so parser/sema diagnostics flow into II->StoredDiags
-/// and continue forwarding to whatever consumer Clang already had.
-CPPINTEROP_API void InstallDiagConsumer(InterpreterInfo* II);
+/// Whether \p I is an interpreter that CppInterOp knows, that is, not deleted.
+bool IsRegisteredInterpreter(const compat::Interpreter* I);
 
 } // namespace Cpp
 

@@ -19,12 +19,16 @@ void EmitCppInterOpAPI(const RecordKeeper& Records, raw_ostream& OS);
 void EmitCppInterOpDecl(const RecordKeeper& Records, raw_ostream& OS);
 void EmitCXCppInterOpDecl(const RecordKeeper& Records, raw_ostream& OS);
 void EmitCXCppInterOpImpl(const RecordKeeper& Records, raw_ostream& OS);
+void EmitCppInterOpErrorDocs(const RecordKeeper& Records, raw_ostream& OS);
+void EmitCppInterOpErrorChecks(const RecordKeeper& Records, raw_ostream& OS);
 
 enum ActionType {
   GenCppInterOpAPI,
   GenCppInterOpDecl,
   GenCXCppInterOpDecl,
   GenCXCppInterOpImpl,
+  GenCppInterOpErrorDocs,
+  GenCppInterOpErrorChecks,
 };
 
 namespace {
@@ -38,7 +42,11 @@ cl::opt<ActionType> Action(
         clEnumValN(GenCXCppInterOpDecl, "gen-cx-cppinterop-decl",
                    "Generate CXCppInterOpDecl.inc C API declarations"),
         clEnumValN(GenCXCppInterOpImpl, "gen-cx-cppinterop-impl",
-                   "Generate CXCppInterOpImpl.inc C API implementations")));
+                   "Generate CXCppInterOpImpl.inc C API implementations"),
+        clEnumValN(GenCppInterOpErrorDocs, "gen-cppinterop-error-docs",
+                   "Generate the error reference of the docs (reST)"),
+        clEnumValN(GenCppInterOpErrorChecks, "gen-cppinterop-error-checks",
+                   "Generate the unittest check of the error kinds")));
 
 bool CppInterOpTableGenMain(raw_ostream& OS, const RecordKeeper& Records) {
   switch (Action) {
@@ -53,6 +61,12 @@ bool CppInterOpTableGenMain(raw_ostream& OS, const RecordKeeper& Records) {
     break;
   case GenCXCppInterOpImpl:
     EmitCXCppInterOpImpl(Records, OS);
+    break;
+  case GenCppInterOpErrorDocs:
+    EmitCppInterOpErrorDocs(Records, OS);
+    break;
+  case GenCppInterOpErrorChecks:
+    EmitCppInterOpErrorChecks(Records, OS);
     break;
   }
   return false;
