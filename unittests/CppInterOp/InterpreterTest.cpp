@@ -728,6 +728,19 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, Interpreter_DeclareSilent) {
   EXPECT_EQ(0, Cpp::Declare("int y = 123;", /*silent=*/false));
 }
 
+TYPED_TEST(CPPINTEROP_TEST_MODE, Interpreter_DeclareSilentNoOutput) {
+  TestFixture::CreateInterpreter();
+
+  testing::internal::CaptureStderr();
+  int Result = Cpp::Declare("int silent_probe = ;", /*silent=*/true);
+  std::string Err = testing::internal::GetCapturedStderr();
+  EXPECT_NE(Result, 0);
+  EXPECT_EQ(Err, "");
+
+  // The interpreter is still usable after the silent failure.
+  EXPECT_EQ(Cpp::Declare("int silent_probe = 1;", /*silent=*/false), 0);
+}
+
 TYPED_TEST(CPPINTEROP_TEST_MODE, Interpreter_DeclareReportsParseErrors) {
 #ifdef _WIN32
   // The non-silent parse-error case emits an `error: expected expression`
