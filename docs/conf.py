@@ -167,6 +167,11 @@ echo "Keep build alive"
 sleep 60
 echo "Keep build alive"
 sleep 60
+echo "Keep build alive"
+sleep 60
+echo "Keep build alive"
+sleep 60
+
 
 wait $NINJA_PID
 
