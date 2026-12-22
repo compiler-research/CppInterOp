@@ -190,7 +190,7 @@ jobs:
     # opts out with observes: false: the Valgrind rows are slow, and the
     # Windows build cannot be rebuilt in place.
     - name: Revert functional hunks for the baseline
-      if: ${{ github.event_name == 'pull_request' && matrix.observes != false }}
+      if: ${{ github.event_name == 'pull_request' && toJSON(matrix.observes) != 'false' }}
       uses: compiler-research/ci-workflows/actions/observes-change@main
       with:
         mode: revert
