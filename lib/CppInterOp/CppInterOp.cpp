@@ -9,6 +9,7 @@
 
 #include "CppInterOp/CppInterOp.h"
 #include "Unwrap.h"
+#include "CppInterOp/CppInterOpTypes.h"
 #include "CppInterOp/Error.h"
 
 // Generated at configure time; defines CPPINTEROP_BAKED_INTERPRETER_ARGS
@@ -69,9 +70,13 @@
 #include "clang/Basic/SourceLocation.h"
 #include "clang/Basic/SourceManager.h"
 #include "clang/Basic/Specifiers.h"
+#include "clang/Basic/TokenKinds.h"
 #include "clang/Basic/Version.h"
 #include "clang/Frontend/CompilerInstance.h"
 #include "clang/Interpreter/Interpreter.h"
+#include "clang/Lex/Preprocessor.h"
+#include "clang/Lex/Token.h"
+#include "clang/Sema/EnterExpressionEvaluationContext.h"
 #include "clang/Sema/Lookup.h"
 #include "clang/Sema/Overload.h"
 #include "clang/Sema/Ownership.h"
@@ -2928,6 +2933,98 @@ bool GetClassTemplatedMethods(const std::string& name, ConstDeclRef parent,
   return INTEROP_RETURN(!funcs.empty());
 }
 
+// "::" walk via GetNamed; unlike GetScopeFromCompleteName finds non-scope
+// decls.
+static Decl* GetNamedFromCompleteNameSlow(const std::string& name) {
+  DeclRef curr = nullptr;
+  size_t start = 0;
+  for (size_t end = name.find("::"); end != std::string::npos;
+       start = end + 2, end = name.find("::", start)) {
+    curr = GetNamed(name.substr(start, end - start), curr);
+    // GetNamed searches the global scope for a parent that is not a scope.
+    if (!curr || !llvm::isa<DeclContext>(unwrap<Decl>(curr)))
+      return nullptr;
+  }
+  return unwrap<Decl>(GetNamed(name.substr(start), curr));
+}
+
+// Parses Value as decltype(Value) with the live parser; clang exposes no
+// entry point for a template argument.
+static Expr* ParseValueArgSlow(Sema& S, llvm::StringRef Value) {
+  if (!S.ParseTypeFromStringCallback)
+    return nullptr;
+  Preprocessor& PP = S.getPreprocessor();
+  bool HadFileLexer = PP.getCurrentLexer();
+  DiagnosticsEngine& Diags = S.getDiagnostics();
+  clangSilent Silence(Diags);
+  bool HadError = Diags.hasErrorOccurred();
+  DiagnosticErrorTrap Trap(Diags);
+  std::string Code = ("decltype(" + Value + ")").str();
+  // The callback lexes one line only.
+  std::replace_if(
+      Code.begin(), Code.end(), [](char C) { return C == '\n' || C == '\r'; },
+      ' ');
+  TypeResult R =
+      S.ParseTypeFromStringCallback(Code, "<template-arg>", GetValidSLoc(S));
+  // The callback leaves its spent token stream on the lexer stack. Between
+  // inputs nothing pops it, and the next input's EnterSourceFile asserts.
+  if (HadFileLexer && !PP.getCurrentLexer()) {
+    Token Tok;
+    PP.Lex(Tok);
+    if (Tok.isNot(tok::annot_repl_input_end))
+      PP.EnterToken(Tok, /*IsReinject=*/true);
+  }
+  Expr* E = nullptr;
+  if (R.isUsable() && !Trap.hasErrorOccurred())
+    if (const auto* DT = dyn_cast<DecltypeType>(
+            Sema::GetTypeFromParser(R.get()).getTypePtr()))
+      E = DT->getUnderlyingExpr();
+  if (E) {
+    // A written argument is constant-evaluated, not unevaluated as in
+    // decltype: mark again so on-demand initializers get instantiated.
+    EnterExpressionEvaluationContext Ctx(
+        S, Sema::ExpressionEvaluationContext::ConstantEvaluated);
+    S.MarkDeclarationsReferencedInExpr(E);
+  }
+  if (Trap.hasErrorOccurred())
+    E = nullptr;
+  // Clear only the error state that this parse added.
+  if (!HadError && Trap.hasErrorOccurred())
+    Diags.Reset(/*soft=*/true);
+  return E;
+}
+
+// TemplateArgInfo -> TemplateArgument; a non-numeric value is a constant
+// expression or a template name, converted by Sema like a written argument.
+static std::optional<TemplateArgument>
+InfoToTemplateArgument(Sema& S, const TemplateArgInfo& Info) {
+  QualType ArgTy = QualType::getFromOpaquePtr(Info.m_Type);
+  if (!Info.m_IntegralValue) {
+    if (ArgTy.isNull())
+      return std::nullopt;
+    return TemplateArgument(ArgTy);
+  }
+
+  llvm::StringRef Value(Info.m_IntegralValue);
+  llvm::StringRef Digits = Value;
+  (void)(Digits.consume_front("-") || Digits.consume_front("+"));
+  if (!ArgTy.isNull() && !Digits.empty() &&
+      Digits.find_first_not_of("0123456789") == llvm::StringRef::npos) {
+    auto Res = llvm::APSInt(Value);
+    // extOrTrunc keeps the lenient legacy conversion; Sema re-checks anyway.
+    Res = Res.extOrTrunc(S.getASTContext().getIntWidth(ArgTy));
+    return TemplateArgument(S.getASTContext(), Res, ArgTy);
+  }
+
+  if (Expr* E = ParseValueArgSlow(S, Value))
+    return TemplateArgument(E, /*IsCanonical=*/false);
+  // decltype cannot hold a bare template name.
+  if (auto* TD = llvm::dyn_cast_or_null<TemplateDecl>(
+          GetNamedFromCompleteNameSlow(Value.str())))
+    return TemplateArgument(TemplateName(TD));
+  return std::nullopt;
+}
+
 // Adapted from inner workings of Sema::BuildCallExpr
 FuncRef
 BestOverloadFunctionMatch(const std::vector<FuncRef>& candidates,
@@ -2944,6 +3041,17 @@ BestOverloadFunctionMatch(const std::vector<FuncRef>& candidates,
   // Errors from Sema calls outside an input would fail the next one; reset
   // them before the synthesized code is committed.
   compat::DiagnosticsEngineRAII DiagsRAII(S.getDiagnostics());
+
+  // Create a list of template arguments.
+  llvm::SmallVector<TemplateArgument> TemplateArgs;
+  TemplateArgs.reserve(explicit_types.size());
+  for (const auto& explicit_type : explicit_types) {
+    std::optional<TemplateArgument> TA =
+        InfoToTemplateArgument(S, explicit_type);
+    if (!TA)
+      return INTEROP_RETURN(nullptr);
+    TemplateArgs.push_back(*TA);
+  }
 
   // The overload resolution interfaces in Sema require a list of expressions.
   // However, unlike handwritten C++, we do not always have a expression.
@@ -2970,22 +3078,6 @@ BestOverloadFunctionMatch(const std::vector<FuncRef>& candidates,
                                       Type.getNonReferenceType(), ExprKind);
     Args.push_back(&Exprs[idx]);
     ++idx;
-  }
-
-  // Create a list of template arguments.
-  llvm::SmallVector<TemplateArgument> TemplateArgs;
-  TemplateArgs.reserve(explicit_types.size());
-  for (auto explicit_type : explicit_types) {
-    QualType ArgTy = QualType::getFromOpaquePtr(explicit_type.m_Type);
-    if (explicit_type.m_IntegralValue) {
-      // We have a non-TyRef template parameter. Create an integral value from
-      // the string representation.
-      auto Res = llvm::APSInt(explicit_type.m_IntegralValue);
-      Res = Res.extOrTrunc(C.getIntWidth(ArgTy));
-      TemplateArgs.push_back(TemplateArgument(C, Res, ArgTy));
-    } else {
-      TemplateArgs.push_back(ArgTy);
-    }
   }
 
   TemplateArgumentListInfo ExplicitTemplateArgs{};
@@ -6482,25 +6574,21 @@ DeclRef InstantiateTemplate(compat::Interpreter& I, DeclRef tmpl,
   if (!TmplD)
     return nullptr;
   auto& S = I.getSema();
-  auto& C = S.getASTContext();
+  // Argument parsing and instantiation both create decls; push a transaction.
+  compat::SynthesizingCodeRAII RAII(&I);
+  // A rejected argument must not fail the next input.
+  compat::DiagnosticsEngineRAII DiagsRAII(S.getDiagnostics());
 
   llvm::SmallVector<TemplateArgument> TemplateArgs;
   TemplateArgs.reserve(template_args_size);
   for (size_t i = 0; i < template_args_size; ++i) {
-    QualType ArgTy = QualType::getFromOpaquePtr(template_args[i].m_Type);
-    if (template_args[i].m_IntegralValue) {
-      // We have a non-TyRef template parameter. Create an integral value from
-      // the string representation.
-      auto Res = llvm::APSInt(template_args[i].m_IntegralValue);
-      Res = Res.extOrTrunc(C.getIntWidth(ArgTy));
-      TemplateArgs.push_back(TemplateArgument(C, Res, ArgTy));
-    } else {
-      TemplateArgs.push_back(ArgTy);
-    }
+    std::optional<TemplateArgument> TA =
+        InfoToTemplateArgument(S, template_args[i]);
+    if (!TA)
+      return nullptr;
+    TemplateArgs.push_back(*TA);
   }
 
-  // We will create a new decl, push a transaction.
-  compat::SynthesizingCodeRAII RAII(&getInterp());
   return InstantiateTemplate(TmplD, TemplateArgs, S, instantiate_body);
 }
 
@@ -6520,6 +6608,11 @@ DeclRef InstantiateTemplate(DeclRef tmpl,
   return INTEROP_RETURN(
       InstantiateTemplate(getInterp(), tmpl, template_args.data(),
                           template_args.size(), instantiate_body));
+}
+
+bool SupportsNamedTemplateArguments() {
+  INTEROP_TRACE();
+  return INTEROP_RETURN(true);
 }
 
 void GetClassTemplateArgs(ConstDeclRef templ_instance,
