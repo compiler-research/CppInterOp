@@ -92,7 +92,7 @@ def EvaluateWithStatus : CppInterOpAPI {
 \param[in] code - the snippet to declare and execute.
 \param[out] status - if non-null, receives zero on success (even without a
 value) and a nonzero value on failure.
-\param[out] printed - if non-null, receives clang-repl's printed value on
+\param[out] valueString - if non-null, receives clang-repl's formatted value on
 Clang 23 and later, including its trailing newline. It is empty when no value
 is produced, execution fails, or the backend does not support value printing.
 \returns a \c Cpp::Box, with \c K_Unspecified for errors or no value.}];
@@ -101,7 +101,7 @@ is produced, execution fails, or the backend does not support value printing.
   let Args = [
     Arg<"const char*", "code">,
     OutArg<"int*", "status">,
-    OutArg<"std::string*", "printed", "nullptr">
+    OutArg<"std::string*", "valueString", "nullptr">
   ];
 }
 

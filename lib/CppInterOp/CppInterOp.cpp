@@ -6224,10 +6224,11 @@ static Cpp::Box::Kind classifyByQualType(clang::QualType QT) {
   return Cpp::Box::K_PtrOrObj;
 }
 
-Box EvaluateWithStatus(const char* code, int* status, std::string* printed) {
-  INTEROP_TRACE(code, INTEROP_OUT(status), INTEROP_OUT(printed));
-  if (printed)
-    printed->clear();
+Box EvaluateWithStatus(const char* code, int* status,
+                       std::string* valueString) {
+  INTEROP_TRACE(code, INTEROP_OUT(status), INTEROP_OUT(valueString));
+  if (valueString)
+    valueString->clear();
   if (status)
     *status = 1;
   if (!code)
@@ -6245,8 +6246,8 @@ Box EvaluateWithStatus(const char* code, int* status, std::string* printed) {
     return INTEROP_RETURN(Box{});
 
 #if !defined(CPPINTEROP_USE_CLING) && CLANG_VERSION_MAJOR >= 23
-  if (printed) {
-    llvm::raw_string_ostream stream(*printed);
+  if (valueString) {
+    llvm::raw_string_ostream stream(*valueString);
     V.print(stream);
   }
 #endif
