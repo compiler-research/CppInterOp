@@ -153,12 +153,13 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, Interpreter_EvaluateValueString) {
 
   int status = -1;
   std::string valueString;
-  Cpp::Box value =
-      Cpp::EvaluateWithStatus("int n = 41; ++n", &status, &valueString);
+  Cpp::Box value = Cpp::EvaluateWithStatus(
+      "int eval_value_string_counter = 41; ++eval_value_string_counter",
+      &status, &valueString);
   ASSERT_EQ(status, 0);
   EXPECT_EQ(value.unbox<int>(), 42);
   EXPECT_EQ(valueString, "(int) 42\n");
-  EXPECT_EQ(Cpp::Evaluate("n").unbox<int>(), 42);
+  EXPECT_EQ(Cpp::Evaluate("eval_value_string_counter").unbox<int>(), 42);
 
   value = Cpp::EvaluateWithStatus("char c = 'A'; c", &status, &valueString);
   ASSERT_EQ(status, 0);
