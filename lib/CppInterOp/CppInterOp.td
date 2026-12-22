@@ -1796,6 +1796,18 @@ i.e. have the same canonical type.}];
   ];
 }
 
+def IsFunctionConversion : CppInterOpAPI {
+  let Doc = [{Checks if \c from converts to \c to by a function pointer
+conversion, which drops `noexcept` or `noreturn` ([conv.fctptr]). Both are
+function types, or pointers or member pointers to function types.
+\returns false if the two types are the same.}];
+  let ReturnType = "bool";
+  let Args = [
+    Arg<"ConstTypeRef", "from">,
+    Arg<"ConstTypeRef", "to">
+  ];
+}
+
 def IsVoidPointerType : CppInterOpAPI {
   let Doc = "Checks if type is a void pointer.";
   let ReturnType = "bool";

@@ -4095,6 +4095,15 @@ bool IsSameType(ConstTypeRef type_a, ConstTypeRef type_b) {
   return INTEROP_RETURN(getASTContext().hasSameType(QT1, QT2));
 }
 
+bool IsFunctionConversion(ConstTypeRef from, ConstTypeRef to) {
+  INTEROP_TRACE(from, to);
+  if (!from || !to)
+    return INTEROP_RETURN(false);
+  QualType From = QualType::getFromOpaquePtr(from.data);
+  QualType To = QualType::getFromOpaquePtr(to.data);
+  return INTEROP_RETURN(getSema().IsFunctionConversion(From, To));
+}
+
 bool IsPointerType(ConstTypeRef TyRef) {
   INTEROP_TRACE(TyRef);
   if (!TyRef)
