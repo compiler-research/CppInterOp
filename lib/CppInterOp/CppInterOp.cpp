@@ -1115,6 +1115,12 @@ static std::string GetCompleteNameImpl(ConstDeclRef DRef, bool qualified) {
   if (const auto* ND = llvm::dyn_cast_or_null<NamedDecl>(D)) {
     PrintingPolicy Policy = C.getPrintingPolicy();
     Policy.SuppressUnwrittenScope = true;
+    // Spell names the same with every standard library: drop all inline
+    // namespaces (std::__1, std::__cxx11), not only those that lookup finds
+    // redundant, and do not print preferred names (std::string).
+    Policy.SuppressInlineNamespace =
+        llvm::to_underlying(PrintingPolicy::SuppressInlineNamespaceMode::All);
+    Policy.UsePreferredNames = false;
     if (qualified) {
       Policy.FullyQualifiedName = true;
       Policy.Suppress_Elab = true;
@@ -1140,7 +1146,14 @@ static std::string GetCompleteNameImpl(ConstDeclRef DRef, bool qualified) {
       return func_name;
     }
 
-    return qualified ? ND->getQualifiedNameAsString() : ND->getNameAsString();
+    if (qualified) {
+      std::string qual_name;
+      llvm::raw_string_ostream OS(qual_name);
+      ND->printQualifiedName(OS, Policy);
+      OS.flush();
+      return qual_name;
+    }
+    return ND->getNameAsString();
   }
 
   if (llvm::isa_and_nonnull<TranslationUnitDecl>(D)) {
@@ -4277,6 +4290,10 @@ std::string GetTypeAsString(ConstTypeRef var) {
   Policy.SuppressTagKeyword = true; // Do not print `class std::string`.
   Policy.Suppress_Elab = true;
   Policy.FullyQualifiedName = true;
+  // As in GetCompleteNameImpl.
+  Policy.SuppressInlineNamespace =
+      llvm::to_underlying(PrintingPolicy::SuppressInlineNamespaceMode::All);
+  Policy.UsePreferredNames = false;
   return INTEROP_RETURN(QT.getAsString(Policy));
 }
 
