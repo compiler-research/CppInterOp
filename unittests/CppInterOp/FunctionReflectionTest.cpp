@@ -20,6 +20,7 @@
 #include "gtest/gtest.h"
 
 #include <array>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -60,6 +61,18 @@ MEASURED_TYPED_TEST(CPPINTEROP_TEST_MODE, FunctionReflection_GetClassMethods) {
         using B::B;
     };
     using MyInt = int;
+
+    class B2 {
+    public:
+        B2(int n = 0) : b2{n} {}
+        B2(...) : b2{0} {}
+        int b2;
+    };
+
+    class C2: public B2 {
+    public:
+        using B2::B2;
+    };
     )";
 
   GetAllTopLevelDecls(code, Decls);
@@ -107,7 +120,7 @@ MEASURED_TYPED_TEST(CPPINTEROP_TEST_MODE, FunctionReflection_GetClassMethods) {
   std::vector<Cpp::FuncRef> methods3;
   Cpp::GetClassMethods(Decls[4], methods3);
 
-  EXPECT_EQ(methods3.size(), 9);
+  EXPECT_EQ(methods3.size(), 7);
   EXPECT_EQ(get_method_name(methods3[0]), "inline C::C()");
   EXPECT_EQ(get_method_name(methods3[1]), "inline constexpr C::C(const C &)");
   EXPECT_EQ(get_method_name(methods3[2]), "inline constexpr C::C(C &&)");
@@ -115,7 +128,18 @@ MEASURED_TYPED_TEST(CPPINTEROP_TEST_MODE, FunctionReflection_GetClassMethods) {
   EXPECT_EQ(get_method_name(methods3[4]), "inline C &C::operator=(C &&)");
   EXPECT_EQ(get_method_name(methods3[5]), "inline C::~C()");
   EXPECT_EQ(get_method_name(methods3[6]), "inline C::B(int)");
-  EXPECT_EQ(get_method_name(methods3[7]), "inline constexpr C::B(const B &)");
+  for (Cpp::FuncRef M : methods3) {
+    EXPECT_NE(get_method_name(M), "inline constexpr C::B(const B &)");
+    EXPECT_NE(get_method_name(M), "inline constexpr C::B(B &&)");
+  }
+
+  std::vector<Cpp::FuncRef> methods_c2;
+  Cpp::GetClassMethods(Cpp::GetNamed("C2"), methods_c2);
+  std::set<std::string> names_c2;
+  for (Cpp::FuncRef M : methods_c2)
+    names_c2.insert(get_method_name(M));
+  EXPECT_EQ(names_c2.count("inline C2::B2(int)"), 1U);
+  EXPECT_EQ(names_c2.count("inline C2::B2(...)"), 1U);
 
   // Should not crash.
   std::vector<Cpp::FuncRef> methods4;
