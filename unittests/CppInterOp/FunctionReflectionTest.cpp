@@ -3226,6 +3226,36 @@ TYPED_TEST(CPPINTEROP_TEST_MODE,
             "template<> A<int> A<int>::operator-<int>(A<int> rhs)");
 }
 
+// MSVC's std::shared_ptr::operator-> is a member template of this shape.
+TYPED_TEST(CPPINTEROP_TEST_MODE, FunctionReflection_TemplatedOperatorArrow) {
+  std::vector<Decl*> Decls;
+  std::string code = R"(
+    struct TheData { int fData; };
+    template <class T> struct SmartLike {
+      T* ptr;
+      template <class U = T> U* operator->() { return ptr; }
+    };
+    SmartLike<TheData> gSmart{nullptr};
+  )";
+  GetAllTopLevelDecls(code, Decls);
+
+  Cpp::DeclRef Scope =
+      Cpp::GetScopeFromType(Cpp::GetVariableType(Cpp::GetNamed("gSmart")));
+  ASSERT_TRUE(Scope.data);
+
+  std::vector<Cpp::FuncRef> ops;
+  Cpp::GetOperator(Scope, Cpp::Operator::OP_Arrow, ops);
+  ASSERT_EQ(ops.size(), 1);
+  EXPECT_TRUE(Cpp::IsTemplatedFunction(ops[0]));
+
+  std::vector<Cpp::FuncRef> ambiguous_candidates;
+  Cpp::FuncRef Deref =
+      Cpp::BestOverloadFunctionMatch(ops, {}, {}, ambiguous_candidates);
+  ASSERT_TRUE(Deref);
+  EXPECT_EQ(Cpp::GetTypeAsString(Cpp::GetFunctionReturnType(Deref)),
+            "TheData *");
+}
+
 TYPED_TEST(CPPINTEROP_TEST_MODE,
            FunctionReflection_BestOverloadFunctionMatch4) {
   std::vector<Decl*> Decls, SubDecls;
