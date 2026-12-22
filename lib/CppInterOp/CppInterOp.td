@@ -87,6 +87,24 @@ no-value-after-success.
   ];
 }
 
+def EvaluateWithStatus : CppInterOpAPI {
+  let Doc = [{Declares and executes \c code and returns its typed result.
+\param[in] code - the snippet to declare and execute.
+\param[out] status - if non-null, receives zero on success (even without a
+value) and a nonzero value on failure.
+\param[out] printed - if non-null, receives clang-repl's printed value on
+Clang 23 and later, including its trailing newline. It is empty when no value
+is produced, execution fails, or the backend does not support value printing.
+\returns a \c Cpp::Box, with \c K_Unspecified for errors or no value.}];
+  let NoCWrapper = true;
+  let ReturnType = "Box";
+  let Args = [
+    Arg<"const char*", "code">,
+    OutArg<"int*", "status">,
+    OutArg<"std::string*", "printed", "nullptr">
+  ];
+}
+
 // NOTE: The legacy C-ABI overload `intptr_t Evaluate(const char*, bool*)`
 // and its matching C wrapper `cppinterop_Evaluate` live hand-written in
 // CXCppInterOp.cpp / CppInterOp.h (look for "C-ABI"). They are not

@@ -113,6 +113,72 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, Interpreter_Evaluate) {
   EXPECT_NE(sV.getObjectPtr(), nullptr);
 }
 
+TYPED_TEST(CPPINTEROP_TEST_MODE, Interpreter_EvaluateWithStatus) {
+#ifdef _WIN32
+  GTEST_SKIP() << "Disabled on Windows. Needs fixing.";
+#endif
+  if (TypeParam::isOutOfProcess)
+    GTEST_SKIP() << "Test fails for OOP JIT builds";
+  TestFixture::CreateInterpreter();
+
+  int status = -1;
+  Cpp::Box value = Cpp::EvaluateWithStatus("40 + 2", &status);
+  ASSERT_EQ(status, 0);
+  ASSERT_EQ(value.getKind(), Cpp::Box::K_Int);
+  EXPECT_EQ(value.unbox<int>(), 42);
+
+  value = Cpp::EvaluateWithStatus("#error status-aware evaluation", &status);
+  EXPECT_NE(status, 0);
+  EXPECT_EQ(value.getKind(), Cpp::Box::K_Unspecified);
+
+  value = Cpp::EvaluateWithStatus("class EvalStatus_NoValue {};", &status);
+  EXPECT_EQ(status, 0);
+  EXPECT_EQ(value.getKind(), Cpp::Box::K_Unspecified);
+
+  value = Cpp::EvaluateWithStatus(nullptr, &status);
+  EXPECT_NE(status, 0);
+  EXPECT_EQ(value.getKind(), Cpp::Box::K_Unspecified);
+}
+
+TYPED_TEST(CPPINTEROP_TEST_MODE, Interpreter_EvaluatePrintedValue) {
+#if defined(CPPINTEROP_USE_CLING) || CLANG_VERSION_MAJOR < 23
+  GTEST_SKIP() << "Clang-repl last-value printing requires Clang 23";
+#endif
+#ifdef _WIN32
+  GTEST_SKIP() << "Disabled on Windows. Needs fixing.";
+#endif
+  if (TypeParam::isOutOfProcess)
+    GTEST_SKIP() << "Test fails for OOP JIT builds";
+  TestFixture::CreateInterpreter({"-funsigned-char"});
+
+  int status = -1;
+  std::string printed;
+  Cpp::Box value =
+      Cpp::EvaluateWithStatus("int n = 41; ++n", &status, &printed);
+  ASSERT_EQ(status, 0);
+  EXPECT_EQ(value.unbox<int>(), 42);
+  EXPECT_EQ(printed, "(int) 42\n");
+  EXPECT_EQ(Cpp::Evaluate("n").unbox<int>(), 42);
+
+  value = Cpp::EvaluateWithStatus("char c = 'A'; c", &status, &printed);
+  ASSERT_EQ(status, 0);
+  EXPECT_THAT(printed, StartsWith("(char)"));
+
+  value = Cpp::EvaluateWithStatus("struct Printable {} printable; printable",
+                                  &status, &printed);
+  ASSERT_EQ(status, 0);
+  EXPECT_THAT(printed, StartsWith("(Printable"));
+
+  Cpp::EvaluateWithStatus("int declaration;", &status, &printed);
+  EXPECT_EQ(status, 0);
+  EXPECT_TRUE(printed.empty());
+
+  printed = "stale";
+  Cpp::EvaluateWithStatus("#error printing failed", &status, &printed);
+  EXPECT_NE(status, 0);
+  EXPECT_TRUE(printed.empty());
+}
+
 // Copy semantics mirror clang::Value: fundamentals POD-copy; K_PtrOrObj is
 // refcounted-shallow (retain bumps a ref, dtor releases). The test exercises
 // both: fundamentals copy independently, K_PtrOrObj copy shares the payload
