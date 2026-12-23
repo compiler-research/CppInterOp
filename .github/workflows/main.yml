@@ -25,10 +25,6 @@ jobs:
   build:
     name: ${{ matrix.name }}
     runs-on: ${{ matrix.os }}
-    # The organization runs five macOS jobs at a time, so one that hangs holds
-    # back every other one, here and in the other repositories, for the six
-    # hours GitHub allows. These rows take up to 11 minutes.
-    timeout-minutes: ${{ startsWith(matrix.os, 'macos') && 60 || 360 }}
     strategy:
       fail-fast: false
       matrix:
@@ -72,13 +68,8 @@ jobs:
             clang-runtime: '22'
             Valgrind: On
             observes: false
-          # MacOS Arm
-          - { name: osx26-arm-clang-llvm23-cov, os: macos-26, compiler: clang, clang-runtime: '23', coverage: true }
-          - { name: osx26-arm-clang-llvm22, os: macos-26, compiler: clang, clang-runtime: '22', flavor: system }
-          - { name: osx26-arm-clang-cling, os: macos-26, compiler: clang, clang-runtime: *cling_llvm_major, cling: 'On', flavor: cling, cling-patches: cling }
-          # No Intel macOS rows: Homebrew no longer has prebuilt packages
-          # for it, so installing the compiler there takes hours, and
-          # Apple and GitHub are retiring it.
+          # The macOS rows live in `build-macos` below, which waits for
+          # the runner to be picked.
           # Windows
           # No windows-11-arm row: x86 (win2025-msvc-llvm22) covers the
           # same MSVC+LLVM22 surface, and the arm runner ships an x64
@@ -248,6 +239,41 @@ jobs:
       # When debugging increase to a suitable value!
       timeout-minutes: 30
 
+  # GitHub cancels a hosted macOS job it cannot place after 15 to 42
+  # minutes, which fails the run. While it does, the macOS rows go to the
+  # organization's self-hosted Mac instead, if it is up and free.
+  # See https://github.com/compiler-research/ci-workflows/blob/main/docs/pick-macos-runner.md
+  pick-macos:
+    uses: compiler-research/ci-workflows/.github/workflows/pick-macos.yml@main
+    permissions:
+      actions: read
+
+  build-macos:
+    needs: pick-macos
+    name: ${{ matrix.name }}
+    runs-on: ${{ fromJSON(needs.pick-macos.outputs.runner) }}
+    # A macOS job that hangs holds back every other one, here and in the
+    # other repositories, for the six hours GitHub allows. These rows take up
+    # to 11 minutes. Waiting for a runner does not count.
+    timeout-minutes: 60
+    # The Mac keeps what brew does: no update, no upgrade of what is there.
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: 1
+      HOMEBREW_NO_INSTALL_UPGRADE: 1
+    strategy:
+      fail-fast: false
+      matrix:
+        # os stays the hosted image on the self-hosted Mac too: setup-llvm
+        # picks the prebuilt LLVM by it, which runs on the Mac's newer macOS.
+        include:
+          - { name: osx26-arm-clang-llvm23-cov, os: macos-26, compiler: clang, clang-runtime: '23', coverage: true }
+          - { name: osx26-arm-clang-llvm22, os: macos-26, compiler: clang, clang-runtime: '22', flavor: system }
+          - { name: osx26-arm-clang-cling, os: macos-26, compiler: clang, clang-runtime: *cling_llvm_major, cling: 'On', flavor: cling, cling-patches: cling }
+          # No Intel macOS rows: Homebrew no longer has prebuilt packages
+          # for it, so installing the compiler there takes hours, and
+          # Apple and GitHub are retiring it.
+    steps: *build_steps
+
   # The dell sleeps between runs; wake it before build-selfhost
   # dispatches to it.
   prepare-dell:
@@ -291,7 +317,7 @@ jobs:
   observes-change:
     name: Tests observe the change
     if: ${{ !cancelled() && github.event_name == 'pull_request' }}
-    needs: [build, build-selfhost]
+    needs: [build, build-macos, build-selfhost]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -327,7 +353,7 @@ jobs:
   all-passed:
     name: CI passed
     if: always()
-    needs: [build, prepare-dell, build-selfhost, observes-change]
+    needs: [build, pick-macos, build-macos, prepare-dell, build-selfhost, observes-change]
     permissions:
       actions: read
     runs-on: ubuntu-latest

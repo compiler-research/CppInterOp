@@ -36,14 +36,11 @@ runs:
       if: ${{ runner.os != 'Windows' && inputs.wasm != 'true' }}
       shell: bash
       run: |
-        if [[ "${{ runner.environment }}" == "self-hosted" ]]; then
-          LLVM_PREFIX="/usr/lib/llvm-${{ inputs.clang_runtime }}"
-        else
-          # setup-llvm exports $LLVM_DIR (cmake-config dir, three levels
-          # deep); every matrix row goes through setup-llvm so a missing
-          # $LLVM_DIR is a CI setup bug, not a fall-back case.
-          LLVM_PREFIX="$(dirname "$(dirname "$(dirname "$LLVM_DIR")")")"
-        fi
+        # setup-llvm exports $LLVM_DIR (cmake-config dir, three levels
+        # deep); every matrix row goes through setup-llvm, self-hosted ones
+        # included, so a missing $LLVM_DIR is a CI setup bug, not a
+        # fall-back case.
+        LLVM_PREFIX="$(dirname "$(dirname "$(dirname "$LLVM_DIR")")")"
         LLVM_BUILD_DIR="$LLVM_PREFIX"
         cling_on=$(echo "${{ inputs.cling }}" | tr '[:lower:]' '[:upper:]')
         if [[ "${cling_on}" == "ON" ]]; then

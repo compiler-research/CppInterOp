@@ -34,7 +34,7 @@ jobs:
           - { name: ubu24-x86-llvm23-vg, os: ubuntu-24.04, llvm: '23', flavor: '', vg: true }
           - { name: ubu24-x86-llvm22, os: ubuntu-24.04, llvm: '22', flavor: '' }
           - { name: ubu24-x86-cling, os: ubuntu-24.04, llvm: *cling_llvm_major, flavor: cling }
-          - { name: osx26-arm-llvm23, os: macos-26, llvm: '23', flavor: system }
+          # The macOS row is `test-cppjit-macos` below.
     uses: compiler-research/ci-workflows/.github/workflows/cppjit.yml@main
     with:
       cppinterop-ref: ${{ github.event.pull_request.head.sha || github.sha }}
@@ -45,13 +45,35 @@ jobs:
       python-version: '3.14'
       valgrind: ${{ matrix.vg || false }}
 
+  # GitHub cancels a hosted macOS job it cannot place after 15 to 42
+  # minutes, which fails the run. While it does, the macOS row goes to the
+  # organization's self-hosted Mac instead, if it is up and free.
+  # See https://github.com/compiler-research/ci-workflows/blob/main/docs/pick-macos-runner.md
+  pick-macos:
+    uses: compiler-research/ci-workflows/.github/workflows/pick-macos.yml@main
+    permissions:
+      actions: read
+
+  test-cppjit-macos:
+    needs: pick-macos
+    name: osx26-arm-llvm23
+    uses: compiler-research/ci-workflows/.github/workflows/cppjit.yml@main
+    with:
+      cppinterop-ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      # The image the runner stands in for, which setup-llvm goes by.
+      os: macos-26
+      runs-on: ${{ needs.pick-macos.outputs.runner }}
+      llvm-version: '23'
+      llvm-flavor: system
+      python-version: '3.14'
+
   # The check of this workflow to require, for example for auto-merge. Not
   # `!cancelled()`: a skipped required check counts as passed. After a cancel
   # it only reports the cancellation.
   all-passed:
     name: cppjit passed
     if: always()
-    needs: [test-cppjit]
+    needs: [test-cppjit, pick-macos, test-cppjit-macos]
     permissions:
       actions: read
     runs-on: ubuntu-latest
