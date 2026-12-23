@@ -356,7 +356,11 @@ runs:
         # been installed with admin privileges. This flag allows it to run
         # in userspace.
         os="${{ matrix.os }}"
-        if [[ "${os}" == "macos"* ]]; then
+        if [[ "${os}" == "macos"* && "${RUNNER_ENVIRONMENT}" == self-hosted ]]; then
+          # The self-hosted Mac, which CI does not administer, runs no
+          # browsers; the tests above ran in node.
+          echo "Browser tests skipped on the self-hosted Mac"
+        elif [[ "${os}" == "macos"* ]]; then
           # Install Firefox
           wget -q "https://download.mozilla.org/?product=firefox-latest&os=osx&lang=en-US" -O Firefox-latest.dmg
           hdiutil attach Firefox-latest.dmg
@@ -484,7 +488,11 @@ runs:
         EMCC_CORES=1 emmake ninja -j 1 check-cppinterop
         cd ./unittests/CppInterOp/
         os="${{ matrix.os }}"
-        if [[ "${os}" == "macos"* ]]; then
+        if [[ "${os}" == "macos"* && "${RUNNER_ENVIRONMENT}" == self-hosted ]]; then
+          # The self-hosted Mac, which CI does not administer, runs no
+          # browsers; the tests above ran in node.
+          echo "Browser tests skipped on the self-hosted Mac"
+        elif [[ "${os}" == "macos"* ]]; then
           # Run tests in browsers
           echo "Running CppInterOpTests in Firefox"
           emrun --browser="firefox" --kill_exit --timeout 90 --browser-args="--headless"  CppInterOpTests.html
