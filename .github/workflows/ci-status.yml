@@ -1,0 +1,44 @@
+name: CI status
+
+# One comment on each pull request about how its CI ran: what changed since
+# the push before (with a rebase left out), the cppjit branch it is built
+# with, and Codecov's results. See compiler-research/ci-workflows
+# docs/ci-status.md.
+
+on:
+  pull_request_target:
+    branches: [main]
+    types: [opened, synchronize, reopened]
+  # Codecov's checks.
+  check_run:
+    types: [completed]
+
+permissions: {}
+
+jobs:
+  status:
+    # Another app's check run starts a run that is skipped here.
+    if: >-
+      github.event_name == 'pull_request_target' ||
+      github.event.check_run.app.slug == 'codecov'
+    # A newer push makes the older build's notes moot. Codecov's check runs
+    # are never cancelled, each in a group of its own: GitHub files a run
+    # on check_run under the default branch's latest commit, which a
+    # cancelled one would show as cancelled.
+    concurrency:
+      group: >-
+        ci-status-${{ github.event.pull_request.number ||
+        github.event.check_run.id }}
+      cancel-in-progress: ${{ github.event_name == 'pull_request_target' }}
+    # A full SHA: the job holds a token that can write.
+    uses: compiler-research/ci-workflows/.github/workflows/ci-status.yml@98a063a66bb35c463881d8803d7e78388fbd591d
+    permissions:
+      actions: read          # the build's runs and jobs
+      checks: read           # the pick job's notice, Codecov's checks
+      contents: read         # the merge bases
+      pull-requests: write   # the comment
+    with:
+      linked-repo: compiler-research/cppjit
+      # No build picks its macOS runner yet (pick-macos.yml): macos would
+      # only wait for one.
+      show: changes,linked,codecov

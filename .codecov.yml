@@ -25,10 +25,9 @@ parsers:
       method: no
       macro: no
 
-comment:
-  layout: "reach, diff, flags, tree, files"
-  behavior: default
-  require_changes: no
+# The CI status comment (.github/workflows/ci-status.yml) carries Codecov's
+# results, with a link to the report.
+comment: false
 
 github_checks:
   annotations: true # Deprecated but very useful
