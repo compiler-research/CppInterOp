@@ -13,7 +13,6 @@
 #include "llvm/ADT/StringMap.h"
 #include "llvm/Support/FileSystem.h"
 #include "llvm/Support/ManagedStatic.h"
-#include "llvm/Support/Path.h"
 #include "llvm/Support/Process.h"
 #include "llvm/Support/raw_ostream.h"
 
@@ -172,14 +171,12 @@ static void WriteReproducerPrologue(llvm::raw_ostream& OS,
 }
 
 std::string TraceInfo::writeToFile(const std::string& Version) {
-  llvm::SmallString<128> TmpDir;
-  llvm::sys::path::system_temp_directory(/*ErasedOnReboot=*/true, TmpDir);
+  // A fresh name on each attempt, unlike createUniqueFile given its result as
+  // the model, which retries the first name.
   llvm::SmallString<128> Path;
-  llvm::sys::path::append(Path, TmpDir, "cppinterop-reproducer-%%%%%%.cpp");
-
   int FD;
-  std::error_code EC = llvm::sys::fs::createUniqueFile(Path, FD, Path);
-  if (EC)
+  if (llvm::sys::fs::createTemporaryFile("cppinterop-reproducer", "cpp", FD,
+                                         Path))
     return "";
 
   llvm::raw_fd_ostream OS(FD, /*shouldClose=*/true);
@@ -209,13 +206,11 @@ std::string TraceInfo::StartRegion(bool WriteOnStdErr) {
     return "";
   }
 
-  llvm::SmallString<128> TmpDir;
-  llvm::sys::path::system_temp_directory(/*ErasedOnReboot=*/true, TmpDir);
+  // As in writeToFile().
   llvm::SmallString<128> Path;
-  llvm::sys::path::append(Path, TmpDir, "cppinterop-reproducer-%%%%%%.cpp");
   int FD;
-  std::error_code EC = llvm::sys::fs::createUniqueFile(Path, FD, Path);
-  if (EC)
+  if (llvm::sys::fs::createTemporaryFile("cppinterop-reproducer", "cpp", FD,
+                                         Path))
     return "";
   llvm::sys::Process::SafelyCloseFileDescriptor(FD);
   m_RegionPath = std::string(Path);
