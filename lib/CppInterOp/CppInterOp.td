@@ -1476,10 +1476,14 @@ class.}];
     Returns<CompileError, "if it does not compile">,
     Returns<LinkError, "if the variable is not defined">,
     Returns<UsageError, "InvalidArgument if var is not a variable, or for a "
-                        "field, parent is not a class (or a typedef of one), "
-                        "or var is a field of an anonymous union that is a "
-                        "variable; Unsupported for a member of a virtual base, "
-                        "whose offset parent does not fix">,
+                        "field, parent is not a class (or a typedef of one) "
+                        "or does not derive from the class of the field, or "
+                        "var is a field of an anonymous union that is a "
+                        "variable; Unsupported if the path from parent to "
+                        "that class goes through a virtual base, whose "
+                        "offset depends on the object">,
+    Returns<LookupError, "Ambiguous if parent has several subobjects of the "
+                         "class of the field, as GetBaseClassOffset">,
     Returns<SystemError, "for a failure that the JIT does not describe">];
 
   let ReturnType = "Result<intptr_t, Error>";

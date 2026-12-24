@@ -1603,6 +1603,25 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, ErrorKinds_AddressUsage) {
               Cpp::UsageError::InvalidArgument);
   EXPECT_TRUE(Cpp::GetVariableOffset(G).reason() ==
               Cpp::UsageError::InvalidArgument);
+  // H does not derive from G.
+  EXPECT_TRUE(Cpp::GetVariableOffset(VALUE_OF(Cpp::GetNamed("x", G)),
+                                     VALUE_OF(Cpp::GetNamed("H")))
+                  .reason() == Cpp::UsageError::InvalidArgument);
+  // A field of a base: of one subobject, of several, of a virtual one.
+  ASSERT_TRUE(Cpp::Declare("struct OB { int ox; }; struct OP { int pad; };"
+                           "struct OL : OP, OB {}; struct OR : OB {};"
+                           "struct OD : OL, OR {}; struct OV : virtual OB {};")
+                  .ok());
+  Cpp::DeclRef OX =
+      VALUE_OF(Cpp::GetNamed("ox", VALUE_OF(Cpp::GetNamed("OB"))));
+  EXPECT_EQ(VALUE_OF(Cpp::GetVariableOffset(OX, VALUE_OF(Cpp::GetNamed("OL")))),
+            static_cast<intptr_t>(sizeof(int)));
+  EXPECT_TRUE(
+      Cpp::GetVariableOffset(OX, VALUE_OF(Cpp::GetNamed("OD"))).reason() ==
+      Cpp::LookupError::Ambiguous);
+  EXPECT_TRUE(
+      Cpp::GetVariableOffset(OX, VALUE_OF(Cpp::GetNamed("OV"))).reason() ==
+      Cpp::UsageError::Unsupported);
 }
 
 // Not on Emscripten, whose JIT reports a link failure as a SystemError (see

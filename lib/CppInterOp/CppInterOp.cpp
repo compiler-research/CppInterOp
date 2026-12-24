@@ -4459,53 +4459,39 @@ GetVariableOffset(compat::Interpreter& I, Decl* D, CXXRecordDecl* BaseCXXRD) {
       offset += C.toCharUnitsFromBits(C.getFieldOffset(FD)).getQuantity();
     }
     if (BaseCXXRD && BaseCXXRD != FieldParentRecordDecl->getCanonicalDecl()) {
-      // FieldDecl FD belongs to some class C, but the base class BaseCXXRD is
-      // not C. That means BaseCXXRD derives from C. Offset needs to be
-      // calculated for Derived class
-
-      // Depth first Search is performed to the class that declares FD from
-      // the base class
-      std::vector<CXXRecordDecl*> stack;
-      std::map<CXXRecordDecl*, CXXRecordDecl*> direction;
-      stack.push_back(BaseCXXRD);
-      while (!stack.empty()) {
-        CXXRecordDecl* RD = stack.back();
-        stack.pop_back();
-        size_t num_bases = GetNumBases(RD);
-        bool flag = false;
-        for (size_t i = 0; i < num_bases; i++) {
-          auto* CRD =
-              unwrap<CXXRecordDecl>(GetBaseClass(RD, i).value_or(nullptr));
-          direction[CRD] = RD;
-          if (CRD == FieldParentRecordDecl) {
-            flag = true;
-            break;
-          }
-          stack.push_back(CRD);
-        }
-        if (flag)
-          break;
-      }
-      if (auto* RD = llvm::dyn_cast<CXXRecordDecl>(FieldParentRecordDecl)) {
-        // add in the offsets for the (multi level) base classes
-        RD = RD->getCanonicalDecl();
-        while (BaseCXXRD != RD) {
-          CXXRecordDecl* Parent = direction.at(RD);
-          // The offset of a virtual base depends on the complete object, and
-          // the layout of Parent has none for it.
-          if (llvm::any_of(Parent->bases(), [&](const CXXBaseSpecifier& B) {
-                return B.isVirtual() &&
-                       B.getType()->getAsCXXRecordDecl()->getCanonicalDecl() ==
-                           RD;
-              }))
-            return UsageError::Unsupported;
-          offset +=
-              C.getASTRecordLayout(Parent).getBaseClassOffset(RD).getQuantity();
-          RD = Parent;
-        }
-      } else {
-        assert(false && "Unreachable");
-      }
+      // FD belongs to some class C, and BaseCXXRD must derive from C: the
+      // offset of the C subobject in it is added, along the one path there.
+      const auto* FieldClass = dyn_cast<CXXRecordDecl>(FieldParentRecordDecl);
+      const CXXRecordDecl* Derived = GetCXXRecordDefinition(BaseCXXRD);
+      if (!FieldClass || !Derived)
+        return UsageError::InvalidArgument;
+#if defined(__GNUC__) && !defined(__clang__) && defined(__SANITIZE_ADDRESS__)
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wmaybe-uninitialized"
+#endif
+      // As in GetBaseClassOffset.
+      CXXBasePaths Paths(/*FindAmbiguities=*/true, /*RecordPaths=*/true,
+                         /*DetectVirtual=*/true);
+#if defined(__GNUC__) && !defined(__clang__) && defined(__SANITIZE_ADDRESS__)
+#pragma GCC diagnostic pop
+#endif
+      if (!Derived->isDerivedFrom(FieldClass, Paths))
+        return UsageError::InvalidArgument;
+      // Several C subobjects have no one offset, as for GetBaseClassOffset.
+      // getCanonicalType(QualType) is static only from LLVM 22.
+      const QualType FieldClassTy = compat::GetTypeFromDecl(FieldClass);
+      // NOLINTNEXTLINE(readability-static-accessed-through-instance)
+      if (Paths.isAmbiguous(C.getCanonicalType(FieldClassTy)))
+        return LookupError::Ambiguous;
+      // The offset of a virtual base, also one on the way to C, depends on
+      // the most derived object.
+      if (Paths.getDetectedVirtual())
+        return UsageError::Unsupported;
+      for (const CXXBasePathElement& Step : Paths.front())
+        offset +=
+            C.getASTRecordLayout(Step.Class)
+                .getBaseClassOffset(Step.Base->getType()->getAsCXXRecordDecl())
+                .getQuantity();
     }
     return offset;
   }

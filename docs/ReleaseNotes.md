@@ -192,6 +192,10 @@ changes that a caller sees:
   of its own, which calls through a base do not reach, and a method whose
   final overrider in `base` is one, whose slot calls through the class do
   not reach, are `UsageError::Unsupported`.
+- `GetVariableOffset` of a field refuses a `parent` that does not derive from
+  the class of the field, where it aborted, and returns
+  `LookupError::Ambiguous` for a `parent` with several subobjects of that
+  class, where it picked one.
 
 ## Introspection
 
