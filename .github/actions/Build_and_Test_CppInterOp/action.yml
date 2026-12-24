@@ -154,6 +154,11 @@ runs:
           # the in-tree path doesn't see.
           INSTALL_DIR="${RUNNER_TEMP:-/tmp}/cppinterop-install-check"
           rm -rf "${INSTALL_DIR}"
+          # The library component alone must ship the license, as consumers
+          # build install-CppInterOp rather than the full install.
+          cmake --install . --component CppInterOp --prefix "${INSTALL_DIR}" >/dev/null
+          test -f "${INSTALL_DIR}/share/doc/CppInterOp/LICENSE.txt" || \
+            { echo "FAIL: LICENSE.txt not in the CppInterOp component"; exit 1; }
           cmake --install . --prefix "${INSTALL_DIR}" >/dev/null
           ls "${INSTALL_DIR}"/lib/libCppInterOp.* >/dev/null 2>&1 || \
             { echo "FAIL: libCppInterOp not installed"; exit 1; }
