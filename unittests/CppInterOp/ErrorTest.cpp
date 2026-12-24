@@ -1876,6 +1876,18 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, ErrorKinds_SystemCompiler) {
               Cpp::UsageError::InvalidArgument);
   auto NoClang = Cpp::DetectResourceDir("cppinterop-no-such-compiler");
   EXPECT_TRUE(NoClang.getAs<Cpp::SystemError>()) << NoClang.message();
+
+  std::vector<std::string> Paths;
+  EXPECT_TRUE(Cpp::DetectSystemCompilerIncludePaths(Paths, "").reason() ==
+              Cpp::UsageError::InvalidArgument);
+  auto NoCompiler = Cpp::DetectSystemCompilerIncludePaths(
+      Paths, "cppinterop-no-such-compiler");
+#if defined(_WIN32) || defined(__EMSCRIPTEN__)
+  EXPECT_TRUE(NoCompiler.reason() == Cpp::UsageError::Unsupported);
+#else
+  EXPECT_TRUE(NoCompiler.getAs<Cpp::SystemError>()) << NoCompiler.message();
+#endif
+  EXPECT_TRUE(Paths.empty());
   testing::internal::GetCapturedStderr();
 }
 

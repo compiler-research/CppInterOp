@@ -1767,8 +1767,12 @@ def DetectSystemCompilerIncludePaths : CppInterOpAPI {
 \param[out] Paths The list of include paths (appended).
 \param[in] CompilerName The name or full path of the compiler binary.}];
   let Errors = [
-    Returns<UsageError, "InvalidArgument if CompilerName is null">];
-  let ReturnType = "Result<void>";
+    Returns<UsageError, "InvalidArgument if CompilerName is null or empty; "
+                        "Unsupported on Windows, which has no POSIX shell to "
+                        "run the compiler with, and under Emscripten, which "
+                        "runs no process">,
+    Returns<SystemError, "if the compiler reports no include paths">];
+  let ReturnType = "Result<void, Error>";
   let NoCWrapper = true;
   let Args = [
     OutArg<"std::vector<std::string>&", "Paths">,

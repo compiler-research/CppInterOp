@@ -6725,18 +6725,28 @@ DetectResourceDir(const char* ClangBinaryName /* = clang */) {
   return INTEROP_RETURN(std::move(detected_resource_dir));
 }
 
-Result<void> DetectSystemCompilerIncludePaths(std::vector<std::string>& Paths,
-                                              const char* CompilerName
-                                              /*= "c++"*/) {
+Result<void, Error>
+DetectSystemCompilerIncludePaths(std::vector<std::string>& Paths,
+                                 const char* CompilerName /*= "c++"*/) {
   INTEROP_TRACE(INTEROP_OUT(Paths), CompilerName);
-  if (!CompilerName)
+  if (!CompilerName || !*CompilerName)
     return INTEROP_RETURN(UsageError::InvalidArgument);
+#if defined(_WIN32) || defined(__EMSCRIPTEN__)
+  // The command below needs a POSIX shell, sed and /dev/null, and a process
+  // to run them in.
+  return INTEROP_RETURN(UsageError::Unsupported);
+#else
+  const size_t Before = Paths.size();
   std::string cmd = "LC_ALL=C ";
   cmd += CompilerName;
   cmd += " -xc++ -E -v /dev/null 2>&1 | sed -n -e '/^.include/,${' -e '/^ "
          "\\/.*/p' -e '}'";
   exec(cmd.c_str(), Paths);
-  return INTEROP_RETURN(Result<void>());
+  if (Paths.size() == Before)
+    return INTEROP_RETURN(toError(llvm::createStringError(
+        std::string(CompilerName) + " reported no include paths")));
+  return INTEROP_RETURN(Result<void, Error>());
+#endif
 }
 
 void AddIncludePath(const char* dir) {

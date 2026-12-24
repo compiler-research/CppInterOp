@@ -173,6 +173,9 @@ changes that a caller sees:
   `LookupError::WrongKind` instead of a null class.
 - `CreateInterpreter` with cling fails when cling cannot start with the
   arguments.
+- `DetectSystemCompilerIncludePaths` returns a `Result<void, Error>`, and a
+  `SystemError` when the compiler reports no include paths;
+  `UsageError::Unsupported` on Windows and under Emscripten.
 
 ## Introspection
 
