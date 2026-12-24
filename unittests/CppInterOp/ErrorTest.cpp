@@ -2167,6 +2167,18 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, ErrorKinds_InstantiationErrorIsKept) {
   EXPECT_TRUE(Cpp::Declare("int after_bad = 1;").ok());
 }
 
+// A typedef of a class is a parent that names the class, as for GetNamed.
+TYPED_TEST(CPPINTEROP_TEST_MODE, ErrorKinds_FunctionTemplateOfATypedef) {
+  ERROR_KINDS_SETUP();
+  ASSERT_TRUE(Cpp::Declare("struct TdC { template <class T> void tdft(T); };"
+                           "typedef TdC TdTC;")
+                  .ok());
+  EXPECT_TRUE(
+      Cpp::ExistsFunctionTemplate("tdft", VALUE_OF(Cpp::GetNamed("TdC"))));
+  EXPECT_TRUE(
+      Cpp::ExistsFunctionTemplate("tdft", VALUE_OF(Cpp::GetNamed("TdTC"))));
+}
+
 // A parent that is not a scope has no members, as for GetNamed; a class
 // named by another of its declarations is the same class.
 TYPED_TEST(CPPINTEROP_TEST_MODE, ErrorKinds_ParentKinds) {
@@ -2176,6 +2188,7 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, ErrorKinds_ParentKinds) {
                   .ok());
   Cpp::DeclRef Var = VALUE_OF(Cpp::GetNamed("gv"));
   EXPECT_TRUE(Cpp::ExistsFunctionTemplate("ft"));
+  EXPECT_FALSE(Cpp::ExistsFunctionTemplate("ft", Var));
   EXPECT_TRUE(Cpp::LookupDatamember("a", Var).reason() ==
               Cpp::UsageError::InvalidArgument);
   Cpp::DeclRef FirstF = VALUE_OF(Cpp::GetNamed("F"));

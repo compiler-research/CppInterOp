@@ -199,6 +199,8 @@ changes that a caller sees:
 - `IsSubclass` takes two declarations of a class for the same class, a
   typedef or a using-declaration of a class for the class, and what is not
   a class, such as a variable or a null handle, for no subclass.
+- `ExistsFunctionTemplate` looks in the class that a typedef `parent` names,
+  and finds nothing in a `parent` that is not a scope.
 
 ## Introspection
 

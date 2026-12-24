@@ -3219,11 +3219,10 @@ bool IsTemplatedFunction(ConstFuncRef func) {
 // the template function exists and >1 means overloads
 bool ExistsFunctionTemplate(const std::string& name, ConstDeclRef parent) {
   INTEROP_TRACE(name, parent);
-  const DeclContext* Within = nullptr;
-  if (parent) {
-    const auto* D = unwrap<Decl>(parent);
-    Within = llvm::dyn_cast<DeclContext>(D);
-  }
+  DeclContext* Within;
+  // As for GetNamed: nothing is declared in a parent that is not a scope.
+  if (!LookupScopeOf(parent, Within))
+    return INTEROP_RETURN(false);
 
   compat::SynthesizingCodeRAII RAII(&getInterp());
   auto* ND = CppInternal::utils::Lookup::Named(&getSema(), name, Within);

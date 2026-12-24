@@ -1800,7 +1800,8 @@ def EndStdStreamCapture : CppInterOpAPI {
 
 def ExistsFunctionTemplate : CppInterOpAPI {
   let Doc = [{This function performs a lookup to check if there is a
-templated function of that type within the parent scope.}];
+templated function of that type within the parent scope. A parent that is a
+typedef of a class looks in the class; one that is not a scope has none.}];
   let ReturnType = "bool";
   let Args = [
     Arg<"const std::string&", "name">,
