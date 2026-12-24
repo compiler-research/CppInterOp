@@ -33,6 +33,8 @@ Checks: >
   -cppcoreguidelines-avoid-magic-numbers,
   -cppcoreguidelines-init-variables,
   -cppcoreguidelines-pro-bounds-pointer-arithmetic,
+  -cppcoreguidelines-pro-bounds-avoid-unchecked-container-access,
+  -cppcoreguidelines-use-enum-class,
   -cppcoreguidelines-pro-type-member-init,
   -cppcoreguidelines-macro-usage,
   -llvm-namespace-comment
