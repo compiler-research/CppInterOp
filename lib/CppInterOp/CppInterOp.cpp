@@ -7655,22 +7655,51 @@ void Deallocate(DeclRef DRef, ObjectRef address, size_t count) {
 
 // FIXME: Add optional arguments to the operator new.
 static Result<ObjectRef, Error> Construct(compat::Interpreter& interp,
-                                          DeclRef DRef,
-                                          void* arena /*=nullptr*/,
-                                          size_t count /*=1UL*/) {
+                                          DeclRef DRef, void* arena,
+                                          size_t count) {
   // DRef may be either a class or a specific constructor declaration.
-  auto ctor = wrap<FuncRef>(DRef.data);
-  if (!isa<CXXConstructorDecl>(
-          UnwrapUsingShadowToFunction(unwrap<Decl>(DRef)))) {
-    const auto* RD = dyn_cast<CXXRecordDecl>(unwrap<Decl>(DRef));
-    if (!RD || !Cpp::IsClass(DRef))
+  const auto* D = unwrap<Decl>(DRef);
+  FuncRef ctor;
+  if (const auto* CD =
+          dyn_cast<CXXConstructorDecl>(UnwrapUsingShadowToFunction(D))) {
+    // It is called without arguments, as a default constructor for an array.
+    // The wrapper of an inherited one constructs one object only. One that a
+    // using-declaration names is refused below for any count, as it would be
+    // a default constructor: the test here only comes first.
+    if (getWrapperArity(CD).first ||
+        (count > 1 &&
+         (!CD->isDefaultConstructor() || isa<ConstructorUsingShadowDecl>(D))))
+      return UsageError::InvalidArgument;
+    // One that a using-declaration inherits constructs the class of the
+    // using-declaration.
+    const CXXRecordDecl* Class = CD->getParent();
+    if (const auto* CUSD = dyn_cast<ConstructorUsingShadowDecl>(D))
+      Class = CUSD->getParent();
+    if (Class->isAbstract())
+      return UsageError::Abstract;
+    // Called without arguments, an inherited constructor would be a default
+    // constructor of the class, which a using-declaration does not make: its
+    // wrapper constructs nothing (make_narg_call_with_return).
+    const CXXConstructorDecl* Inherited = nullptr;
+    if (isa<ConstructorUsingShadowDecl>(D))
+      Inherited = CD;
+    else if (CD->isInheritingConstructor())
+      Inherited = CD->getInheritedConstructor().getConstructor();
+    if (Inherited && Inherited->isDefaultConstructor())
+      return UsageError::InvalidArgument;
+    ctor = wrap<FuncRef>(DRef.data);
+  } else {
+    const auto* RD = dyn_cast<CXXRecordDecl>(D);
+    if (!RD)
       return UsageError::InvalidArgument;
     if (Error E = RequireDefinition(RD))
       return E;
     RD = RD->getDefinition();
+    if (RD->isAbstract())
+      return UsageError::Abstract;
     if (!RD->hasDefaultConstructor())
       return UsageError::InvalidArgument;
-    Result<FuncRef, Error> Default = Cpp::GetDefaultConstructor(DRef);
+    Result<FuncRef, Error> Default = GetDefaultConstructor(interp, DRef);
     if (!Default)
       return Default.error();
     ctor = *Default;
@@ -7679,19 +7708,20 @@ static Result<ObjectRef, Error> Construct(compat::Interpreter& interp,
   Result<JitCall, Error> JC = MakeFunctionCallable(&interp, ctor);
   if (!JC)
     return JC.error();
-  // invoke the constructor (placement/heap) in one shot
-  // flag is non-null for placement new, null for normal new
-  void* is_arena = arena;
+  // Invoke the constructor in one shot: placement new into a non-null
+  // arena, else new.
   void* result = arena;
-  JC->InvokeConstructor(static_cast<void*>(&result), count, /*args=*/{},
-                        is_arena);
+  JC->InvokeConstructor(static_cast<void*>(&result), count, /*args=*/{}, arena);
+  // No object is no success.
+  if (!result)
+    return toError(llvm::createStringError("the constructor made no object"));
   return ObjectRef(result);
 }
 
 Result<ObjectRef, Error> Construct(DeclRef DRef, void* arena /*=nullptr*/,
                                    size_t count /*=1UL*/) {
   INTEROP_TRACE(DRef, arena, count);
-  if (!DRef)
+  if (!DRef || !count)
     return INTEROP_RETURN(UsageError::InvalidArgument);
   return INTEROP_RETURN(Construct(getInterp(), DRef, arena, count));
 }

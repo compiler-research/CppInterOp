@@ -127,6 +127,10 @@ changes that a caller sees:
 - `MakeFunctionCallable` returns why there is no wrapper instead of printing
   it: a wrapper that does not compile is a `CompileError`.
 - `UseExternalInterpreter` refuses a second interpreter.
+- `Construct` refuses, with `UsageError::InvalidArgument`, a `count` of 0, a
+  constructor that needs arguments, and an inherited constructor that would
+  be called as a default constructor, which constructed nothing; an abstract
+  class with the new `UsageError::Abstract`.
 - `GetFunctionAddress` of a name of no symbol is `LookupError::NotFound`.
 - `IsComplete` instantiates a class template specialization, as `SizeOf`
   does; one that does not instantiate is not complete. `GetNumBases` and

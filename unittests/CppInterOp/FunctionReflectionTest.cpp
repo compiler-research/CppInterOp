@@ -399,6 +399,58 @@ TYPED_TEST(CPPINTEROP_TEST_MODE,
   EXPECT_EQ(*Dtors, 2);
 }
 
+// Construct of a constructor that a using-declaration inherits constructs the
+// class of the using-declaration: an abstract base does not make it abstract.
+TYPED_TEST(CPPINTEROP_TEST_MODE, FunctionReflection_ConstructInherited) {
+  if (TypeParam::isOutOfProcess)
+    GTEST_SKIP() << "Construct uses memory of this process, which the executor "
+                    "does not see";
+  std::vector<Decl*> Decls;
+  std::vector<Decl*> SubDecls;
+  std::string code = R"(
+    struct CIAbstract { CIAbstract(int = 1) {} virtual int f() = 0; };
+    struct CIConcrete : CIAbstract {
+      using CIAbstract::CIAbstract;
+      int f() override { return 1; }
+    };
+    struct CIBase { CIBase(int = 1) {} };
+    struct CIAbstractDerived : CIBase {
+      using CIBase::CIBase;
+      virtual int g() = 0;
+    };
+    )";
+  // Construct's wrapper constructs through placement new, which <new>
+  // declares.
+  GetAllTopLevelDecls(code, Decls, /*filter_implicitGenerated=*/false,
+                      /*interpreter_args=*/{"-include", "new"});
+  auto ShadowIn = [&](const char* Class) -> Decl* {
+    SubDecls.clear();
+    GetAllSubDecls(Cpp::unwrap<Decl>(VALUE_OF(Cpp::GetNamed(Class))), SubDecls);
+    for (auto* D : SubDecls)
+      if (llvm::isa<ConstructorUsingShadowDecl>(D))
+        return D;
+    return nullptr;
+  };
+  Decl* Concrete = ShadowIn("CIConcrete");
+  ASSERT_TRUE(Concrete);
+  // Called without arguments, the constructor inherited from
+  // CIAbstract(int = 1) would be a default constructor of CIConcrete, which a
+  // using-declaration does not make: refused once the class is found not
+  // abstract, also into memory of the caller, where it constructed nothing.
+  EXPECT_TRUE(Cpp::Construct(Concrete).reason() ==
+              Cpp::UsageError::InvalidArgument);
+  alignas(alignof(long double)) char Arena[64] = {};
+  EXPECT_TRUE(Cpp::Construct(Concrete, Arena).reason() ==
+              Cpp::UsageError::InvalidArgument);
+  // Its wrapper constructs one object, not an array.
+  EXPECT_TRUE(
+      Cpp::Construct(Concrete, /*arena=*/nullptr, /*count=*/2).reason() ==
+      Cpp::UsageError::InvalidArgument);
+  Decl* Abstract = ShadowIn("CIAbstractDerived");
+  ASSERT_TRUE(Abstract);
+  EXPECT_TRUE(Cpp::Construct(Abstract).reason() == Cpp::UsageError::Abstract);
+}
+
 // A using-promoted method still belongs to its declaring base class. When that
 // base sits at a non-zero offset inside the derived object (multiple
 // inheritance), callers adjust `this` with

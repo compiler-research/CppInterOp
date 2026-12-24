@@ -100,6 +100,7 @@ enum class UsageError : uint8_t {
   Unsupported,         ///< not available with this build, backend or platform
   Deleted,             ///< a deleted function
   Incomplete,          ///< a class, function or variable without a definition
+  Abstract,            ///< a class with a pure virtual function
 };
 /// The text of \p E; a reason that a later version added reads as unknown, with
 /// its number, never as a known one.
@@ -113,6 +114,8 @@ inline std::string describe(UsageError E) {
     return "deleted function";
   case UsageError::Incomplete:
     return "no definition";
+  case UsageError::Abstract:
+    return "abstract class";
   }
   return "unknown usage error reason (" +
          std::to_string(static_cast<unsigned>(E)) + ")";

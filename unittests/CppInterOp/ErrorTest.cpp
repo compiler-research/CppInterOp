@@ -1276,6 +1276,7 @@ TEST(ErrorKindsDescribeTest, KnownReasons) {
             "name of several declarations");
   EXPECT_EQ(Cpp::describe(Cpp::UsageError::Deleted), "deleted function");
   EXPECT_EQ(Cpp::describe(Cpp::UsageError::Incomplete), "no definition");
+  EXPECT_EQ(Cpp::describe(Cpp::UsageError::Abstract), "abstract class");
 }
 
 // The function of a template is not a function that can be called.
@@ -1333,13 +1334,17 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, ErrorKinds_Construct) {
   ERROR_KINDS_WRAPPER_SETUP();
   ASSERT_TRUE(
       Cpp::Declare(
-          "struct Fwd; struct NoDefault { NoDefault(int); };"
+          "struct Fwd; struct Abs { virtual void f() = 0; };"
+          "struct NoDefault { NoDefault(int); };"
           "struct Gone { Gone() = delete; }; struct Fine { int x = 3; };")
           .ok());
   // [construct]
-  // struct Fwd; struct Gone { Gone() = delete; };
+  // struct Fwd; struct Abs { virtual void f() = 0; };
+  // struct Gone { Gone() = delete; };
   EXPECT_TRUE(Cpp::Construct(VALUE_OF(Cpp::GetNamed("Fwd"))).reason() ==
               Cpp::UsageError::Incomplete);
+  EXPECT_TRUE(Cpp::Construct(VALUE_OF(Cpp::GetNamed("Abs"))).reason() ==
+              Cpp::UsageError::Abstract);
   EXPECT_TRUE(Cpp::Construct(VALUE_OF(Cpp::GetNamed("Gone"))).reason() ==
               Cpp::UsageError::Deleted);
   // [construct]
@@ -2016,6 +2021,58 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, ErrorKinds_AddressOfBodilessTemplate) {
   }
 }
 #endif
+
+// Construct calls a constructor without arguments.
+TYPED_TEST(CPPINTEROP_TEST_MODE, ErrorKinds_ConstructArguments) {
+  if (TestFixture::IsOutOfProcess())
+    GTEST_SKIP() << "Construct uses memory of this process, which the executor "
+                    "does not see";
+  ERROR_KINDS_WRAPPER_SETUP();
+  ASSERT_TRUE(Cpp::Declare("struct NeedsArg { NeedsArg(int); };"
+                           "struct Plain {};"
+                           "struct Abs { Abs(); virtual void f() = 0; };")
+                  .ok());
+  auto CtorOf = [](const char* Class) {
+    std::vector<Cpp::FuncRef> Methods;
+    Cpp::GetClassMethods(VALUE_OF(Cpp::GetNamed(Class)), Methods);
+    for (Cpp::FuncRef M : Methods)
+      if (Cpp::IsConstructor(M))
+        return Cpp::DeclRef(M.data);
+    return Cpp::DeclRef(nullptr);
+  };
+  const auto Invalid = Cpp::UsageError::InvalidArgument;
+  EXPECT_TRUE(Cpp::Construct(CtorOf("NeedsArg")).reason() == Invalid);
+  EXPECT_TRUE(
+      Cpp::Construct(VALUE_OF(Cpp::GetNamed("Plain")), nullptr, 0).reason() ==
+      Invalid);
+  EXPECT_TRUE(Cpp::Construct(CtorOf("Abs")).reason() ==
+              Cpp::UsageError::Abstract);
+  // A default constructor, given as such, makes an array.
+  ASSERT_TRUE(Cpp::Declare("struct DefC { DefC() {} };").ok());
+  auto Array = VALUE_OF(Cpp::Construct(CtorOf("DefC"), nullptr, 2));
+  EXPECT_TRUE(
+      Cpp::Destruct(Array, VALUE_OF(Cpp::GetNamed("DefC")), true, 2).ok());
+
+  // The constructor that InhD inherits from InhB(int = 1) takes no argument,
+  // but is no default constructor: an array would be made by InhD().
+  ASSERT_TRUE(Cpp::Declare("struct InhB { InhB(int = 1) {} };"
+                           "struct InhD : InhB { using InhB::InhB; };")
+                  .ok());
+  Cpp::DeclRef Inheriting = nullptr;
+  std::vector<Cpp::FuncRef> Methods;
+  Cpp::GetClassMethods(VALUE_OF(Cpp::GetNamed("InhD")), Methods);
+  for (Cpp::FuncRef M : Methods)
+    if (Cpp::IsConstructor(M) && Cpp::GetFunctionNumArgs(M) == 1 &&
+        Cpp::GetTypeAsString(Cpp::GetFunctionArgType(M, 0)) == "int")
+      Inheriting = Cpp::DeclRef(M.data);
+  ASSERT_TRUE(Inheriting);
+  EXPECT_TRUE(Cpp::Construct(Inheriting, nullptr, 2).reason() == Invalid);
+  // Called without arguments, it would be a default constructor of InhD,
+  // which a using-declaration does not make: its wrapper constructed nothing,
+  // also into memory of the caller.
+  alignas(alignof(long double)) char Arena[64] = {};
+  EXPECT_TRUE(Cpp::Construct(Inheriting, Arena).reason() == Invalid);
+}
 
 // What Clang reports while it looks for a base is not printed, does not fail
 // the next input, and leaves SizeOf the error of the specialization.

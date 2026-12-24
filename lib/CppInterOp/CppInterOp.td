@@ -44,6 +44,8 @@ def UsageError : ErrorKind<2,
                   "ErrorTest.cpp:construct">,
       ErrorReason<"Incomplete",
                   "a class, function or variable without a definition",
+                  "ErrorTest.cpp:construct">,
+      ErrorReason<"Abstract", "a class with a pure virtual function",
                   "ErrorTest.cpp:construct">]>]>;
 def CompileError : ErrorKind<3,
     "The code does not compile; Diagnostics has what Clang reported.", [],
@@ -419,14 +421,21 @@ new is used.}];
   let Errors = [
     Returns<UsageError, "InvalidArgument if DRef is null, or neither a "
                         "class nor a constructor; Incomplete for a class "
-                        "without a definition; InvalidArgument for one "
-                        "without a default constructor; as "
-                        "GetDefaultConstructor and "
-                        "MakeFunctionCallable">,
+                        "without a definition; Abstract for an abstract one; "
+                        "InvalidArgument for one without a default "
+                        "constructor, a count of 0, a "
+                        "constructor that needs arguments, an inherited one "
+                        "that takes no argument, which would be a default "
+                        "constructor that a using-declaration does not make, "
+                        "or a count above 1 "
+                        "with a constructor that is not a default "
+                        "constructor or that a using-declaration inherits; "
+                        "as GetDefaultConstructor and MakeFunctionCallable">,
     Returns<InstantiationError, "as GetDefaultConstructor">,
     Returns<CompileError, "as MakeFunctionCallable">,
     Returns<LinkError, "as MakeFunctionCallable">,
-    Returns<SystemError, "as MakeFunctionCallable">];
+    Returns<SystemError, "as MakeFunctionCallable, and when the constructor "
+                         "makes no object">];
 
   let ReturnType = "Result<ObjectRef, Error>";
   let NoCWrapper = true;
