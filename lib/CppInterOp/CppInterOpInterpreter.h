@@ -309,10 +309,9 @@ private:
     if (!io_ctx.stdin_file || !io_ctx.stdout_file || !io_ctx.stderr_file) {
       bool init = io_ctx.initializeTempFiles();
       if (!init) {
+        // Some of the files are null: fileno() must not see them.
         llvm::errs() << "Can't start out-of-process JIT execution.\n";
-        stdin_fd = -1;
-        stdout_fd = -1;
-        stderr_fd = -1;
+        return std::make_tuple(-1, -1, -1);
       }
     }
     stdin_fd = fileno(io_ctx.stdin_file.get());
