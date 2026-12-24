@@ -579,17 +579,27 @@ class TraceRegion {
   template <typename T> void captureArg(T&&) {}
 
 #if CPPINTEROP_ENABLE_ABI_BREAKING_CHECKS
-  /// Aborts if \p Func returns an error of a kind that its Errors in
-  /// CppInterOp.td do not list. Only on the path of an error.
+  /// Prints that \p Func returned an error of kind \p Kind, which it does
+  /// not list, and aborts. Out of line: only a mismatch calls it.
+  [[noreturn]] LLVM_ATTRIBUTE_NOINLINE CPPINTEROP_TRACE_API static void
+  kindMismatch(const char* Func, unsigned Kind);
+  /// Aborts if \p Func returns an error of a kind that is not in \p Kinds,
+  /// the kinds that its Errors in CppInterOp.td list (see lookupKinds). Only
+  /// on the path of an error.
   template <typename ErrT>
-  static void checkErrorKind(const char* Func, const ErrT& E) {
-    checkErrorKind(Func, cppinterop_result::detail::cppinterop_error_kind(
-                             cppinterop_result::detail::Access::get(E)));
+  static void checkErrorKind(const char* Func, uint64_t Kinds, const ErrT& E) {
+    const unsigned K = cppinterop_result::detail::cppinterop_error_kind(
+        cppinterop_result::detail::Access::get(E));
+    // Kinds is all ones for a function that is not checked, whatever K is.
+    if (K >= 64 ? Kinds != ~uint64_t{0} : !((Kinds >> K) & 1U))
+      kindMismatch(Func, K);
   }
 
 public:
-  CPPINTEROP_TRACE_API static void checkErrorKind(const char* Func,
-                                                  unsigned Kind);
+  /// The kinds of errors that the API function \p Func may return, a bit per
+  /// kind; all of them for a function that is not in the API. Overloads share
+  /// one name. Once per function: INTEROP_TRACE keeps it in a static.
+  CPPINTEROP_TRACE_API static uint64_t lookupKinds(const char* Func);
 #endif
 
 public:
@@ -787,12 +797,13 @@ public:
   /// returns it.
   template <typename T, typename E>
   LLVM_ATTRIBUTE_ALWAYS_INLINE cppinterop_result::Result<T, E>
-  record(cppinterop_result::Result<T, E>&& R, const char* Func) {
+  record(cppinterop_result::Result<T, E>&& R, const char* Func,
+         [[maybe_unused]] uint64_t Kinds) {
     if (LLVM_UNLIKELY(!R.ok()))
       stampProducer(R.error(), Func);
 #if CPPINTEROP_ENABLE_ABI_BREAKING_CHECKS
     if (!R.ok()) {
-      checkErrorKind(Func, R.error());
+      checkErrorKind(Func, Kinds, R.error());
       if (!m_Data)
         return std::move(R).error();
     }
@@ -810,12 +821,13 @@ public:
 
   template <typename E>
   LLVM_ATTRIBUTE_ALWAYS_INLINE cppinterop_result::Result<void, E>
-  record(cppinterop_result::Result<void, E>&& R, const char* Func) {
+  record(cppinterop_result::Result<void, E>&& R, const char* Func,
+         [[maybe_unused]] uint64_t Kinds) {
     if (LLVM_UNLIKELY(!R.ok()))
       stampProducer(R.error(), Func);
 #if CPPINTEROP_ENABLE_ABI_BREAKING_CHECKS
     if (!R.ok()) {
-      checkErrorKind(Func, R.error());
+      checkErrorKind(Func, Kinds, R.error());
       if (!m_Data)
         return std::move(R).error();
     }
@@ -986,6 +998,7 @@ template <typename T> class [[nodiscard]] Returning {
   // NOLINTNEXTLINE(cppcoreguidelines-avoid-const-or-ref-data-members)
   TraceRegion& TR;
   const char* Func;
+  uint64_t Kinds; // see TraceRegion::lookupKinds
   // NOLINTNEXTLINE(cppcoreguidelines-avoid-const-or-ref-data-members)
   T&& Val;
 
@@ -998,8 +1011,8 @@ template <typename T> class [[nodiscard]] Returning {
   }
 
 public:
-  Returning(TraceRegion& TR, const char* Func, T&& V)
-      : TR(TR), Func(Func), Val(std::forward<T>(V)) {}
+  Returning(TraceRegion& TR, const char* Func, uint64_t Kinds, T&& V)
+      : TR(TR), Func(Func), Kinds(Kinds), Val(std::forward<T>(V)) {}
   // NOLINTEND(cppcoreguidelines-rvalue-reference-param-not-moved)
   Returning(const Returning&) = delete;
   Returning(Returning&&) = delete;
@@ -1012,7 +1025,7 @@ public:
   // NOLINTNEXTLINE(google-explicit-constructor)
   LLVM_ATTRIBUTE_ALWAYS_INLINE operator R() && {
     if constexpr (IsResult<R>::value) {
-      return TR.record(convert<R>(std::forward<T>(Val)), Func);
+      return TR.record(convert<R>(std::forward<T>(Val)), Func, Kinds);
     } else {
       // Named, so that the value is built in the caller's return slot.
       R V = convert<R>(std::forward<T>(Val));
@@ -1023,8 +1036,9 @@ public:
 };
 
 template <typename T>
-Returning<T> returning(TraceRegion& TR, const char* Func, T&& V) {
-  return {TR, Func, std::forward<T>(V)};
+Returning<T> returning(TraceRegion& TR, const char* Func, uint64_t Kinds,
+                       T&& V) {
+  return {TR, Func, Kinds, std::forward<T>(V)};
 }
 
 } // namespace Tracing
@@ -1036,8 +1050,22 @@ Returning<T> returning(TraceRegion& TR, const char* Func, T&& V) {
 #define INTEROP_FUNC_SIG __PRETTY_FUNCTION__
 #endif
 
+// In a checking build, the kinds of errors that the function may return, looked
+// up once.
+#if CPPINTEROP_ENABLE_ABI_BREAKING_CHECKS
+#define INTEROP_TRACE_KINDS_                                                   \
+  [[maybe_unused]] static const uint64_t _TR_Kinds =                           \
+      CppInterOp::Tracing::TraceRegion::lookupKinds(__func__);
+#define INTEROP_KINDS_ _TR_Kinds
+#else
+#define INTEROP_TRACE_KINDS_
+#define INTEROP_KINDS_                                                         \
+  uint64_t { 0 }
+#endif
+
 #ifndef NDEBUG
 #define INTEROP_TRACE(...)                                                     \
+  INTEROP_TRACE_KINDS_                                                         \
   static const unsigned _TR_Params =                                           \
       CppInterOp::Tracing::TraceRegion::countParams(INTEROP_FUNC_SIG);         \
   CppInterOp::Tracing::TraceRegion _TR =                                       \
@@ -1045,6 +1073,7 @@ Returning<T> returning(TraceRegion& TR, const char* Func, T&& V) {
                                               _TR_Params}(__VA_ARGS__)
 #else
 #define INTEROP_TRACE(...)                                                     \
+  INTEROP_TRACE_KINDS_                                                         \
   CppInterOp::Tracing::TraceRegion _TR =                                       \
       CppInterOp::Tracing::TraceRegion::Proxy{__func__, INTEROP_FUNC_SIG,      \
                                               0}(__VA_ARGS__)
@@ -1053,7 +1082,7 @@ Returning<T> returning(TraceRegion& TR, const char* Func, T&& V) {
 // return INTEROP_RETURN(x): it records x when it converts to the return type,
 // so a statement INTEROP_RETURN(x); records nothing.
 #define INTEROP_RETURN(...)                                                    \
-  CppInterOp::Tracing::returning(_TR, __func__, (__VA_ARGS__))
+  CppInterOp::Tracing::returning(_TR, __func__, INTEROP_KINDS_, (__VA_ARGS__))
 #define INTEROP_VOID_RETURN() (_TR.recordVoid())
 
 #define INTEROP_OUT(Var) CppInterOp::Tracing::MakeOutParam(Var)
