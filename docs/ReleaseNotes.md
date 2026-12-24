@@ -163,6 +163,8 @@ changes that a caller sees:
   typedef of one), which it ignored.
 - `GetBaseClass` of a dependent base, such as a template parameter, returns
   `LookupError::WrongKind` instead of a null class.
+- `CreateInterpreter` with cling fails when cling cannot start with the
+  arguments.
 
 ## Introspection
 

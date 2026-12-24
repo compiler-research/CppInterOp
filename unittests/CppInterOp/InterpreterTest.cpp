@@ -1674,6 +1674,21 @@ MEASURED_TYPED_TEST(CPPINTEROP_TEST_MODE, Interpreter_DLMIsPerInterpreter) {
 }
 #endif // !EMSCRIPTEN
 
+// An interpreter that cannot start with the arguments is none to return,
+// with either backend.
+TYPED_TEST(CPPINTEROP_TEST_MODE, Interpreter_CannotStart) {
+  // Clang prints why, "error: ...", which MSBuild would take for an error of
+  // the step that runs the tests: captured.
+  testing::internal::CaptureStderr();
+  // clang-repl refuses the unknown argument before it looks for the target,
+  // as LLVM 23 leaks a buffer when it finds no target (fixed in
+  // llvm/llvm-project#243830); cling goes on without the argument.
+  auto R = Cpp::CreateInterpreter(
+      {"--target=cppinterop-nosuch-none", "-Xclang", "-cppinterop-nosuch"});
+  const std::string Err = testing::internal::GetCapturedStderr();
+  EXPECT_TRUE(R.getAs<Cpp::SystemError>()) << R.message() << Err;
+}
+
 // A null string is no code, no name and no path.
 MEASURED_TYPED_TEST(CPPINTEROP_TEST_MODE, Interpreter_NullString) {
   TestFixture::CreateInterpreter();

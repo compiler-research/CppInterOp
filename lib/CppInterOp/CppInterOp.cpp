@@ -6579,6 +6579,12 @@ CreateInterpreter(const std::vector<const char*>& Args /*={}*/,
 
 #ifdef CPPINTEROP_USE_CLING
   auto I = new compat::Interpreter(ClingArgv.size(), &ClingArgv[0]);
+  // Arguments it does not take leave it unusable.
+  if (!I->isValid()) {
+    delete I;
+    return INTEROP_RETURN(toError(
+        llvm::createStringError("cling cannot start with these arguments")));
+  }
 #else
   auto Interp =
       compat::Interpreter::create(static_cast<int>(ClingArgv.size()),
