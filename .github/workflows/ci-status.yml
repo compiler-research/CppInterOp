@@ -2,8 +2,8 @@ name: CI status
 
 # One comment on each pull request about how its CI ran: what changed since
 # the push before (with a rebase left out), the cppjit branch it is built
-# with, and Codecov's results. See compiler-research/ci-workflows
-# docs/ci-status.md.
+# with, where its macOS jobs ran, and Codecov's results. See
+# compiler-research/ci-workflows docs/ci-status.md.
 
 on:
   pull_request_target:
@@ -39,6 +39,3 @@ jobs:
       pull-requests: write   # the comment
     with:
       linked-repo: compiler-research/cppjit
-      # No build picks its macOS runner yet (pick-macos.yml): macos would
-      # only wait for one.
-      show: changes,linked,codecov
