@@ -6,9 +6,11 @@ name: CI status
 # compiler-research/ci-workflows docs/ci-status.md.
 
 on:
-  pull_request_target:
-    branches: [main]
-    types: [opened, synchronize, reopened]
+  # CI, which runs on every push to a pull request into main: on
+  # workflow_run, as GitHub blocks pull_request_target here by default.
+  workflow_run:
+    workflows: [CI]
+    types: [requested]
   # Codecov's checks.
   check_run:
     types: [completed]
@@ -17,21 +19,23 @@ permissions: {}
 
 jobs:
   status:
-    # Another app's check run starts a run that is skipped here.
+    # CI on a push to a branch, and another app's check run, start a run
+    # that is skipped here.
     if: >-
-      github.event_name == 'pull_request_target' ||
+      github.event.workflow_run.event == 'pull_request' ||
       github.event.check_run.app.slug == 'codecov'
-    # A newer push makes the older build's notes moot. Codecov's check runs
-    # are never cancelled, each in a group of its own: GitHub files a run
-    # on check_run under the default branch's latest commit, which a
-    # cancelled one would show as cancelled.
+    # A newer push to the branch makes the older build's notes moot.
+    # Codecov's check runs are never cancelled, each in a group of its own:
+    # GitHub files a run on check_run under the default branch's latest
+    # commit, which a cancelled one would show as cancelled.
     concurrency:
       group: >-
-        ci-status-${{ github.event.pull_request.number ||
-        github.event.check_run.id }}
-      cancel-in-progress: ${{ github.event_name == 'pull_request_target' }}
+        ci-status-${{ github.event.check_run.id || format('{0}:{1}',
+        github.event.workflow_run.head_repository.full_name,
+        github.event.workflow_run.head_branch) }}
+      cancel-in-progress: ${{ github.event_name == 'workflow_run' }}
     # A full SHA: the job holds a token that can write.
-    uses: compiler-research/ci-workflows/.github/workflows/ci-status.yml@98a063a66bb35c463881d8803d7e78388fbd591d
+    uses: compiler-research/ci-workflows/.github/workflows/ci-status.yml@07a7321eaa2dc289bf976704ed33cc5801120fa1
     permissions:
       actions: read          # the build's runs and jobs
       checks: read           # the pick job's notice, Codecov's checks
