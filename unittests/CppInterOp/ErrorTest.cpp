@@ -2022,6 +2022,31 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, ErrorKinds_AddressOfBodilessTemplate) {
 }
 #endif
 
+// A constructor is refused before its body is instantiated, here a body that
+// does not compile.
+TYPED_TEST(CPPINTEROP_TEST_MODE, ErrorKinds_AddressOfConstructor) {
+  ERROR_KINDS_SETUP();
+  ASSERT_TRUE(Cpp::Declare("template <class T> struct BadCtor {"
+                           "  BadCtor() { T::nope(); } };"
+                           "BadCtor<int>* bad_ctor;")
+                  .ok());
+  Cpp::DeclRef Spec = Cpp::GetScopeFromType(Cpp::GetPointeeType(
+      Cpp::GetVariableType(VALUE_OF(Cpp::GetNamed("bad_ctor")))));
+  ASSERT_TRUE(Spec);
+  auto Ctor = VALUE_OF(Cpp::GetDefaultConstructor(Spec));
+  ASSERT_TRUE(Ctor);
+  testing::internal::CaptureStderr();
+  auto Address = Cpp::GetFunctionAddress(Ctor);
+  EXPECT_EQ(testing::internal::GetCapturedStderr(), "");
+  EXPECT_TRUE(Address.reason() == Cpp::UsageError::InvalidArgument)
+      << Address.message();
+  // And a destructor.
+  auto Dtor = VALUE_OF(Cpp::GetDestructor(Spec));
+  ASSERT_TRUE(Dtor);
+  EXPECT_TRUE(Cpp::GetFunctionAddress(Dtor).reason() ==
+              Cpp::UsageError::InvalidArgument);
+}
+
 // Construct calls a constructor without arguments.
 TYPED_TEST(CPPINTEROP_TEST_MODE, ErrorKinds_ConstructArguments) {
   if (TestFixture::IsOutOfProcess())

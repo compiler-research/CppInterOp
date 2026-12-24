@@ -3652,6 +3652,10 @@ Result<void*, Error> GetFunctionAddress(FuncRef method) {
     return INTEROP_RETURN(UsageError::InvalidArgument);
   auto* D = UnwrapUsingShadowToFunction(unwrap<Decl>(method));
   if (auto* FD = llvm::dyn_cast<FunctionDecl>(D)) {
+    // A constructor or a destructor has several, for complete and base
+    // objects: rejected before anything is instantiated or emitted.
+    if (isa<CXXConstructorDecl, CXXDestructorDecl>(FD))
+      return INTEROP_RETURN(UsageError::InvalidArgument);
     // A deleted function has no code, nor its symbol.
     if (FD->isDeleted())
       return INTEROP_RETURN(UsageError::Deleted);
@@ -3678,13 +3682,8 @@ Result<void*, Error> GetFunctionAddress(FuncRef method) {
     }
     // The emission also fails for what earlier input left behind; the
     // function can still be there.
-    // A constructor or a destructor has several, for complete and base
-    // objects.
-    Result<void*, Error> Address =
-        isa<CXXConstructorDecl, CXXDestructorDecl>(FD)
-            ? Result<void*, Error>(UsageError::InvalidArgument)
-            : AddressOfSymbol(getInterp(), MangledName(FD),
-                              /*MissingIsNotFound=*/false);
+    Result<void*, Error> Address = AddressOfSymbol(getInterp(), MangledName(FD),
+                                                   /*MissingIsNotFound=*/false);
     if (!Address && CodeGenErr)
       return INTEROP_RETURN(std::move(CodeGenErr));
     // Unless both failed, a failed emission was of earlier input and the

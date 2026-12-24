@@ -131,7 +131,9 @@ changes that a caller sees:
   constructor that needs arguments, and an inherited constructor that would
   be called as a default constructor, which constructed nothing; an abstract
   class with the new `UsageError::Abstract`.
-- `GetFunctionAddress` of a name of no symbol is `LookupError::NotFound`.
+- `GetFunctionAddress` refuses constructors and destructors before it
+  instantiates or emits anything; a name of no symbol is
+  `LookupError::NotFound`.
 - `IsComplete` instantiates a class template specialization, as `SizeOf`
   does; one that does not instantiate is not complete. `GetNumBases` and
   `GetBaseClass` instantiate one the same way, implicitly, instead of as an
