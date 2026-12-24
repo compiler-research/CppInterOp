@@ -520,6 +520,13 @@ if(CPPINTEROP_INSTALL)
     PATTERN "CMakeFiles" EXCLUDE
     PATTERN "*.inc"
     )
+
+  # Part of the library component, so that install-CppInterOp ships the
+  # notices of the LLVM code linked into the library.
+  install(FILES LICENSE.txt
+    DESTINATION ${CMAKE_INSTALL_DATAROOTDIR}/doc/CppInterOp
+    COMPONENT CppInterOp
+    )
 endif()
 add_definitions( -D_GNU_SOURCE )
 
