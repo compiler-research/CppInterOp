@@ -955,6 +955,88 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, Interpreter_GetLanguageStandardGNU) {
             Cpp::InterpreterLanguageStandard::gnucxx17);
 }
 
+TYPED_TEST(CPPINTEROP_TEST_MODE, Interpreter_GetLanguageName) {
+  using Lang = Cpp::InterpreterLanguage;
+  EXPECT_STREQ(Cpp::GetLanguageName(Lang::Unknown), "Unknown");
+  EXPECT_STREQ(Cpp::GetLanguageName(Lang::Asm), "Asm");
+  EXPECT_STREQ(Cpp::GetLanguageName(Lang::CIR), "CIR");
+  EXPECT_STREQ(Cpp::GetLanguageName(Lang::LLVM_IR), "LLVM_IR");
+  EXPECT_STREQ(Cpp::GetLanguageName(Lang::C), "C");
+  EXPECT_STREQ(Cpp::GetLanguageName(Lang::CPlusPlus), "C++");
+  EXPECT_STREQ(Cpp::GetLanguageName(Lang::ObjC), "ObjC");
+  EXPECT_STREQ(Cpp::GetLanguageName(Lang::ObjCPlusPlus), "ObjC++");
+  EXPECT_STREQ(Cpp::GetLanguageName(Lang::OpenCL), "OpenCL");
+  EXPECT_STREQ(Cpp::GetLanguageName(Lang::OpenCLCXX), "OpenCLCXX");
+  EXPECT_STREQ(Cpp::GetLanguageName(Lang::CUDA), "CUDA");
+  EXPECT_STREQ(Cpp::GetLanguageName(Lang::HIP), "HIP");
+  EXPECT_STREQ(Cpp::GetLanguageName(Lang::HLSL), "HLSL");
+  EXPECT_STREQ(Cpp::GetLanguageName(static_cast<Lang>(0xFF)), "unknown");
+
+  TestFixture::CreateInterpreter();
+  EXPECT_STREQ(Cpp::GetLanguageName(Cpp::GetLanguage(nullptr)), "C++");
+
+  TestFixture::CreateInterpreter({"-xc", "-std=c99"});
+  EXPECT_STREQ(Cpp::GetLanguageName(Cpp::GetLanguage(nullptr)), "C");
+}
+
+TYPED_TEST(CPPINTEROP_TEST_MODE, Interpreter_GetLanguageStandardName) {
+  using Std = Cpp::InterpreterLanguageStandard;
+  EXPECT_STREQ(Cpp::GetLanguageStandardName(Std::c89), "c89");
+  EXPECT_STREQ(Cpp::GetLanguageStandardName(Std::c94), "c94");
+  EXPECT_STREQ(Cpp::GetLanguageStandardName(Std::gnu89), "gnu89");
+  EXPECT_STREQ(Cpp::GetLanguageStandardName(Std::c99), "c99");
+  EXPECT_STREQ(Cpp::GetLanguageStandardName(Std::gnu99), "gnu99");
+  EXPECT_STREQ(Cpp::GetLanguageStandardName(Std::c11), "c11");
+  EXPECT_STREQ(Cpp::GetLanguageStandardName(Std::gnu11), "gnu11");
+  EXPECT_STREQ(Cpp::GetLanguageStandardName(Std::c17), "c17");
+  EXPECT_STREQ(Cpp::GetLanguageStandardName(Std::gnu17), "gnu17");
+  EXPECT_STREQ(Cpp::GetLanguageStandardName(Std::c23), "c23");
+  EXPECT_STREQ(Cpp::GetLanguageStandardName(Std::gnu23), "gnu23");
+  EXPECT_STREQ(Cpp::GetLanguageStandardName(Std::c2y), "c2y");
+  EXPECT_STREQ(Cpp::GetLanguageStandardName(Std::gnu2y), "gnu2y");
+  EXPECT_STREQ(Cpp::GetLanguageStandardName(Std::cxx98), "cxx98");
+  EXPECT_STREQ(Cpp::GetLanguageStandardName(Std::gnucxx98), "gnucxx98");
+  EXPECT_STREQ(Cpp::GetLanguageStandardName(Std::cxx11), "cxx11");
+  EXPECT_STREQ(Cpp::GetLanguageStandardName(Std::gnucxx11), "gnucxx11");
+  EXPECT_STREQ(Cpp::GetLanguageStandardName(Std::cxx14), "cxx14");
+  EXPECT_STREQ(Cpp::GetLanguageStandardName(Std::gnucxx14), "gnucxx14");
+  EXPECT_STREQ(Cpp::GetLanguageStandardName(Std::cxx17), "cxx17");
+  EXPECT_STREQ(Cpp::GetLanguageStandardName(Std::gnucxx17), "gnucxx17");
+  EXPECT_STREQ(Cpp::GetLanguageStandardName(Std::cxx20), "cxx20");
+  EXPECT_STREQ(Cpp::GetLanguageStandardName(Std::gnucxx20), "gnucxx20");
+  EXPECT_STREQ(Cpp::GetLanguageStandardName(Std::cxx23), "cxx23");
+  EXPECT_STREQ(Cpp::GetLanguageStandardName(Std::gnucxx23), "gnucxx23");
+  EXPECT_STREQ(Cpp::GetLanguageStandardName(Std::cxx26), "cxx26");
+  EXPECT_STREQ(Cpp::GetLanguageStandardName(Std::gnucxx26), "gnucxx26");
+  EXPECT_STREQ(Cpp::GetLanguageStandardName(Std::opencl10), "opencl10");
+  EXPECT_STREQ(Cpp::GetLanguageStandardName(Std::opencl11), "opencl11");
+  EXPECT_STREQ(Cpp::GetLanguageStandardName(Std::opencl12), "opencl12");
+  EXPECT_STREQ(Cpp::GetLanguageStandardName(Std::opencl20), "opencl20");
+  EXPECT_STREQ(Cpp::GetLanguageStandardName(Std::opencl30), "opencl30");
+  EXPECT_STREQ(Cpp::GetLanguageStandardName(Std::openclcpp10), "openclcpp10");
+  EXPECT_STREQ(Cpp::GetLanguageStandardName(Std::openclcpp2021),
+               "openclcpp2021");
+  EXPECT_STREQ(Cpp::GetLanguageStandardName(Std::hlsl), "hlsl");
+  EXPECT_STREQ(Cpp::GetLanguageStandardName(Std::hlsl2015), "hlsl2015");
+  EXPECT_STREQ(Cpp::GetLanguageStandardName(Std::hlsl2016), "hlsl2016");
+  EXPECT_STREQ(Cpp::GetLanguageStandardName(Std::hlsl2017), "hlsl2017");
+  EXPECT_STREQ(Cpp::GetLanguageStandardName(Std::hlsl2018), "hlsl2018");
+  EXPECT_STREQ(Cpp::GetLanguageStandardName(Std::hlsl2021), "hlsl2021");
+  EXPECT_STREQ(Cpp::GetLanguageStandardName(Std::hlsl202x), "hlsl202x");
+  EXPECT_STREQ(Cpp::GetLanguageStandardName(Std::hlsl202y), "hlsl202y");
+  EXPECT_STREQ(Cpp::GetLanguageStandardName(Std::lang_unspecified),
+               "lang_unspecified");
+  EXPECT_STREQ(Cpp::GetLanguageStandardName(static_cast<Std>(0xFF)), "unknown");
+
+  TestFixture::CreateInterpreter({"-std=c++20"});
+  EXPECT_STREQ(Cpp::GetLanguageStandardName(Cpp::GetLanguageStandard(nullptr)),
+               "cxx20");
+
+  TestFixture::CreateInterpreter({"-xc", "-std=c17"});
+  EXPECT_STREQ(Cpp::GetLanguageStandardName(Cpp::GetLanguageStandard(nullptr)),
+               "c17");
+}
+
 TYPED_TEST(CPPINTEROP_TEST_MODE, Interpreter_ExternalInterpreter) {
   // UseExternalInterpreter must refuse while an interpreter is registered.
   TestFixture::CreateInterpreter();

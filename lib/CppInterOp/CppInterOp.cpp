@@ -6075,6 +6075,143 @@ InterpreterLanguageStandard GetLanguageStandard(InterpRef I /*=nullptr*/) {
   return INTEROP_RETURN(langStandard);
 }
 
+static const char* getLanguageNameImpl(InterpreterLanguage Lang) {
+  switch (Lang) {
+  case InterpreterLanguage::Unknown:
+    return "Unknown";
+  case InterpreterLanguage::Asm:
+    return "Asm";
+  case InterpreterLanguage::CIR:
+    return "CIR";
+  case InterpreterLanguage::LLVM_IR:
+    return "LLVM_IR";
+  case InterpreterLanguage::C:
+    return "C";
+  case InterpreterLanguage::CPlusPlus:
+    return "C++";
+  case InterpreterLanguage::ObjC:
+    return "ObjC";
+  case InterpreterLanguage::ObjCPlusPlus:
+    return "ObjC++";
+  case InterpreterLanguage::OpenCL:
+    return "OpenCL";
+  case InterpreterLanguage::OpenCLCXX:
+    return "OpenCLCXX";
+  case InterpreterLanguage::CUDA:
+    return "CUDA";
+  case InterpreterLanguage::HIP:
+    return "HIP";
+  case InterpreterLanguage::HLSL:
+    return "HLSL";
+  }
+  return "unknown";
+}
+
+const char* GetLanguageName(InterpreterLanguage Lang) {
+  INTEROP_TRACE(Lang);
+  const char* Name = getLanguageNameImpl(Lang);
+  return INTEROP_RETURN(Name);
+}
+
+static const char*
+getLanguageStandardNameImpl(InterpreterLanguageStandard Std) {
+  switch (Std) {
+  case InterpreterLanguageStandard::c89:
+    return "c89";
+  case InterpreterLanguageStandard::c94:
+    return "c94";
+  case InterpreterLanguageStandard::gnu89:
+    return "gnu89";
+  case InterpreterLanguageStandard::c99:
+    return "c99";
+  case InterpreterLanguageStandard::gnu99:
+    return "gnu99";
+  case InterpreterLanguageStandard::c11:
+    return "c11";
+  case InterpreterLanguageStandard::gnu11:
+    return "gnu11";
+  case InterpreterLanguageStandard::c17:
+    return "c17";
+  case InterpreterLanguageStandard::gnu17:
+    return "gnu17";
+  case InterpreterLanguageStandard::c23:
+    return "c23";
+  case InterpreterLanguageStandard::gnu23:
+    return "gnu23";
+  case InterpreterLanguageStandard::c2y:
+    return "c2y";
+  case InterpreterLanguageStandard::gnu2y:
+    return "gnu2y";
+  case InterpreterLanguageStandard::cxx98:
+    return "cxx98";
+  case InterpreterLanguageStandard::gnucxx98:
+    return "gnucxx98";
+  case InterpreterLanguageStandard::cxx11:
+    return "cxx11";
+  case InterpreterLanguageStandard::gnucxx11:
+    return "gnucxx11";
+  case InterpreterLanguageStandard::cxx14:
+    return "cxx14";
+  case InterpreterLanguageStandard::gnucxx14:
+    return "gnucxx14";
+  case InterpreterLanguageStandard::cxx17:
+    return "cxx17";
+  case InterpreterLanguageStandard::gnucxx17:
+    return "gnucxx17";
+  case InterpreterLanguageStandard::cxx20:
+    return "cxx20";
+  case InterpreterLanguageStandard::gnucxx20:
+    return "gnucxx20";
+  case InterpreterLanguageStandard::cxx23:
+    return "cxx23";
+  case InterpreterLanguageStandard::gnucxx23:
+    return "gnucxx23";
+  case InterpreterLanguageStandard::cxx26:
+    return "cxx26";
+  case InterpreterLanguageStandard::gnucxx26:
+    return "gnucxx26";
+  case InterpreterLanguageStandard::opencl10:
+    return "opencl10";
+  case InterpreterLanguageStandard::opencl11:
+    return "opencl11";
+  case InterpreterLanguageStandard::opencl12:
+    return "opencl12";
+  case InterpreterLanguageStandard::opencl20:
+    return "opencl20";
+  case InterpreterLanguageStandard::opencl30:
+    return "opencl30";
+  case InterpreterLanguageStandard::openclcpp10:
+    return "openclcpp10";
+  case InterpreterLanguageStandard::openclcpp2021:
+    return "openclcpp2021";
+  case InterpreterLanguageStandard::hlsl:
+    return "hlsl";
+  case InterpreterLanguageStandard::hlsl2015:
+    return "hlsl2015";
+  case InterpreterLanguageStandard::hlsl2016:
+    return "hlsl2016";
+  case InterpreterLanguageStandard::hlsl2017:
+    return "hlsl2017";
+  case InterpreterLanguageStandard::hlsl2018:
+    return "hlsl2018";
+  case InterpreterLanguageStandard::hlsl2021:
+    return "hlsl2021";
+  case InterpreterLanguageStandard::hlsl202x:
+    return "hlsl202x";
+  case InterpreterLanguageStandard::hlsl202y:
+    return "hlsl202y";
+  case InterpreterLanguageStandard::lang_unspecified:
+    return "lang_unspecified";
+  }
+  return "unknown";
+}
+
+const char* GetLanguageStandardName(InterpreterLanguageStandard Std) {
+  INTEROP_TRACE(Std);
+  const char* Name = getLanguageStandardNameImpl(Std);
+  return INTEROP_RETURN(Name);
+}
+
 void AddSearchPath(const char* dir, bool isUser, bool prepend) {
   INTEROP_TRACE(dir, isUser, prepend);
   getInterp().getDynamicLibraryManager()->addSearchPath(dir, isUser, prepend);
