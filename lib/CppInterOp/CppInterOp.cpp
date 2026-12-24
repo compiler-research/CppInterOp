@@ -376,9 +376,9 @@ InterpRef GetInterpreter() {
 
 Result<void> UseExternalInterpreter(InterpRef I) {
   INTEROP_TRACE(I);
-  if (!I)
+  // Not while another interpreter is registered.
+  if (!I || !GetInterpreters(false).empty())
     return INTEROP_RETURN(UsageError::InvalidArgument);
-  assert(GetInterpreters(false).empty() && "sInterpreter already in use!");
   SkipShutDown = true;
 #ifdef CPPINTEROP_USE_CLING
   RegisterInterpreter(unwrap<compat::Interpreter>(I), /*Owned=*/false,

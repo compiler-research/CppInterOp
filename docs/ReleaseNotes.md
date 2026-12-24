@@ -126,6 +126,7 @@ changes that a caller sees:
   null, also for a name with several declarations, and prints nothing.
 - `MakeFunctionCallable` returns why there is no wrapper instead of printing
   it: a wrapper that does not compile is a `CompileError`.
+- `UseExternalInterpreter` refuses a second interpreter.
 - `GetFunctionAddress` of a name of no symbol is `LookupError::NotFound`.
 - `IsComplete` instantiates a class template specialization, as `SizeOf`
   does; one that does not instantiate is not complete. `GetNumBases` and

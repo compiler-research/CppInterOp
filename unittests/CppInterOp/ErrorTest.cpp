@@ -26,6 +26,9 @@
 #include "clang/Basic/Diagnostic.h"
 #include "clang/Basic/Specifiers.h"
 #include "clang/Frontend/CompilerInstance.h"
+#ifndef CPPINTEROP_USE_CLING
+#include "clang/Interpreter/Interpreter.h"
+#endif
 
 #include "llvm/ExecutionEngine/Orc/Core.h"
 #include "llvm/ExecutionEngine/Orc/LLJIT.h"
@@ -1845,6 +1848,17 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, ErrorKinds_InterpreterManagement) {
   EXPECT_TRUE(Cpp::ActivateInterpreter(Untracked).reason() ==
               Cpp::UsageError::InvalidArgument);
   EXPECT_TRUE(Cpp::DeleteInterpreter(Untracked).reason() ==
+              Cpp::UsageError::InvalidArgument);
+  // Not while another interpreter is registered. What a host passes is its
+  // own interpreter: with clang-repl a clang::Interpreter, here the one that
+  // the current interpreter wraps.
+#ifdef CPPINTEROP_USE_CLING
+  Cpp::InterpRef Host = Current;
+#else
+  clang::Interpreter& Inner = *static_cast<compat::Interpreter*>(Current.data);
+  Cpp::InterpRef Host{static_cast<void*>(&Inner)};
+#endif
+  EXPECT_TRUE(Cpp::UseExternalInterpreter(Host).reason() ==
               Cpp::UsageError::InvalidArgument);
   EXPECT_TRUE(Cpp::UseExternalInterpreter(nullptr).reason() ==
               Cpp::UsageError::InvalidArgument);

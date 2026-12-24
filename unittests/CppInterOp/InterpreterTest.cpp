@@ -1295,15 +1295,21 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, Interpreter_ExternalInterpreter) {
 
   EXPECT_NE(ExtInterp, nullptr);
 
-#if !defined(NDEBUG) && GTEST_HAS_DEATH_TEST
-#ifndef _WIN32 // Windows seems to fail to die...
-  EXPECT_DEATH(Cpp::UseExternalInterpreter(ExtInterp).ignore(),
-               "sInterpreter already in use!");
-#endif // _WIN32
-#endif
+  EXPECT_TRUE(Cpp::UseExternalInterpreter(ExtInterp).reason() ==
+              Cpp::UsageError::InvalidArgument);
   EXPECT_TRUE(Cpp::UseExternalInterpreter(nullptr).reason() ==
               Cpp::UsageError::InvalidArgument);
   EXPECT_TRUE(Cpp::GetInterpreter()) << "External Interpreter not set";
+
+  // Once there is no other interpreter, the host's is the one in use.
+  while (Cpp::GetInterpreter())
+    ASSERT_TRUE(Cpp::DeleteInterpreter().ok());
+  // With none left, there is nothing to delete.
+  EXPECT_TRUE(Cpp::DeleteInterpreter().reason() ==
+              Cpp::UsageError::InvalidArgument);
+  EXPECT_TRUE(Cpp::UseExternalInterpreter(ExtInterp).ok());
+  EXPECT_TRUE(Cpp::GetInterpreter());
+  EXPECT_TRUE(Cpp::DeleteInterpreter(ExtInterp).ok());
 
 #ifndef CPPINTEROP_USE_CLING
   // Skip Interpreter destruction: the teardown-order bug tracked in

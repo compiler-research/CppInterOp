@@ -2313,7 +2313,8 @@ without the setup that CreateInterpreter adds (among others output
 redirection, out-of-process execution, device compilation and the runtime
 declarations).}];
   let Errors = [
-    Returns<UsageError, "InvalidArgument if I is null">];
+    Returns<UsageError, "InvalidArgument if I is null or there is already an "
+                        "interpreter">];
   let ReturnType = "Result<void>";
   let NoCWrapper = true;
   let Args = [Arg<"InterpRef", "I">];
