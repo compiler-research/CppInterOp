@@ -26,7 +26,6 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
-#include <filesystem>
 #include <iostream>
 #include <memory>
 #include <string>
@@ -180,17 +179,16 @@ private:
 
   void start() {
     flushAll();
-    std::string Path = (std::filesystem::temp_directory_path() /
-                        ("cppinterop-test-output-" + std::to_string(getpid()) +
-                         "-" + std::to_string(++Count)))
-                           .string();
-    // open() is variadic in POSIX.
+    // Removed when closed: nothing is left behind if the test crashes.
+    std::FILE* F = std::tmpfile();
+    if (!F)
+      return;
+    // fcntl() is variadic in POSIX.
     // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg)
-    Fd = open(Path.c_str(), O_RDWR | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+    Fd = fcntl(fileno(F), F_DUPFD_CLOEXEC, 0);
+    std::fclose(F);
     if (Fd < 0)
       return;
-    // Unlinked while open: nothing is left behind if the test crashes.
-    unlink(Path.c_str());
     Capture& C = capture();
     C.SavedOut = dup(1);
     C.SavedErr = dup(2);
@@ -233,7 +231,6 @@ private:
   std::unique_ptr<testing::TestEventListener> Printer;
   std::vector<std::string> Printed;
   int Fd = -1;
-  unsigned Count = 0;
 };
 
 // gtest_main owns main(), so install the listener from an environment, which
