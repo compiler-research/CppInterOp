@@ -164,13 +164,16 @@ jobs:
         lcov --remove coverage.info  '${{ github.workspace }}/build/*' --ignore-errors unused "${LCOV_ARGS[@]}" --output-file coverage.info
         # output coverage data for debugging (optional)
         lcov --list coverage.info "${LCOV_ARGS[@]}"
-        rm -rf ./build/
 
     - name: Upload to codecov.io
       if: ${{ success() && (matrix.coverage == true) }}
       uses: codecov/codecov-action@v5
       with:
         files: ./coverage.info
+        # Only the report above: build/ stays for the observes check, where
+        # the uploader's search and gcov plugin would find more to send.
+        disable_search: true
+        plugins: noop
         fail_ci_if_error: true
         verbose: true
         token: ${{ secrets.CODECOV_TOKEN }}
@@ -238,6 +241,14 @@ jobs:
       uses: mxschmitt/action-tmate@v3
       # When debugging increase to a suitable value!
       timeout-minutes: 30
+
+    # The coverage rows keep build/ for the observes check; the self-hosted
+    # one is short of disk, so it goes once nothing else needs it. always(),
+    # not !cancelled(): a newer push cancels the run, and that is when the
+    # build would otherwise stay.
+    - name: Remove the coverage build
+      if: ${{ always() && matrix.coverage == true }}
+      run: rm -rf build
 
   # GitHub cancels a hosted macOS job it cannot place after 15 to 42
   # minutes, which fails the run. While it does, the macOS rows go to the
