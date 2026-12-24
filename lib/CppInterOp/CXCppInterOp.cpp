@@ -8,6 +8,7 @@
 #include "CppInterOp/CXCppInterOp.h"
 #include "Unwrap.h"
 #include "CppInterOp/CppInterOp.h"
+#include "CppInterOp/CppInterOpTypes.h"
 
 #include "Compatibility.h"
 #ifndef CPPINTEROP_USE_CLING
@@ -17,56 +18,34 @@
 #include "llvm/ADT/StringRef.h"
 #include "llvm/Support/raw_ostream.h"
 
+#include <cstdint>
 #include <cstdlib>
 #include <cstring>
 #include <string>
 #include <vector>
 
-#if defined(__has_feature)
-#if __has_feature(memory_sanitizer)
-#include <sanitizer/msan_interface.h>
-#define CPPINTEROP_MSAN_UNPOISON_VALUE(v) __msan_unpoison(&(v), sizeof(v))
-#else
-#define CPPINTEROP_MSAN_UNPOISON_VALUE(v) ((void)0)
-#endif
-#else
-#define CPPINTEROP_MSAN_UNPOISON_VALUE(v) ((void)0)
-#endif
+extern "C" {
 
-namespace Cpp {
-
-// Legacy C-ABI overload of Cpp::Evaluate. The Box-returning overload in
-// CppInterOp.cpp cannot cross the C boundary; bindings that go through
-// the generated cppinterop_Evaluate_intptr wrapper (e.g. cppyy) land
-// here instead.
-intptr_t Evaluate(const char* code, bool* HadError) {
-  auto* I = unwrap<compat::Interpreter>(GetInterpreter());
-  compat::Value V;
-
+// The value of code as an integer, for C, which has no Box: HadError, if
+// given, is set if it fails or has no value. Prints the message of the
+// error.
+CPPINTEROP_API intptr_t cppinterop_Evaluate(const char* code, bool* HadError) {
   if (HadError)
     *HadError = false;
-
-  auto res = I->evaluate(code, V);
-  CPPINTEROP_MSAN_UNPOISON_VALUE(V);
-  if (res != 0 || !V.hasValue()) {
+  const auto R = Cpp::Evaluate(code);
+  if (!R.ok())
+    llvm::errs() << R.message() << '\n';
+  if (!R.ok() || R->getKind() == Cpp::Box::K_Unspecified) {
     if (HadError)
       *HadError = true;
-    // FIXME: Make this return llvm::Expected.
     // All bits set: ~0UL has only 32 of them on LLP64 (Win64).
     return ~intptr_t{0};
   }
-
-  return compat::convertTo<intptr_t>(V);
-}
-
-} // namespace Cpp
-
-extern "C" {
-
-// C-ABI bridge for the intptr_t Cpp::Evaluate overload above. The Box-
-// returning overload generated from CppInterOp.td is C++-only.
-CPPINTEROP_API intptr_t cppinterop_Evaluate(const char* code, bool* HadError) {
-  return Cpp::Evaluate(code, HadError);
+  // A pointer or an address converts as its bits. Evaluate unpoisons the
+  // value for MSan.
+  if (const compat::Value* V = Cpp::BoxPayload::valueOf(*R))
+    return compat::convertTo<intptr_t>(*V);
+  return R->convertTo<intptr_t>();
 }
 
 // True on success, as before Cpp::LoadLibrary returned a Result.

@@ -642,17 +642,9 @@ public:
     return Execute(*PTUOrErr);
   }
 
+  /// The clang-repl twin of cling's evaluate().
   llvm::Error evaluateOrError(const std::string& input, clang::Value& V) {
     return ParseAndExecute(input, &V);
-  }
-
-  CompilationResult evaluate(const std::string& input, clang::Value& V) {
-    if (auto Err = ParseAndExecute(input, &V)) {
-      llvm::logAllUnhandledErrors(std::move(Err), llvm::errs(),
-                                  "Failed to execute via ::evaluate:");
-      return Interpreter::kFailure;
-    }
-    return Interpreter::kSuccess;
   }
 
   /// \p OutErr is why ParseAndExecute failed, or why the symbol of the

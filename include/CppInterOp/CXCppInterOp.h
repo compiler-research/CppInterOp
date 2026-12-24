@@ -30,10 +30,10 @@ extern "C" {
 
 // --- Hand-written wrappers (see lib/CppInterOp/CXCppInterOp.cpp) ---
 
-/// C-ABI overload of Cpp::Evaluate. Returns the execution result as
-/// a raw \c intptr_t bit pattern; on parse error or no-value-after-
-/// success writes \c true to \c *HadError (if non-null) and returns
-/// \c -1 (all bits set). The Box-returning C++ overload is marked NoCWrapper.
+/// C wrapper of Cpp::Evaluate. Returns the execution result as a raw
+/// \c intptr_t bit pattern; on an error or no value after success writes
+/// \c true to \c *HadError (if non-null) and returns \c -1 (all bits set).
+/// Prints the message of an error to stderr.
 CPPINTEROP_API intptr_t cppinterop_Evaluate(const char* code, bool* HadError);
 
 /// Returns the templated method scopes inside \c parent matching

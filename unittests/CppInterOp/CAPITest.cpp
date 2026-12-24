@@ -263,15 +263,29 @@ TYPED_TEST(CppInterOpTest, CAPI_Evaluate) {
   // Null HadError pointer is documented as supported.
   EXPECT_EQ(cppinterop_Evaluate("7 * 6", nullptr), 42);
 
+  // A pointer, as the address that it holds.
+  ASSERT_TRUE(Cpp::Declare("int capi_eval_g = 5;").ok());
+  had_error = true;
+  EXPECT_EQ(cppinterop_Evaluate("&capi_eval_g", &had_error),
+            static_cast<intptr_t>(VALUE_OF(Cpp::GetVariableOffset(
+                VALUE_OF(Cpp::GetNamed("capi_eval_g"))))));
+  EXPECT_FALSE(had_error);
+
   // Error path: function writes true to HadError and returns -1, all bits
-  // of intptr_t set also where long has 32 bits (LLP64).
-  // Use a no-Value-after-success snippet (pure declaration) instead of
-  // `#error`; both hit the `!V.hasValue()` arm in CXCppInterOp.cpp's
-  // legacy Evaluate, but `#error` emits clang diagnostics that MSBuild's
-  // error-regex flags as a compile failure on the Windows CI runner.
+  // of intptr_t set also where long has 32 bits (LLP64), for code that has
+  // no value.
   had_error = false;
   EXPECT_EQ(cppinterop_Evaluate("class CAPIEvalNoValue {};", &had_error), -1);
   EXPECT_TRUE(had_error);
+
+  // And for code that fails, whose error it prints. Captured: MSBuild's
+  // error-regex takes Clang's diagnostics on stderr for a compile failure.
+  had_error = false;
+  testing::internal::CaptureStderr();
+  EXPECT_EQ(cppinterop_Evaluate("capi_eval_undeclared", &had_error), -1);
+  std::string Err = testing::internal::GetCapturedStderr();
+  EXPECT_TRUE(had_error);
+  EXPECT_NE(Err.find("capi_eval_undeclared"), std::string::npos) << Err;
 }
 
 TYPED_TEST(CppInterOpTest, CAPI_CollectionReturn) {

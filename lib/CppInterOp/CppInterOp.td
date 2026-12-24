@@ -229,10 +229,8 @@ def Evaluate : CppInterOpAPI {
   let Class = Generation;
 }
 
-// NOTE: The legacy C-ABI overload `intptr_t Evaluate(const char*, bool*)`
-// and its matching C wrapper `cppinterop_Evaluate` live hand-written in
-// CXCppInterOp.cpp / CppInterOp.h (look for "C-ABI"). They are not
-// declared here because tablegen does not need to know about them.
+// NOTE: cppinterop_Evaluate, which returns an integer for C, lives
+// hand-written in CXCppInterOp.cpp: a Box cannot cross the C boundary.
 
 // --- Scope / type queries ---
 
