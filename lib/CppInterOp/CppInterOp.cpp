@@ -6184,8 +6184,7 @@ int Process(const char* code) {
 // doesn't list (`__int128`, `_BitInt`, `_Float16`, ...), so by the time
 // we get here QT is non-null and BT->getKind() is one of the enumerated
 // arms. Records, pointers and references fall through to K_PtrOrObj.
-// See memory/clang_value_wide_types_gap.md for the upstream follow-up
-// that would broaden Value's coverage.
+// Supporting the wider types needs clang::Value to cover them upstream.
 static Cpp::Box::Kind classifyByQualType(clang::QualType QT) {
   if (const auto* BT = QT->getAs<clang::BuiltinType>()) {
     switch (BT->getKind()) {
