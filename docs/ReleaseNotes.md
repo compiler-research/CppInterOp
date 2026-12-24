@@ -187,10 +187,11 @@ changes that a caller sees:
 - `MakeVTableOverlay` refuses the destructor, a method of a base behind
   another vptr and an override in a class derived from `base`, which have no
   slot of their own in the vtable it overlays, and a class with more than
-  one vptr, also through the bases of a base, in either ABI. A covariant
-  override with a slot of its own, which calls through a base do not reach,
-  and a method whose final overrider in `base` is one, whose slot calls
-  through the class do not reach, are `UsageError::Unsupported`.
+  one vptr, also through the bases of a base, in either ABI; it accepts a
+  method that a using-declaration names. A covariant override with a slot
+  of its own, which calls through a base do not reach, and a method whose
+  final overrider in `base` is one, whose slot calls through the class do
+  not reach, are `UsageError::Unsupported`.
 
 ## Introspection
 

@@ -3839,7 +3839,8 @@ static bool overridesThroughAnotherSlot(const CXXMethodDecl* MD,
 // the destructor is virtual) and Microsoft (single deleting-dtor slot).
 static int virtualMethodSlot(ConstFuncRef method, const CXXRecordDecl* RD,
                              ASTContext& C) {
-  const auto* MD = llvm::dyn_cast_or_null<CXXMethodDecl>(unwrap<Decl>(method));
+  const auto* MD = llvm::dyn_cast_or_null<CXXMethodDecl>(
+      UnwrapUsingShadowToFunction(unwrap<Decl>(method)));
   // The destructor has a slot per kind of destruction; the overlay hooks it
   // through on_destroy.
   if (!MD || !MD->isVirtual() || isa<CXXDestructorDecl>(MD) ||

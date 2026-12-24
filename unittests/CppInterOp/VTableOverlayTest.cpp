@@ -425,6 +425,26 @@ TEST(VTableOverlay, OverrideOfAMethodBehindAnotherVPtr) {
   EXPECT_TRUE(Cpp::Destruct(d, D).ok());
 }
 
+// A method that a using-declaration brings into the class has the slot of the
+// method it names.
+TEST(VTableOverlay, UsingDeclarationOfAMethod) {
+  DeclareBase();
+  ASSERT_TRUE(
+      Cpp::Declare("struct OvUsing : OverlayB { using OverlayB::beta; };")
+          .ok());
+  Cpp::DeclRef U = VALUE_OF(Cpp::GetNamed("OvUsing"));
+  void* u = VALUE_OF(Cpp::Construct(U)).data;
+  ASSERT_NE(u, nullptr);
+  Cpp::ConstFuncRef beta = FindMethod(U, "beta");
+  ASSERT_TRUE(beta);
+  auto ov = VALUE_OF(
+      Cpp::MakeUniqueVTableOverlay(u, U, {{beta, MethodAddr(&Repl::negate)}}));
+  ASSERT_TRUE(ov);
+  EXPECT_EQ(call_slot(u, kBeta, 5), -5);
+  ov.reset();
+  EXPECT_TRUE(Cpp::Destruct(u, U).ok());
+}
+
 // Sibling instance of the same type is unaffected when another instance is
 // overlaid -- proves per-instance scope of the vptr swap (not per-class).
 TEST(VTableOverlay, OverlayIsPerInstance) {
