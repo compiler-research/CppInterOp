@@ -118,8 +118,12 @@ struct InterpreterInfo {
   // Store the list of builtin types.
   llvm::StringMap<clang::QualType> BuiltinMap;
   // Per-interpreter wrapper caches. Keyed on AST nodes that belong to this
-  // interpreter, so the caches must be destroyed together with it.
-  llvm::DenseMap<const clang::FunctionDecl*, void*> WrapperStore;
+  // interpreter, so the caches must be destroyed together with it. A
+  // function's wrapper is kept as the JitCall that MakeFunctionCallable
+  // returns, under the function or, for a constructor inherited through a
+  // using-declaration, under that declaration; Undo drops them, as it may
+  // drop the code of the wrappers.
+  llvm::DenseMap<const clang::Decl*, JitCall> WrapperStore;
   llvm::DenseMap<const clang::Decl*, void*> DtorWrapperStore;
   // Constant-array initializers materialized by GetVariableOffset, keyed on
   // the AST node so each variable is laid out once (stable address per

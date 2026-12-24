@@ -2338,7 +2338,8 @@ declarations).}];
 def MakeFunctionCallable : CppInterOpAPI {
   let Doc = [{Creates a trampoline function by using the interpreter and returns a
 uniform interface to call it from compiled code. The body of an implicit
-instantiation is instantiated first.}];
+instantiation is instantiated first. Until an Undo, the same function gives
+the same JitCall.}];
   let Errors = [
     Returns<UsageError, "InvalidArgument if func is null or not a function "
                         "(also the function of a template); Deleted for a "

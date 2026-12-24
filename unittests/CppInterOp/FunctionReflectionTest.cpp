@@ -395,8 +395,18 @@ TYPED_TEST(CPPINTEROP_TEST_MODE,
   CopyCall.Invoke(&object, {args2.data(), 1});
   EXPECT_FALSE(object);
 
+  // The constructor that inherits it is kept: the next call finds it.
+  Cpp::JitCall IntAgain = VALUE_OF(Cpp::MakeFunctionCallable(IntShadow));
+  ASSERT_EQ(IntAgain.getKind(), Cpp::JitCall::kConstructorCall);
+  object = nullptr;
+  IntAgain.Invoke(&object, {args1.data(), 1});
+  ASSERT_TRUE(object);
+  EXPECT_EQ(*MemCtors, 3);
+  EXPECT_TRUE(Cpp::Destruct(object, DerivedScope).ok());
+  EXPECT_EQ(*Dtors, 3);
+
   EXPECT_TRUE(Cpp::Destruct(base, BaseScope).ok());
-  EXPECT_EQ(*Dtors, 2);
+  EXPECT_EQ(*Dtors, 3);
 }
 
 // Construct of a constructor that a using-declaration inherits constructs the
@@ -6155,6 +6165,44 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, FunctionReflection_UndoDropsWrapper) {
   ASSERT_TRUE(Cpp::Undo().ok());
   ASSERT_TRUE(Cpp::GetNamed("undo_twice_marker").ok());
   EXPECT_EQ(Twice(5), 10);
+#endif
+}
+
+// MakeFunctionCallable keeps the JitCall of a wrapper that it makes, and
+// returns it from then on, also after it made the wrapper of another function.
+TYPED_TEST(CPPINTEROP_TEST_MODE, FunctionReflection_KeepsJitCall) {
+#ifdef _WIN32
+  GTEST_SKIP() << "Invoking a wrapper is untried on Windows, as in "
+                  "FunctionReflection_Destruct";
+#endif
+#ifdef __EMSCRIPTEN__
+  GTEST_SKIP() << "Invoking a wrapper is untried on Emscripten, as in "
+                  "FunctionReflection_Destruct";
+#else
+  if (TypeParam::isOutOfProcess)
+    GTEST_SKIP() << "A JitCall calls its wrapper in this process, not in "
+                    "the executor";
+  // A wrapper returns through placement new, which <new> declares.
+  TestFixture::CreateInterpreter({"-include", "new"});
+  ASSERT_TRUE(Cpp::Declare("int kept_twice(int x) { return 2 * x; }"
+                           "int kept_thrice(int x) { return 3 * x; }")
+                  .ok());
+  Cpp::FuncRef Twice{VALUE_OF(Cpp::GetNamed("kept_twice")).data};
+  Cpp::FuncRef Thrice{VALUE_OF(Cpp::GetNamed("kept_thrice")).data};
+  const auto Call = [](Cpp::FuncRef F, int X) {
+    Cpp::JitCall JC = VALUE_OF(Cpp::MakeFunctionCallable(F));
+    EXPECT_TRUE(JC.isValid());
+    EXPECT_EQ(JC.getKind(), Cpp::JitCall::kGenericCall);
+    int R = 0;
+    std::array<void*, 1> Args = {&X};
+    JC.Invoke(&R, {Args.data(), Args.size()});
+    return R;
+  };
+  EXPECT_EQ(Call(Twice, 3), 6);  // makes the wrapper and keeps its JitCall
+  EXPECT_EQ(Call(Twice, 4), 8);  // the kept one
+  EXPECT_EQ(Call(Thrice, 2), 6); // another one, kept next to it
+  EXPECT_EQ(Call(Twice, 5), 10);
+  EXPECT_EQ(Call(Thrice, 3), 9);
 #endif
 }
 

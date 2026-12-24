@@ -5917,17 +5917,11 @@ static Error get_wrapper_code(compat::Interpreter& I, const FunctionDecl* FD,
 
 namespace {
 /// \p Why is why \p FD cannot be wrapped, \p Err why its wrapper does not
-/// compile.
+/// compile. MakeFunctionCallable stores the wrapper with its JitCall.
 JitCall::GenericCall make_wrapper(compat::Interpreter& I,
                                   const FunctionDecl* FD,
                                   bool relaxAccessControl, llvm::Error& Err,
                                   Error& Why) {
-  auto& WrapperStore = getInterpInfo(&I).WrapperStore;
-
-  auto R = WrapperStore.find(FD);
-  if (R != WrapperStore.end())
-    return (JitCall::GenericCall)R->second;
-
   std::string wrapper_name;
   std::string wrapper_code;
 
@@ -5969,8 +5963,6 @@ JitCall::GenericCall make_wrapper(compat::Interpreter& I,
   // What does not compile is in Err, or in the captured diagnostics.
   void* wrapper =
       compile_wrapper(I, wrapper_name, wrapper_code, withAccessControl, Err);
-  if (wrapper)
-    WrapperStore.insert(std::make_pair(FD, wrapper));
   LLVM_DEBUG(dbgs() << "Compiled '" << (wrapper ? "" : "un")
                     << "successfully:\n"
                     << wrapper_code << "'\n");
@@ -6281,27 +6273,30 @@ CPPINTEROP_API Result<JitCall, Error> MakeFunctionCallable(InterpRef I,
   auto* interp = unwrap<compat::Interpreter>(I);
   InterpreterInfo* II = GetInterpInfo(I);
 
-  // Every call of a binding comes through here, so first what is known. An
-  // inherited constructor is stored under another declaration.
-  if (const auto* FD = dyn_cast<FunctionDecl>(D);
-      FD && !isa<ConstructorUsingShadowDecl>(InputD)) {
-    auto Known = II->WrapperStore.find(FD);
-    if (Known != II->WrapperStore.end())
-      return INTEROP_RETURN(JitCallBuilder::make(
-          isa<CXXConstructorDecl>(FD) ? JitCall::kConstructorCall
-                                      : JitCall::kGenericCall,
-          // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
-          reinterpret_cast<JitCall::GenericCall>(Known->second), FD));
-  }
+  // Every call of a binding comes through here, so first what is known. A
+  // constructor inherited through a using-declaration is kept under that
+  // declaration: its JitCall reports the base's constructor, unlike that of
+  // the inheriting constructor itself.
+  const auto* CUSD = dyn_cast<ConstructorUsingShadowDecl>(InputD);
+  const Decl* Key = CUSD ? static_cast<const Decl*>(CUSD) : D;
+  auto Known = II->WrapperStore.find(Key);
+  if (Known != II->WrapperStore.end())
+    return INTEROP_RETURN(Known->second);
+  // A wrapper is stored with its JitCall, which is built once, here.
+  auto Keep = [II, Key](Result<JitCall, Error> JC) {
+    if (JC)
+      II->WrapperStore.try_emplace(Key, *JC);
+    return JC;
+  };
 
   // FIXME: Unify with make_wrapper.
   if (const auto* Dtor = dyn_cast<CXXDestructorDecl>(D)) {
     return INTEROP_RETURN(
-        WrapOrExplain(II, Dtor, [&](llvm::Error& Err, Error&) {
+        Keep(WrapOrExplain(II, Dtor, [&](llvm::Error& Err, Error&) {
           return JitCallBuilder::make(
               JitCall::kDestructorCall,
               make_dtor_wrapper(*interp, Dtor->getParent(), Err), Dtor);
-        }));
+        })));
   }
 
   if (const auto* Ctor = dyn_cast<CXXConstructorDecl>(D)) {
@@ -6309,7 +6304,6 @@ CPPINTEROP_API Result<JitCall, Error> MakeFunctionCallable(InterpRef I,
     // that holds the using-declaration, so wrap that class's inheriting
     // constructor.
     const FunctionDecl* WrapFD = Ctor;
-    const auto* CUSD = dyn_cast<ConstructorUsingShadowDecl>(InputD);
     if (CUSD && !Ctor->isDeleted()) {
       compat::SynthesizingCodeRAII RAII(interp);
       WrapFD = interp->getCI()->getSema().findInheritingConstructor(
@@ -6318,24 +6312,24 @@ CPPINTEROP_API Result<JitCall, Error> MakeFunctionCallable(InterpRef I,
     }
     assert(WrapFD && "findInheritingConstructor declares one or asserts");
     return INTEROP_RETURN(
-        WrapOrExplain(II, WrapFD, [&](llvm::Error& Err, Error& Why) {
+        Keep(WrapOrExplain(II, WrapFD, [&](llvm::Error& Err, Error& Why) {
           // A constructor has the signature of a generic call.
           return JitCallBuilder::make(
               JitCall::kConstructorCall,
               make_wrapper(*interp, WrapFD, isUsingShadow, Err, Why), Ctor,
               WrapFD);
-        }));
+        })));
   }
 
   const auto* FD = dyn_cast_or_null<FunctionDecl>(D);
   if (!FD)
     return INTEROP_RETURN(UsageError::InvalidArgument);
   return INTEROP_RETURN(
-      WrapOrExplain(II, FD, [&](llvm::Error& Err, Error& Why) {
+      Keep(WrapOrExplain(II, FD, [&](llvm::Error& Err, Error& Why) {
         return JitCallBuilder::make(
             JitCall::kGenericCall,
             make_wrapper(*interp, FD, isUsingShadow, Err, Why), FD);
-      }));
+      })));
 }
 
 CPPINTEROP_API Result<JitCall, Error> MakeFunctionCallable(ConstFuncRef func) {
