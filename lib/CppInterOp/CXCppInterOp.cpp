@@ -10,6 +10,9 @@
 #include "CppInterOp/CppInterOp.h"
 
 #include "Compatibility.h"
+#ifndef CPPINTEROP_USE_CLING
+#include "CppInterOpInterpreter.h"
+#endif
 
 #include <cstdlib>
 #include <cstring>
