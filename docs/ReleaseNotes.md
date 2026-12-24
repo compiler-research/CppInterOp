@@ -184,6 +184,13 @@ changes that a caller sees:
 - `IsTypeDerivedFrom` instantiates a member class of a class template
   specialization as `SizeOf` does, with clang-repl keeping its first error,
   and refuses a base that is not a class before it instantiates anything.
+- `MakeVTableOverlay` refuses the destructor, a method of a base behind
+  another vptr and an override in a class derived from `base`, which have no
+  slot of their own in the vtable it overlays, and a class with more than
+  one vptr, also through the bases of a base, in either ABI. A covariant
+  override with a slot of its own, which calls through a base do not reach,
+  and a method whose final overrider in `base` is one, whose slot calls
+  through the class do not reach, are `UsageError::Unsupported`.
 
 ## Introspection
 

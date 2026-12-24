@@ -2383,9 +2383,9 @@ indices, and the result is correct for both Itanium and Microsoft ABIs.
 The install is per-instance: \c inst's vptr is the only pointer rewritten,
 so other live or future instances of the same type continue to use the
 class's original vtable. The rewrite covers only the primary vptr (offset
-0 of \c inst); a class with multiple polymorphic direct bases or any
-virtual base would have additional vptrs / vbase-offset entries the
-overlay does not touch and is rejected outright -- see Errors.
+0 of \c inst); a class with more than one vptr, also through the bases of
+a base, or with any virtual base would have additional vptrs / vbase-offset
+entries the overlay does not touch and is rejected outright -- see Errors.
 \param[in] inst Object whose vptr is read and replaced.
 \param[in] base Polymorphic class supplying \c inst's vtable layout.
 \param[in] methods Virtual methods of \c base whose slots are replaced.
@@ -2417,17 +2417,22 @@ overlay does not touch and is rejected outright -- see Errors.
   let Errors = [
     Returns<UsageError, "InvalidArgument if inst is null, methods or "
                         "overlay_fns is null while n_overlays is not 0, any "
-                        "method is null or not virtual, any of overlay_fns "
-                        "is null, or base is null or "
-                        "not a polymorphic class; Incomplete if base has no "
-                        "definition; Unsupported if base has multiple "
-                        "polymorphic direct bases or any virtual base, if "
-                        "on_destroy is not null and base's vtable does not "
-                        "start with its virtual destructor, or if base's "
-                        "vtable has fewer slots than a virtual destructor "
-                        "takes, also without on_destroy, as (on Itanium) with "
-                        "one virtual function and a destructor that is not "
-                        "virtual, which is untried">];
+                        "method is null, not virtual, a destructor, or not a "
+                        "method of base or of a base that shares its vptr, "
+                        "any of overlay_fns is null, or base is null or not "
+                        "a polymorphic class; Incomplete if base has no "
+                        "definition; Unsupported if base has more than one "
+                        "vptr, also through the bases of a base, or any "
+                        "virtual base, if on_destroy is not null and base's "
+                        "vtable does not start with its virtual destructor, "
+                        "if base's vtable has fewer slots than a virtual "
+                        "destructor takes, also without on_destroy, as (on "
+                        "Itanium) with one virtual function and a destructor "
+                        "that is not virtual, which is untried, or if a "
+                        "method is a covariant override with a slot of its "
+                        "own, or a method whose final overrider in base is "
+                        "one, as calls reach both slots, one of them through "
+                        "a thunk">];
   let NoCWrapper = true;
   let ReturnType = "Result<VTableOverlay*>";
   let Args = [

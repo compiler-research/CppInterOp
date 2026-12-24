@@ -3784,35 +3784,93 @@ bool IsVirtualMethod(ConstFuncRef method) {
   return INTEROP_RETURN(false);
 }
 
-// Vtable slot index of a virtual method in the target ABI's layout, or -1
-// if the method is not virtual. Clang's VTableContext yields the right index
-// for both Itanium (first user virtual after the destructor pair) and
-// Microsoft (single deleting-dtor slot).
-static int virtualMethodSlot(ConstFuncRef method) {
-  const auto* MD = llvm::dyn_cast_or_null<CXXMethodDecl>(unwrap<Decl>(method));
-  if (!MD || !MD->isVirtual())
-    return -1;
-
-  ASTContext& C = getASTContext();
-  if (C.getTargetInfo().getCXXABI().isMicrosoft()) {
-    auto* VTC = llvm::cast<MicrosoftVTableContext>(C.getVTableContext());
-    return (int)VTC->getMethodVFTableLocation(GlobalDecl(MD)).Index;
-  }
-  auto* VTC = llvm::cast<ItaniumVTableContext>(C.getVTableContext());
-  return (int)VTC->getMethodVTableIndex(GlobalDecl(MD));
+// Whether Parent is RD or a base that shares RD's vptr (a primary base),
+// whose virtual methods have their slots in the vtable that it points to.
+static bool sharesVPtr(const CXXRecordDecl* Parent, const CXXRecordDecl* RD,
+                       const ASTContext& C) {
+  const CXXRecordDecl* Canonical = Parent->getCanonicalDecl();
+  for (const CXXRecordDecl* R = RD; R;
+       R = C.getASTRecordLayout(R).getPrimaryBase())
+    if (R->getCanonicalDecl() == Canonical)
+      return true;
+  return false;
 }
 
-// Number of vtable slots from the address point onward for a polymorphic
-// class (the count applyVTableOverlay copies): destructor slots plus every
-// virtual. -1 if DRef is not a polymorphic class.
-static int vtableMethodSlotCount(ConstDeclRef DRef) {
-  const auto* RD = llvm::dyn_cast_or_null<CXXRecordDecl>(unwrap<Decl>(DRef));
-  if (RD)
-    RD = RD->getDefinition();
-  if (!RD || !RD->isPolymorphic())
-    return -1;
+/// What virtualMethodSlot() returns for a method with a slot whose calls
+/// also reach another slot, through a thunk.
+constexpr int kSlotBehindAThunk = -2;
 
-  ASTContext& C = getASTContext();
+/// Slot of \p MD, a virtual method of a class that shares RD's vptr, in the
+/// vtable that it points to, in the target ABI's layout; -1 if its slot is in
+/// a vtable behind another vptr.
+static int slotInPrimaryVTable(const CXXMethodDecl* MD, ASTContext& C) {
+  if (C.getTargetInfo().getCXXABI().isMicrosoft()) {
+    auto* VTC = llvm::cast<MicrosoftVTableContext>(C.getVTableContext());
+    const MethodVFTableLocation& Loc =
+        VTC->getMethodVFTableLocation(GlobalDecl(MD));
+    // An override of a method of a base behind another vfptr has its slot in
+    // that base's vftable only, unlike in the Itanium ABI.
+    if (Loc.VBase || !Loc.VFPtrOffset.isZero())
+      return -1;
+    return static_cast<int>(Loc.Index);
+  }
+  return static_cast<int>(llvm::cast<ItaniumVTableContext>(C.getVTableContext())
+                              ->getMethodVTableIndex(GlobalDecl(MD)));
+}
+
+/// Whether \p MD, of RD or of one of its primary bases, overrides a method
+/// of a class that shares RD's vptr in a slot other than \p Slot.
+static bool overridesThroughAnotherSlot(const CXXMethodDecl* MD,
+                                        const CXXRecordDecl* RD, int Slot,
+                                        ASTContext& C) {
+  for (const CXXMethodDecl* O : MD->overridden_methods())
+    if (sharesVPtr(O->getParent(), RD, C) &&
+        (slotInPrimaryVTable(O, C) != Slot ||
+         overridesThroughAnotherSlot(O, RD, Slot, C)))
+      return true;
+  return false;
+}
+
+// Slot index of a virtual method of RD, or of one of its primary bases, in
+// the vtable that RD's vptr points to, in the target ABI's layout; -1 for
+// anything else: what is not a virtual method, the destructor, a method of a
+// base behind another vptr, or of a derived class. Clang's VTableContext
+// yields the right index for both Itanium (after the destructor pair, when
+// the destructor is virtual) and Microsoft (single deleting-dtor slot).
+static int virtualMethodSlot(ConstFuncRef method, const CXXRecordDecl* RD,
+                             ASTContext& C) {
+  const auto* MD = llvm::dyn_cast_or_null<CXXMethodDecl>(unwrap<Decl>(method));
+  // The destructor has a slot per kind of destruction; the overlay hooks it
+  // through on_destroy.
+  if (!MD || !MD->isVirtual() || isa<CXXDestructorDecl>(MD) ||
+      !sharesVPtr(MD->getParent(), RD, C))
+    return -1;
+  const int Slot = slotInPrimaryVTable(MD, C);
+  if (Slot < 0)
+    return -1;
+  // A covariant override whose return type needs an adjustment has a slot of
+  // its own, in the Itanium C++ ABI (2.5.2) and in the Microsoft one; the
+  // slot of the method that it overrides, in the same vtable, calls it
+  // through a thunk. Calls through RD reach the first slot, calls through
+  // the base the second, and an overlay of either would leave the other
+  // alone: neither the override nor a method whose final overrider in RD is
+  // such an override is overlaid. Only a method that returns a pointer or a
+  // reference can be one: the overrides of the others are not looked up.
+  const clang::Type* Ret = MD->getReturnType().getTypePtr();
+  if (Ret->isPointerType() || Ret->isReferenceType()) {
+    if (overridesThroughAnotherSlot(MD, RD, Slot, C))
+      return kSlotBehindAThunk;
+    const CXXMethodDecl* Final = MD->getCorrespondingMethodInClass(RD);
+    if (Final && Final != MD && slotInPrimaryVTable(Final, C) != Slot)
+      return kSlotBehindAThunk;
+  }
+  return Slot;
+}
+
+// Number of vtable slots from the address point onward for the definition of
+// a polymorphic class (the count applyVTableOverlay copies): destructor slots
+// plus every virtual.
+static int vtableMethodSlotCount(const CXXRecordDecl* RD, ASTContext& C) {
   if (C.getTargetInfo().getCXXABI().isMicrosoft()) {
     auto* VTC = llvm::cast<MicrosoftVTableContext>(C.getVTableContext());
     const VTableLayout& L = VTC->getVFTableLayout(RD, CharUnits::Zero());
@@ -3825,27 +3883,27 @@ static int vtableMethodSlotCount(ConstDeclRef DRef) {
 }
 
 // True if \c RD's vtable layout is beyond the single-vptr overlay model:
-//  * multiple polymorphic direct bases -> secondary-base subobjects have
-//    their own vptrs that the overlay does not touch, so dispatch through
-//    a pointer to such a subobject would silently hit the original method;
 //  * any virtual base -> the primary vtable has vbase-offset entries
 //    before the address point, and the virtual-base subobject carries a
 //    vtable-in-derived with virtual thunks that the overlay does not
-//    retarget. Returns true so MakeVTableOverlay can refuse instead of
-//    quietly mis-overlaying.
-static bool hasComplexVTableLayout(const CXXRecordDecl* RD) {
+//    retarget;
+//  * more than one vptr, also through the bases of a base -> the
+//    subobjects behind the others have vtables that the overlay does not
+//    touch, so dispatch through a pointer to one of them would silently hit
+//    the original method, in either ABI.
+// Returns true so MakeVTableOverlay can refuse instead of quietly
+// mis-overlaying. The virtual bases are tested first: on MSVC,
+// getVFTableLayout(RD, offset 0) asserts for a class without a VFTable there.
+static bool hasComplexVTableLayout(const CXXRecordDecl* RD, ASTContext& C) {
   if (RD->getNumVBases() > 0)
     return true;
-  unsigned polymorphic_direct_bases = 0;
-  for (const auto& B : RD->bases()) {
-    const auto* BD = B.getType()->getAsCXXRecordDecl();
-    if (!BD)
-      continue;
-    BD = BD->getDefinition();
-    if (BD && BD->isPolymorphic() && ++polymorphic_direct_bases > 1)
-      return true;
-  }
-  return false;
+  if (C.getTargetInfo().getCXXABI().isMicrosoft())
+    return llvm::cast<MicrosoftVTableContext>(C.getVTableContext())
+               ->getVFPtrOffsets(RD)
+               .size() > 1;
+  return llvm::cast<ItaniumVTableContext>(C.getVTableContext())
+             ->getVTableLayout(RD)
+             .getNumVTables() > 1;
 }
 
 // ABI-only prefix size (excludes the hidden self-pointer slot CppInterOp
@@ -4050,8 +4108,7 @@ constexpr int kDeletingDtorSlot = 1;
 // True if kDeletingDtorSlot, which on_destroy patches, holds RD's deleting
 // destructor. It holds a user method if the destructor is not virtual, and
 // another entry if a virtual function is declared before the destructor.
-static bool hasDeletingDtorAtFixedSlot(const CXXRecordDecl* RD) {
-  ASTContext& C = getASTContext();
+static bool hasDeletingDtorAtFixedSlot(const CXXRecordDecl* RD, ASTContext& C) {
   ArrayRef<VTableComponent> Slots;
   if (C.getTargetInfo().getCXXABI().isMicrosoft()) {
     auto* VTC = llvm::cast<MicrosoftVTableContext>(C.getVTableContext());
@@ -4090,35 +4147,39 @@ MakeVTableOverlay(void* inst, ConstDeclRef base, const ConstFuncRef* methods,
     return INTEROP_RETURN(UsageError::Incomplete);
   if (!RD->isPolymorphic())
     return INTEROP_RETURN(UsageError::InvalidArgument);
+  // Of the class, which need not be of the active interpreter.
+  ASTContext& C = RD->getASTContext();
   // Refuse layouts the single-primary-vptr overlay cannot fully express,
   // so the caller cannot silently produce mis-dispatching objects. Must run
   // before vtableMethodSlotCount: on MSVC, getVFTableLayout(RD, offset 0)
   // asserts when a virtual-inheritance class has no VFTable at that offset.
-  if (hasComplexVTableLayout(RD))
+  if (hasComplexVTableLayout(RD, C))
     return INTEROP_RETURN(UsageError::Unsupported);
-  if (on_destroy && !hasDeletingDtorAtFixedSlot(RD))
+  if (on_destroy && !hasDeletingDtorAtFixedSlot(RD, C))
     return INTEROP_RETURN(UsageError::Unsupported);
 
   // A vtable smaller than the slots of a virtual destructor is refused, also
   // without on_destroy (kMinVTableMethodSlots).
-  int total_method_slots = vtableMethodSlotCount(RD);
+  int total_method_slots = vtableMethodSlotCount(RD, C);
   if (total_method_slots < kMinVTableMethodSlots)
     return INTEROP_RETURN(UsageError::Unsupported);
 
   llvm::SmallVector<int, 8> slots;
   slots.reserve(n_overlays);
   for (std::size_t i = 0; i < n_overlays; ++i) {
-    int slot = virtualMethodSlot(methods[i]);
-    if (slot < 0) // null, or not a virtual method of base
+    int slot = virtualMethodSlot(methods[i], RD, C);
+    if (slot == kSlotBehindAThunk)
+      return INTEROP_RETURN(UsageError::Unsupported);
+    // Null, or no slot of the primary vtable (see virtualMethodSlot): not
+    // virtual, the destructor, behind another vptr, or of a derived class.
+    if (slot < 0)
       return INTEROP_RETURN(UsageError::InvalidArgument);
     slots.push_back(slot);
   }
   auto* ov = applyVTableOverlay(inst, total_method_slots, slots.data(),
                                 overlay_fns, n_overlays,
                                 n_extra_prefix_slots);
-  // A slot outside the copied vtable, such as of a method of another class.
-  if (!ov)
-    return INTEROP_RETURN(UsageError::InvalidArgument);
+  assert(ov && "inst, the slot count and every slot were checked");
 
   // Optional dtor hook: capture the original D0 (already copied into
   // the block), wire the hook fields on the overlay, then publish the

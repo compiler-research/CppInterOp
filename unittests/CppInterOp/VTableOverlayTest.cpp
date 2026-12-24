@@ -6,6 +6,7 @@
 #include "gtest/gtest.h"
 
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
 #include <vector>
 
@@ -257,6 +258,173 @@ MEASURED_TEST(VTableOverlay, RejectsInvalidInput) {
   EXPECT_TRUE(Cpp::Destruct(inst, B).ok());
 }
 
+// Only a slot of the vtable that the vptr of the instance points to can be
+// overlaid, that of a method of base or of a primary base: not the
+// destructor, nor an override in a class derived from base. A class with a
+// base behind another vptr is refused whole.
+TEST(VTableOverlay, RejectsMethodsOutsideThePrimaryVTable) {
+  auto B = DeclareBase();
+  ASSERT_TRUE(Cpp::Declare("struct OvA1 { virtual ~OvA1() {}"
+                           "  virtual int f(int x) { return x; } };"
+                           "struct OvA2 { virtual ~OvA2() {}"
+                           "  virtual int g(int x) { return x; } };"
+                           "struct OvB : OvA1, OvA2 {}; struct OvD : OvB {};"
+                           "struct OvDerived : OverlayB {"
+                           "  int beta(int x) override { return x; } };")
+                  .ok());
+  const auto Invalid = Cpp::UsageError::InvalidArgument;
+  void* fn = MethodAddr(&Repl::negate);
+  Cpp::DeclRef D = VALUE_OF(Cpp::GetNamed("OvD"));
+  void* d = VALUE_OF(Cpp::Construct(D)).data;
+  ASSERT_NE(d, nullptr);
+  Cpp::ConstFuncRef g = FindMethod(VALUE_OF(Cpp::GetNamed("OvA2")), "g");
+  ASSERT_TRUE(g);
+  EXPECT_TRUE(Cpp::MakeVTableOverlay(d, D, &g, &fn, 1).reason() ==
+              Cpp::UsageError::Unsupported);
+  Cpp::ConstFuncRef f = FindMethod(VALUE_OF(Cpp::GetNamed("OvA1")), "f");
+  ASSERT_TRUE(f);
+  EXPECT_TRUE(Cpp::MakeVTableOverlay(d, D, &f, &fn, 1).reason() ==
+              Cpp::UsageError::Unsupported);
+  EXPECT_TRUE(Cpp::Destruct(d, D).ok());
+
+  void* b = VALUE_OF(Cpp::Construct(B)).data;
+  ASSERT_NE(b, nullptr);
+  Cpp::ConstFuncRef dtor = VALUE_OF(Cpp::GetDestructor(B));
+  ASSERT_TRUE(dtor);
+  EXPECT_TRUE(Cpp::MakeVTableOverlay(b, B, &dtor, &fn, 1).reason() == Invalid);
+  Cpp::ConstFuncRef over =
+      FindMethod(VALUE_OF(Cpp::GetNamed("OvDerived")), "beta");
+  ASSERT_TRUE(over);
+  EXPECT_TRUE(Cpp::MakeVTableOverlay(b, B, &over, &fn, 1).reason() == Invalid);
+  EXPECT_TRUE(Cpp::Destruct(b, B).ok());
+}
+
+// A method that only a primary base declares has its slot in the vtable of
+// the class, and is overlaid through the class.
+TEST(VTableOverlay, MethodOfAPrimaryBase) {
+  auto B = DeclareBase();
+  ASSERT_TRUE(Cpp::Declare("struct OvPrimary : OverlayB {};").ok());
+  Cpp::DeclRef P = VALUE_OF(Cpp::GetNamed("OvPrimary"));
+  void* p = VALUE_OF(Cpp::Construct(P)).data;
+  ASSERT_NE(p, nullptr);
+  Cpp::ConstFuncRef beta = FindMethod(B, "beta");
+  ASSERT_TRUE(beta);
+  auto ov = VALUE_OF(
+      Cpp::MakeUniqueVTableOverlay(p, P, {{beta, MethodAddr(&Repl::negate)}}));
+  ASSERT_TRUE(ov);
+  EXPECT_EQ(call_slot(p, kBeta, 5), -5);
+  EXPECT_EQ(call_slot(p, kAlpha, 5), 15);
+  ov.reset(); // restore the vptr before freeing the object
+  EXPECT_TRUE(Cpp::Destruct(p, P).ok());
+}
+
+// A covariant override whose return type needs an adjustment has a slot of
+// its own, after those of the primary base, in the Itanium ABI (2.5.2) and
+// in the Microsoft one (VFTableBuilder::AddMethods); the slot of the method
+// that it overrides calls it through a thunk. Calls through the class reach
+// the first slot and calls through the base the second, and an overlay of
+// either would leave the other alone: both methods are refused. Whether
+// MakeVTableOverlay refuses each of them, as Unsupported, in the active
+// interpreter. The object is read only if a method is not refused; its
+// vtable is then large enough for the copy.
+static bool RefusesCovariantOverrideAndItsBase() {
+  if (!Cpp::Declare("struct OvR1 { virtual ~OvR1() {} int a = 0; };"
+                    "struct OvR2 { virtual ~OvR2() {} int b = 0; };"
+                    "struct OvRet : OvR1, OvR2 {};"
+                    "struct OvCovBase { virtual ~OvCovBase() {}"
+                    "  virtual OvR2* get() { return nullptr; }"
+                    "  virtual int other(int x) { return x; } };"
+                    "struct OvCov : OvCovBase {"
+                    "  OvRet* get() override { return nullptr; } };")
+           .ok())
+    return false;
+  Cpp::DeclRef D = Cpp::GetNamed("OvCov").value_or(nullptr);
+  Cpp::DeclRef Base = Cpp::GetNamed("OvCovBase").value_or(nullptr);
+  if (!D || !Base)
+    return false;
+  static void* VTable[16] = {};
+  void* Obj[4] = {&VTable[4], nullptr, nullptr, nullptr};
+  auto Refused = [&](Cpp::ConstFuncRef M) {
+    return M && Cpp::MakeUniqueVTableOverlay(Obj, D,
+                                             {{M, MethodAddr(&Repl::negate)}})
+                        .reason() == Cpp::UsageError::Unsupported;
+  };
+  // A control: a method of the class that is no covariant override is
+  // overlaid, so the refusals do not come from a check that refuses the class.
+  Cpp::ConstFuncRef Other = FindMethod(Base, "other");
+  if (!Other || !Cpp::MakeUniqueVTableOverlay(
+                     Obj, D, {{Other, MethodAddr(&Repl::negate)}})
+                     .ok())
+    return false;
+  return Refused(FindMethod(D, "get")) && Refused(FindMethod(Base, "get"));
+}
+
+TEST(VTableOverlay, CovariantOverrideWithASlotOfItsOwn) {
+  DeclareBase();
+  EXPECT_TRUE(RefusesCovariantOverrideAndItsBase());
+}
+
+// The same in the Microsoft ABI on any host: the layout is Clang's, and no
+// code of the test runs. The interpreter is never deleted, as tearing down a
+// JIT for that target can crash on a host of another object format, so the
+// check runs in a child process that exits without it.
+TEST(VTableOverlay, CovariantOverrideWithASlotOfItsOwnInTheMicrosoftABI) {
+#ifdef _WIN32
+  GTEST_SKIP() << "the host ABI, checked by CovariantOverrideWithASlotOfItsOwn";
+#elif defined(CPPINTEROP_USE_CLING) || !GTEST_HAS_DEATH_TEST
+  GTEST_SKIP() << "needs clang-repl for another target and a death test";
+#elif !defined(__x86_64__) && !defined(__aarch64__)
+  GTEST_SKIP() << "no Windows target for this host architecture";
+#else
+#ifdef __x86_64__
+  const char* Target = "--target=x86_64-pc-windows-msvc";
+#else
+  const char* Target = "--target=aarch64-pc-windows-msvc";
+#endif
+  ::testing::FLAGS_gtest_death_test_style = "threadsafe";
+  // A long of 4 bytes says that the target is the one asked for.
+  EXPECT_EXIT(
+      {
+        bool Refused =
+            Cpp::CreateInterpreter({Target}).ok() &&
+            Cpp::GetSizeOfType(Cpp::GetType("long").value_or(nullptr))
+                    .value_or(0) == 4 &&
+            RefusesCovariantOverrideAndItsBase();
+        std::_Exit(Refused ? 0 : 1);
+      },
+      ::testing::ExitedWithCode(0), "");
+#endif
+}
+
+// An override in base of a method of a base behind another vptr is a method of
+// base: in the Itanium ABI it has a slot of its own in the vtable of base
+// (2.5.2), after those of the primary base, but the other vtable reaches the
+// override through a thunk, which an overlay of the first would leave alone.
+// The class has a second vptr, and is refused.
+TEST(VTableOverlay, OverrideOfAMethodBehindAnotherVPtr) {
+  DeclareBase();
+  ASSERT_TRUE(Cpp::Declare("struct OvS1 { virtual ~OvS1() {}"
+                           "  virtual int f(int x) { return x; } };"
+                           "struct OvS2 { virtual ~OvS2() {}"
+                           "  virtual int g(int x) { return x; } };"
+                           "struct OvMid : OvS1, OvS2 {};"
+                           "struct OvOver : OvMid {"
+                           "  int g(int x) override { return x + 1; } };")
+                  .ok());
+  Cpp::DeclRef D = VALUE_OF(Cpp::GetNamed("OvOver"));
+  void* d = VALUE_OF(Cpp::Construct(D)).data;
+  ASSERT_NE(d, nullptr);
+  Cpp::ConstFuncRef g = FindMethod(D, "g");
+  ASSERT_TRUE(g);
+  // OvS2's subobject has a vptr of its own, which the overlay does not
+  // replace: a call through an OvS2* would still reach OvOver::g. Refused in
+  // either ABI, though D has one polymorphic direct base.
+  EXPECT_TRUE(
+      Cpp::MakeUniqueVTableOverlay(d, D, {{g, MethodAddr(&Repl::negate)}})
+          .reason() == Cpp::UsageError::Unsupported);
+  EXPECT_TRUE(Cpp::Destruct(d, D).ok());
+}
+
 // Sibling instance of the same type is unaffected when another instance is
 // overlaid -- proves per-instance scope of the vptr swap (not per-class).
 TEST(VTableOverlay, OverlayIsPerInstance) {
@@ -421,9 +589,10 @@ TEST(VTableOverlay, RejectsNonPolymorphicBase) {
   EXPECT_TRUE(Cpp::Destruct(inst, NP).ok());
 }
 
-// A virtual method from an unrelated, larger class has a slot index that
-// exceeds the target base's vtable size; applyVTableOverlay's per-slot
-// bounds check rejects rather than writing past the overlay block.
+// A virtual method from an unrelated, larger class shares no vptr with the
+// target base and is refused (virtualMethodSlot), before
+// applyVTableOverlay's per-slot bounds check, which would refuse its slot
+// index, past the target base's vtable, too.
 TEST(VTableOverlay, RejectsOutOfRangeMethodSlot) {
   ASSERT_TRUE(Cpp::CreateInterpreter({"-include", "new"}).ok());
   ASSERT_TRUE(Cpp::Declare("struct SmallBase {"
