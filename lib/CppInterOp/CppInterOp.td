@@ -514,18 +514,20 @@ calling dlopen.}];
 }
 
 def ObjToString : CppInterOpAPI {
-  let Doc = [{Prints the object at \c obj of the type named \c TyRef as the
-interpreter would show it.
+  let Doc = [{Prints \c V as the interpreter would show it. A view of an object
+that is not owned is \c Box::AdoptObject(obj, nullptr, type).
 \returns the text.}];
   let Errors = [
-    Returns<UsageError, "InvalidArgument for a null TyRef; Unsupported with "
-                        "clang-repl, which has no printer for it yet">];
+    Returns<UsageError, "InvalidArgument if V holds no value, has no type, "
+                        "or holds an object that is neither a value of "
+                        "Evaluate nor a view, and with cling if it holds a "
+                        "fundamental whose type is not a built-in or "
+                        "enumeration type of its size, or a view of a null "
+                        "address; Unsupported with clang-repl, which has no "
+                        "printer for it yet">];
   let ReturnType = "Result<std::string>";
   let NoCWrapper = true;
-  let Args = [
-    Arg<"const char*", "TyRef">,
-    Arg<"void*", "obj">
-  ];
+  let Args = [Arg<"const Box&", "V">];
   let Class = Generation;
 }
 

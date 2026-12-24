@@ -104,6 +104,8 @@ definition. Lookups (`GetNamed`, `GetScope`, `GetType`) tell a name that is
 not found from one with several declarations (`Overloaded`); within a class
 or namespace, they also tell an ambiguous name (`Ambiguous`) from a set of
 functions.
+`ObjToString` takes a `Cpp::Box`: the value `Evaluate` returns, or a view of
+an object, `Box::AdoptObject(obj, nullptr, type)`.
 
 Errors are no longer printed, except what Clang reports during
 `BestOverloadFunctionMatch`, what ORC reports as failing to materialize for

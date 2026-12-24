@@ -1877,12 +1877,21 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, ErrorKinds_Strings) {
   EXPECT_TRUE(Cpp::Demangle("not a mangled name").reason() ==
               Cpp::UsageError::InvalidArgument);
 
-  EXPECT_TRUE(Cpp::ObjToString(nullptr, nullptr).reason() ==
+  EXPECT_TRUE(Cpp::ObjToString(Cpp::Box{}).reason() ==
               Cpp::UsageError::InvalidArgument);
+  // A value without its type.
+  EXPECT_TRUE(Cpp::ObjToString(Cpp::Box::Create(42)).reason() ==
+              Cpp::UsageError::InvalidArgument);
+  // An object behind ops of the caller, whose pointer need not be the object.
+  static const Cpp::Box::ObjectOps ForeignOps = {[](void*) noexcept {},
+                                                 [](void*) noexcept {}};
+  static int ForeignObj = 42;
+  EXPECT_TRUE(
+      Cpp::ObjToString(Cpp::Box::AdoptObject(&ForeignObj, &ForeignOps, Int))
+          .reason() == Cpp::UsageError::InvalidArgument);
 #ifndef CPPINTEROP_USE_CLING
   // clang-repl has no value printer for an object of a given type.
-  int FortyTwo = 42;
-  EXPECT_TRUE(Cpp::ObjToString("int", &FortyTwo).reason() ==
+  EXPECT_TRUE(Cpp::ObjToString(Cpp::Box::Create(42, Int)).reason() ==
               Cpp::UsageError::Unsupported);
 #endif
 

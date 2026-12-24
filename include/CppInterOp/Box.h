@@ -140,6 +140,8 @@ private:
   Storage m_storage = {};
 
   template <class T> static constexpr Kind KindOf() noexcept;
+  // Tells the library's own payloads from views, in the library.
+  friend struct BoxPayload;
   template <class T> static T& slot(Storage& s) noexcept;
   template <class T> static const T& slot(const Storage& s) noexcept;
 
@@ -221,7 +223,9 @@ public:
   /// Object-payload construction. `obj` enters with refcount 1 (the
   /// producer's invariant); ~Box calls `ops->release(obj)` which on the
   /// last drop runs the payload's destructor. The ops table is const-static,
-  /// defined in the TU that knows the concrete payload type.
+  /// defined in the TU that knows the concrete payload type. A null `ops`
+  /// makes a view: the Box does not own `obj`, and neither copies nor ~Box
+  /// touch it.
   static Box AdoptObject(void* obj, const ObjectOps* ops, void* type) noexcept {
     Box v;
     v.m_kind = K_PtrOrObj;

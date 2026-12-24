@@ -953,6 +953,33 @@ struct ValueRefCount {
 };
 } // namespace detail
 
+} // namespace compat
+
+namespace Cpp {
+// NOLINTBEGIN(cppcoreguidelines-pro-type-union-access): a Box is a tagged
+// union; getKind() selects m_Object before it is read.
+/// The value in a Box that Evaluate made; null for any other Box, such as a
+/// view that AdoptObject made of an object.
+struct BoxPayload {
+  static const compat::Value* valueOf(const Box& B) noexcept {
+    if (B.getKind() != Box::K_PtrOrObj ||
+        B.m_storage.m_Object.m_Ops != &compat::detail::ValueRefCount::Ops)
+      return nullptr;
+    return &static_cast<compat::detail::ValueRefCount*>(
+                B.m_storage.m_Object.m_Ptr)
+                ->v;
+  }
+  /// Whether \p B holds an object through ops that the library does not
+  /// know: what its pointer points to is the producer's business.
+  static bool isForeign(const Box& B) noexcept {
+    return B.getKind() == Box::K_PtrOrObj && B.m_storage.m_Object.m_Ops &&
+           B.m_storage.m_Object.m_Ops != &compat::detail::ValueRefCount::Ops;
+  }
+};
+// NOLINTEND(cppcoreguidelines-pro-type-union-access)
+} // namespace Cpp
+
+namespace compat {
 /// Wrap a compat::Value into a refcount-shared K_PtrOrObj Cpp::Box.
 /// `qt` is the opaque clang::QualType
 inline Cpp::Box MakeValueBox(Value& V, void* qt) noexcept {

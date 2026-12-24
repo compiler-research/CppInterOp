@@ -9,6 +9,7 @@
 
 #include "CppInterOp/CppInterOp.h"
 #include "Unwrap.h"
+#include "CppInterOp/Box.h"
 #include "CppInterOp/CppInterOpTypes.h"
 #include "CppInterOp/Error.h"
 
@@ -4749,15 +4750,19 @@ TypeRef GetUnderlyingType(ConstTypeRef TyRef) {
   return INTEROP_RETURN(QT.getAsOpaquePtr());
 }
 
-std::string GetTypeAsString(ConstTypeRef var) {
-  INTEROP_TRACE(var);
-  QualType QT = QualType::getFromOpaquePtr(var.data);
+/// The name of \p QT as C++ spells it, fully qualified.
+static std::string TypeAsString(QualType QT) {
   PrintingPolicy Policy(getASTContext().getPrintingPolicy());
   Policy.Bool = true;               // Print bool instead of _Bool.
   Policy.SuppressTagKeyword = true; // Do not print `class std::string`.
   Policy.Suppress_Elab = true;
   Policy.FullyQualifiedName = true;
-  return INTEROP_RETURN(QT.getAsString(Policy));
+  return QT.getAsString(Policy);
+}
+
+std::string GetTypeAsString(ConstTypeRef var) {
+  INTEROP_TRACE(var);
+  return INTEROP_RETURN(TypeAsString(QualType::getFromOpaquePtr(var.data)));
 }
 
 TypeRef GetCanonicalType(ConstTypeRef TyRef) {
@@ -6783,6 +6788,50 @@ Result<void, Error> Process(const char* code) {
                                  /*IsDeclaration=*/false));
 }
 
+/// The kind of Box that holds a value of the built-in type \p BT, or
+/// K_Unspecified for a type that no Box holds, such as __int128, wchar_t or
+/// a placeholder.
+static Cpp::Box::Kind boxKindOf(const clang::BuiltinType& BT) {
+  switch (BT.getKind()) {
+  case clang::BuiltinType::Bool:
+    return Cpp::Box::K_Bool;
+  case clang::BuiltinType::Char_S:
+    return Cpp::Box::K_Char_S;
+  case clang::BuiltinType::Char_U:
+    // Platform-`unsigned`-char alias; share UChar storage so the
+    // X-macro doesn't need a duplicate Box::Create<T> specialization.
+    return Cpp::Box::K_UChar;
+  case clang::BuiltinType::SChar:
+    return Cpp::Box::K_SChar;
+  case clang::BuiltinType::UChar:
+    return Cpp::Box::K_UChar;
+  case clang::BuiltinType::Short:
+    return Cpp::Box::K_Short;
+  case clang::BuiltinType::UShort:
+    return Cpp::Box::K_UShort;
+  case clang::BuiltinType::Int:
+    return Cpp::Box::K_Int;
+  case clang::BuiltinType::UInt:
+    return Cpp::Box::K_UInt;
+  case clang::BuiltinType::Long:
+    return Cpp::Box::K_Long;
+  case clang::BuiltinType::ULong:
+    return Cpp::Box::K_ULong;
+  case clang::BuiltinType::LongLong:
+    return Cpp::Box::K_LongLong;
+  case clang::BuiltinType::ULongLong:
+    return Cpp::Box::K_ULongLong;
+  case clang::BuiltinType::Float:
+    return Cpp::Box::K_Float;
+  case clang::BuiltinType::Double:
+    return Cpp::Box::K_Double;
+  case clang::BuiltinType::LongDouble:
+    return Cpp::Box::K_LongDouble;
+  default:
+    return Cpp::Box::K_Unspecified;
+  }
+}
+
 // Classify the QualType of a successfully-evaluated value into a
 // Box::Kind. clang::Value's own ctor asserts on builtins the X-macro
 // doesn't list (`__int128`, `_BitInt`, `_Float16`, ...), so by the time
@@ -6791,45 +6840,11 @@ Result<void, Error> Process(const char* code) {
 // Supporting the wider types needs clang::Value to cover them upstream.
 static Cpp::Box::Kind classifyByQualType(clang::QualType QT) {
   if (const auto* BT = QT->getAs<clang::BuiltinType>()) {
-    switch (BT->getKind()) {
-    case clang::BuiltinType::Bool:
-      return Cpp::Box::K_Bool;
-    case clang::BuiltinType::Char_S:
-      return Cpp::Box::K_Char_S;
-    case clang::BuiltinType::Char_U:
-      // Platform-`unsigned`-char alias; share UChar storage so the
-      // X-macro doesn't need a duplicate Box::Create<T> specialization.
-      return Cpp::Box::K_UChar;
-    case clang::BuiltinType::SChar:
-      return Cpp::Box::K_SChar;
-    case clang::BuiltinType::UChar:
-      return Cpp::Box::K_UChar;
-    case clang::BuiltinType::Short:
-      return Cpp::Box::K_Short;
-    case clang::BuiltinType::UShort:
-      return Cpp::Box::K_UShort;
-    case clang::BuiltinType::Int:
-      return Cpp::Box::K_Int;
-    case clang::BuiltinType::UInt:
-      return Cpp::Box::K_UInt;
-    case clang::BuiltinType::Long:
-      return Cpp::Box::K_Long;
-    case clang::BuiltinType::ULong:
-      return Cpp::Box::K_ULong;
-    case clang::BuiltinType::LongLong:
-      return Cpp::Box::K_LongLong;
-    case clang::BuiltinType::ULongLong:
-      return Cpp::Box::K_ULongLong;
-    case clang::BuiltinType::Float:
-      return Cpp::Box::K_Float;
-    case clang::BuiltinType::Double:
-      return Cpp::Box::K_Double;
-    case clang::BuiltinType::LongDouble:
-      return Cpp::Box::K_LongDouble;
-    default:
+    const Cpp::Box::Kind K = boxKindOf(*BT);
+    if (K == Cpp::Box::K_Unspecified)
       llvm_unreachable(
           "clang::Value asserts on builtins outside the X-macro set");
-    }
+    return K;
   }
   return Cpp::Box::K_PtrOrObj;
 }
@@ -7022,14 +7037,55 @@ Result<void, Error> InsertOrReplaceJitSymbol(const char* linker_mangled_name,
       InsertOrReplaceJitSymbol(getInterp(), linker_mangled_name, address));
 }
 
-Result<std::string> ObjToString(const char* TyRef, void* obj) {
-  INTEROP_TRACE(TyRef, obj);
-  if (!TyRef)
+Result<std::string> ObjToString(const Box& V) {
+  INTEROP_TRACE(V);
+  // An object behind ops that the library does not know need not be at the
+  // address the Box holds: only a Box that Evaluate made or a view prints.
+  // K_Char_U, which no Box that the API makes has, has no value to visit.
+  if (!V.getType() || V.getKind() == Box::K_Unspecified ||
+      V.getKind() == Box::K_Void || V.getKind() == Box::K_Char_U ||
+      BoxPayload::isForeign(V))
     return INTEROP_RETURN(UsageError::InvalidArgument);
 #ifdef CPPINTEROP_USE_CLING
-  return INTEROP_RETURN(getInterp().toString(TyRef, obj));
+  QualType QT = QualType::getFromOpaquePtr(V.getType());
+  if (V.getKind() == Box::K_PtrOrObj) {
+    // A view prints the object at its address.
+    if (!BoxPayload::valueOf(V) && !V.getObjectPtr())
+      return INTEROP_RETURN(UsageError::InvalidArgument);
+  } else {
+    // A fundamental prints as an object of its type: a built-in that a Box
+    // of its kind holds, or an enumeration whose integer type is one.
+    QualType Canon = QT.getCanonicalType();
+    if (const auto* ET = Canon->getAs<EnumType>();
+        ET && !Canon->isDependentType())
+      Canon = ET->getDecl()->getIntegerType().getCanonicalType();
+    const auto* BT = Canon.isNull() ? nullptr : Canon->getAs<BuiltinType>();
+    if (!BT || boxKindOf(*BT) != V.getKind())
+      return INTEROP_RETURN(UsageError::InvalidArgument);
+  }
+  // As C++ spells it, which cling parses: not _Bool, and fully qualified.
+  const std::string Name = TypeAsString(QT);
+  if (V.getKind() != Box::K_PtrOrObj)
+    return INTEROP_RETURN(V.visit(
+        [&](auto X) { return getInterp().toString(Name.c_str(), &X); }));
+  // A Box that Evaluate made holds a value, which prints itself with its
+  // type, as cling shows it: Interpreter::toString would take an enumerator,
+  // a pointer or an array for the address of an object.
+  if (const compat::Value* Payload = BoxPayload::valueOf(V)) {
+    std::string Printed;
+    llvm::raw_string_ostream OS(Printed);
+    Payload->print(OS);
+    OS.flush();
+    if (!Printed.empty() && Printed.back() == '\n')
+      Printed.pop_back();
+    return INTEROP_RETURN(std::move(Printed));
+  }
+  // A view: the object of type QT is at the address the Box holds.
+  void* Obj = V.getObjectPtr();
+  return INTEROP_RETURN(getInterp().toString(Name.c_str(), Obj));
 #else
-  // clang-repl has no value printer for an object of a given type yet.
+  // clang-repl has no value printer for an object of a given type yet, so
+  // the value in the Box is not read.
   return INTEROP_RETURN(UsageError::Unsupported);
 #endif
 }

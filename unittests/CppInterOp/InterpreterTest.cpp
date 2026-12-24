@@ -38,10 +38,15 @@
 #include <algorithm>
 #include <array>
 #include <csignal>
+#include <cstdio>
 #include <cstdlib>
+#include <initializer_list>
 #include <memory>
 #include <string>
 #include <utility>
+#ifdef CPPINTEROP_USE_CLING
+#include <tuple>
+#endif
 
 #ifndef _WIN32
 #include <sys/resource.h>
@@ -815,6 +820,121 @@ TYPED_TEST(CPPINTEROP_TEST_MODE,
 #endif
 }
 
+// ObjToString prints what Evaluate returns, also a reference, a record and an
+// enumerator, and a view of an object that it does not own. clang-repl has no
+// printer for it yet.
+TYPED_TEST(CPPINTEROP_TEST_MODE, Interpreter_ObjToString) {
+  if (TypeParam::isOutOfProcess)
+    GTEST_SKIP() << "The objects are in the process of the JIT";
+#ifdef __EMSCRIPTEN__
+  GTEST_SKIP() << "Emscripten's loader cannot load the module of an input "
+                  "that evaluates these (\"resolved is not a function\")";
+#endif
+  TestFixture::CreateInterpreter();
+  // Values that an address does not hold by chance.
+  ASSERT_TRUE(Cpp::Declare("struct OTS { int a = 5; }; OTS ots;"
+                           "int oti = 7351; int& otr = oti;"
+                           "enum OTE : char { OTA = 3 };"
+                           "int* otp = &oti; int ota[3] = {4141, 4242, 4343};"
+                           "enum OTE16 : short { OTB = 1601 };"
+                           "enum OTE32 : int { OTC = 3201 };"
+                           "enum OTE64 : long long { OTD = 6401 };"
+                           "namespace OTN { struct OTS { int b = 9; }; }"
+                           "OTN::OTS otn;")
+                  .ok());
+  const Cpp::Box Int = VALUE_OF(Cpp::Evaluate("oti"));
+  const Cpp::Box Ref = VALUE_OF(Cpp::Evaluate("otr"));
+  const Cpp::Box Rec = VALUE_OF(Cpp::Evaluate("ots"));
+  const Cpp::Box Enum = VALUE_OF(Cpp::Evaluate("OTA"));
+  const Cpp::Box Ptr = VALUE_OF(Cpp::Evaluate("otp"));
+#if defined(CPPINTEROP_USE_CLING) || CLANG_VERSION_MAJOR > 21
+  // clang-repl 21 and older fail to evaluate an array: they copy it into the
+  // value with a placement operator new[] that their runtime does not declare.
+  const Cpp::Box Arr = VALUE_OF(Cpp::Evaluate("ota"));
+#endif
+  const Cpp::Box Enum16 = VALUE_OF(Cpp::Evaluate("OTB"));
+  const Cpp::Box Enum32 = VALUE_OF(Cpp::Evaluate("OTC"));
+  const Cpp::Box Enum64 = VALUE_OF(Cpp::Evaluate("OTD"));
+  const Cpp::Box Bool = VALUE_OF(Cpp::Evaluate("1 == 1"));
+  Cpp::DeclRef OTS = VALUE_OF(Cpp::GetNamed("OTS"));
+  // NOLINTBEGIN(cppcoreguidelines-pro-type-reinterpret-cast)
+  auto* Obj = reinterpret_cast<void*>(
+      VALUE_OF(Cpp::GetVariableOffset(VALUE_OF(Cpp::GetNamed("ots")))));
+  Cpp::Box View = Cpp::Box::AdoptObject(Obj, /*ops=*/nullptr,
+                                        Cpp::GetTypeFromScope(OTS).data);
+  // A namespaced class, by the name that cling must parse.
+  Cpp::DeclRef OTN =
+      VALUE_OF(Cpp::GetScope("OTS", VALUE_OF(Cpp::GetScope("OTN"))));
+  auto* NObj = reinterpret_cast<void*>(
+      VALUE_OF(Cpp::GetVariableOffset(VALUE_OF(Cpp::GetNamed("otn")))));
+  // NOLINTEND(cppcoreguidelines-pro-type-reinterpret-cast)
+  Cpp::Box NView = Cpp::Box::AdoptObject(NObj, /*ops=*/nullptr,
+                                         Cpp::GetTypeFromScope(OTN).data);
+  // What ObjToString cannot print as its type: an int that says it is a
+  // double, or a float, of its size, and a view of no object. clang-repl
+  // prints nothing, and does not look.
+  const Cpp::Box IntAsDouble =
+      Cpp::Box::Create(7, VALUE_OF(Cpp::GetType("double")).data);
+  const Cpp::Box IntAsFloat =
+      Cpp::Box::Create(7, VALUE_OF(Cpp::GetType("float")).data);
+  const Cpp::Box NullView = Cpp::Box::AdoptObject(
+      nullptr, /*ops=*/nullptr, Cpp::GetTypeFromScope(OTS).data);
+#ifdef CPPINTEROP_USE_CLING
+  const auto Invalid = Cpp::UsageError::InvalidArgument;
+  EXPECT_TRUE(Cpp::ObjToString(IntAsDouble).reason() == Invalid);
+  EXPECT_TRUE(Cpp::ObjToString(IntAsFloat).reason() == Invalid);
+  EXPECT_TRUE(Cpp::ObjToString(NullView).reason() == Invalid);
+  EXPECT_NE(VALUE_OF(Cpp::ObjToString(Int)).find("7351"), std::string::npos);
+  EXPECT_NE(VALUE_OF(Cpp::ObjToString(Ref)).find("7351"), std::string::npos);
+  // A class prints with its type, as it has no printValue.
+  EXPECT_NE(VALUE_OF(Cpp::ObjToString(Rec)).find("OTS"), std::string::npos);
+  std::string E = VALUE_OF(Cpp::ObjToString(Enum));
+  EXPECT_TRUE(E.find("OTA") != std::string::npos ||
+              E.find('3') != std::string::npos)
+      << E;
+  // A view of a class without a printValue prints the address of the object.
+  char ObjAddr[32];
+  std::snprintf(
+      ObjAddr, sizeof(ObjAddr), "%llx",
+      static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(Obj)));
+  EXPECT_NE(VALUE_OF(Cpp::ObjToString(View)).find(ObjAddr), std::string::npos);
+  std::snprintf(
+      ObjAddr, sizeof(ObjAddr), "%llx",
+      static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(NObj)));
+  EXPECT_NE(VALUE_OF(Cpp::ObjToString(NView)).find(ObjAddr), std::string::npos);
+  // bool as C++ spells it, not _Bool.
+  EXPECT_EQ(VALUE_OF(Cpp::ObjToString(Bool)), "true");
+  // A pointer prints as the address it holds, that of oti.
+  char Addr[32];
+  std::snprintf(Addr, sizeof(Addr), "%llx",
+                static_cast<unsigned long long>(VALUE_OF(
+                    Cpp::GetVariableOffset(VALUE_OF(Cpp::GetNamed("oti"))))));
+  std::string P = VALUE_OF(Cpp::ObjToString(Ptr));
+  EXPECT_NE(P.find(Addr), std::string::npos) << P << " " << Addr;
+  // An array prints its elements.
+  std::string A = VALUE_OF(Cpp::ObjToString(Arr));
+  EXPECT_NE(A.find("4242"), std::string::npos) << A;
+  EXPECT_NE(A.find("4343"), std::string::npos) << A;
+  // An enumerator of each width prints its name or its value.
+  for (auto [B, Name, Value] : {std::make_tuple(&Enum16, "OTB", "1601"),
+                                std::make_tuple(&Enum32, "OTC", "3201"),
+                                std::make_tuple(&Enum64, "OTD", "6401")}) {
+    std::string S = VALUE_OF(Cpp::ObjToString(*B));
+    EXPECT_TRUE(S.find(Name) != std::string::npos ||
+                S.find(Value) != std::string::npos)
+        << S;
+  }
+#else
+  for (const Cpp::Box* B : std::initializer_list<const Cpp::Box*>{
+           &Int, &Ref, &Rec, &Enum, &Ptr, &Enum16, &Enum32, &Enum64, &View,
+           &NView, &Bool, &IntAsDouble, &IntAsFloat, &NullView})
+    EXPECT_TRUE(Cpp::ObjToString(*B).reason() == Cpp::UsageError::Unsupported);
+#if CLANG_VERSION_MAJOR > 21
+  EXPECT_TRUE(Cpp::ObjToString(Arr).reason() == Cpp::UsageError::Unsupported);
+#endif
+#endif
+}
+
 MEASURED_TYPED_TEST(CPPINTEROP_TEST_MODE, Interpreter_DeclareSilent) {
 #if CLANG_VERSION_MAJOR == 22
   GTEST_SKIP() << "clang 22 crashes emitting the invalid top-level statement";
@@ -1558,7 +1678,6 @@ MEASURED_TYPED_TEST(CPPINTEROP_TEST_MODE, Interpreter_DLMIsPerInterpreter) {
 MEASURED_TYPED_TEST(CPPINTEROP_TEST_MODE, Interpreter_NullString) {
   TestFixture::CreateInterpreter();
   std::vector<std::string> Paths;
-  int x = 5;
   const auto Invalid = Cpp::UsageError::InvalidArgument;
   EXPECT_TRUE(MEASURE(Declare, "E Declare(null)")(nullptr).reason() == Invalid);
   EXPECT_TRUE(MEASURE(Process, "E Process(null)")(nullptr).reason() == Invalid);
@@ -1595,7 +1714,7 @@ MEASURED_TYPED_TEST(CPPINTEROP_TEST_MODE, Interpreter_NullString) {
   EXPECT_TRUE(Cpp::LoadLibrary("", /*lookup=*/true).reason() == Invalid);
   EXPECT_TRUE(Cpp::LoadLibrary("", /*lookup=*/false).reason() == Invalid);
   EXPECT_TRUE(
-      MEASURE(ObjToString, "E ObjToString(null)")(nullptr, &x).reason() ==
+      MEASURE(ObjToString, "E ObjToString(null)")(Cpp::Box{}).reason() ==
       Invalid);
   EXPECT_TRUE(Cpp::SearchLibrariesForSymbol(nullptr).reason() == Invalid);
   EXPECT_TRUE(Cpp::LookupLibrary(nullptr).reason() == Invalid);
