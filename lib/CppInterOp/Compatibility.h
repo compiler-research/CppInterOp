@@ -521,12 +521,12 @@ createClangInterpreter(std::vector<const char*>& args, int stdin_fd = -1,
     // safety check doesn't run.
     OutOfProcessConfig->UseSharedMemory = false;
     OutOfProcessConfig->SlabAllocateSize = 0;
+    // The child execs the executor right after this, so only the
+    // descriptors carry over: no stdio calls here.
     OutOfProcessConfig->CustomizeFork = [stdin_fd, stdout_fd, stderr_fd]() {
       dup2(stdin_fd, STDIN_FILENO);
       dup2(stdout_fd, STDOUT_FILENO);
       dup2(stderr_fd, STDERR_FILENO);
-      setvbuf(fdopen(stdout_fd, "w+"), nullptr, _IONBF, 0);
-      setvbuf(fdopen(stderr_fd, "w+"), nullptr, _IONBF, 0);
     };
   }
   auto innerOrErr =

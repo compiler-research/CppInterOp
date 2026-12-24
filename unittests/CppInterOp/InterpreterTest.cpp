@@ -1,6 +1,7 @@
 
 #include "Utils.h"
 
+#include "../../lib/CppInterOp/Compatibility.h"
 #include "../../lib/CppInterOp/CompatibilityGLIBC.h"
 
 #include "CppInterOp/CppInterOp.h"
@@ -25,12 +26,17 @@
 #include "gtest/gtest.h"
 
 #include <algorithm>
+#include <array>
 #include <csignal>
 #include <cstdlib>
 
 #ifndef _WIN32
 #include <sys/wait.h>
 #include <unistd.h>
+#endif
+// For OutOfProcessWriteOnlyStdout; emscripten's <sys/poll.h> warns.
+#if !defined(_WIN32) && !defined(CPPINTEROP_OOP_DISABLED)
+#include <sys/poll.h>
 #endif
 
 using ::testing::StartsWith;
@@ -801,6 +807,35 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, Interpreter_CreateInterpreter) {
 }
 
 #ifndef CPPINTEROP_USE_CLING
+#if LLVM_VERSION_MAJOR > 21 && !defined(_WIN32) &&                             \
+    !defined(CPPINTEROP_OOP_DISABLED)
+// The executor's stdout may be any descriptor the embedder writes to, such
+// as the write end of a pipe; fdopen(fd, "w+") on it fails in the forked
+// child.
+TEST(InterpreterTest, OutOfProcessWriteOnlyStdout) {
+  if (!TestUtils::HasOutOfProcessRuntime())
+    GTEST_SKIP() << "Out-of-process JIT runtime not found";
+  std::array<int, 2> In{};
+  std::array<int, 2> Out{};
+  ASSERT_EQ(pipe(In.data()), 0);
+  ASSERT_EQ(pipe(Out.data()), 0);
+  std::vector<const char*> Args = {"--use-oop-jit"};
+  auto I = compat::createClangInterpreter(Args, In[0], Out[1], STDERR_FILENO);
+  close(In[0]);
+  close(Out[1]);
+  ASSERT_TRUE(I);
+  EXPECT_FALSE(bool(I->ParseAndExecute(
+      "extern \"C\" long write(int, const void*, unsigned long);"
+      "write(1, \"oop-out\", 7);")));
+  pollfd P = {Out[0], POLLIN, 0};
+  ASSERT_EQ(poll(&P, 1, /*timeout=*/10000), 1);
+  std::array<char, 16> Buf{};
+  EXPECT_EQ(read(Out[0], Buf.data(), Buf.size() - 1), 7);
+  EXPECT_STREQ(Buf.data(), "oop-out");
+  close(Out[0]);
+  close(In[1]);
+}
+#endif
 #endif
 
 #ifdef LLVM_BINARY_DIR
