@@ -1267,16 +1267,21 @@ Result<size_t, Error> GetSizeOfType(ConstTypeRef TyRef) {
   if (!TyRef)
     return INTEROP_RETURN(UsageError::InvalidArgument);
   QualType QT = QualType::getFromOpaquePtr(TyRef.data);
-  // A class, or an array of one, is instantiated or completed first, with its
-  // errors: an array has a layout only if its class has one.
-  if (const auto* TT = QT->getBaseElementTypeUnsafe()->getAs<TagType>();
-      TT && isa<RecordDecl>(TT->getDecl())) {
-    Result<size_t, Error> Size = SizeOfImpl(TT->getDecl());
-    if (!Size || !QT->isArrayType())
-      return INTEROP_RETURN(std::move(Size));
+  // Each QualType::operator-> is a call when LLVM has assertions.
+  const clang::Type* Ty = QT.getTypePtr();
+  // A built-in type, the common case, is no class.
+  if (!Ty->isBuiltinType()) {
+    // A class, or an array of one, is instantiated or completed first, with
+    // its errors: an array has a layout only if its class has one.
+    if (const auto* TT = Ty->getBaseElementTypeUnsafe()->getAs<TagType>();
+        TT && isa<RecordDecl>(TT->getDecl())) {
+      Result<size_t, Error> Size = SizeOfImpl(TT->getDecl());
+      if (!Size || !Ty->isArrayType())
+        return INTEROP_RETURN(std::move(Size));
+    }
   }
 
-  auto TI = getSema().getASTContext().getTypeInfo(QT);
+  auto TI = getSema().getASTContext().getTypeInfo(Ty);
   size_t TypeSize = TI.Width;
   return INTEROP_RETURN(TypeSize / 8);
 }
