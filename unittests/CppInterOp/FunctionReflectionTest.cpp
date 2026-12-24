@@ -6117,6 +6117,94 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, FunctionReflection_UndoTest) {
 #endif
 }
 
+// The wrapper of a function may be in the input that Undo drops: the next
+// MakeFunctionCallable makes it again.
+TYPED_TEST(CPPINTEROP_TEST_MODE, FunctionReflection_UndoDropsWrapper) {
+#ifdef _WIN32
+  GTEST_SKIP() << "Invoking a wrapper is untried on Windows, as in "
+                  "FunctionReflection_Destruct";
+#endif
+#ifdef CPPINTEROP_USE_CLING
+  GTEST_SKIP() << "cling unload walks a module already freed by ORC "
+                  "clone-on-emit; skip until the cling-side fix lands.";
+#endif
+#ifdef __EMSCRIPTEN__
+  GTEST_SKIP() << "Undo of the module of an input is untried on "
+                  "Emscripten";
+#else
+  if (TypeParam::isOutOfProcess)
+    GTEST_SKIP() << "A JitCall calls its wrapper in this process, not in "
+                    "the executor";
+  // A wrapper returns through placement new.
+  TestFixture::CreateInterpreter({"-include", "new"});
+  ASSERT_TRUE(Cpp::Declare("int undo_twice(int x) { return 2 * x; }").ok());
+  Cpp::FuncRef F{VALUE_OF(Cpp::GetNamed("undo_twice")).data};
+  const auto Twice = [F](int X) {
+    Cpp::JitCall JC = VALUE_OF(Cpp::MakeFunctionCallable(F));
+    int R = 0;
+    std::array<void*, 1> Args = {&X};
+    JC.Invoke(&R, {Args.data(), Args.size()});
+    return R;
+  };
+  EXPECT_EQ(Twice(3), 6);        // makes the wrapper, in an input of its own
+  ASSERT_TRUE(Cpp::Undo().ok()); // the input of the wrapper
+  // The next one makes it again, in an input of its own: the Undo after it
+  // drops that input, not the declaration before.
+  ASSERT_TRUE(Cpp::Declare("int undo_twice_marker;").ok());
+  ASSERT_TRUE(Cpp::MakeFunctionCallable(F).ok());
+  ASSERT_TRUE(Cpp::Undo().ok());
+  ASSERT_TRUE(Cpp::GetNamed("undo_twice_marker").ok());
+  EXPECT_EQ(Twice(5), 10);
+#endif
+}
+
+// So may the wrapper of a destructor: the next Destruct makes it again.
+TYPED_TEST(CPPINTEROP_TEST_MODE, FunctionReflection_UndoDropsDtorWrapper) {
+#ifdef _WIN32
+  GTEST_SKIP() << "Invoking a wrapper is untried on Windows, as in "
+                  "FunctionReflection_Destruct";
+#endif
+#ifdef CPPINTEROP_USE_CLING
+  GTEST_SKIP() << "cling unload walks a module already freed by ORC "
+                  "clone-on-emit; skip until the cling-side fix lands.";
+#endif
+#ifdef __EMSCRIPTEN__
+  GTEST_SKIP() << "Undo of the module of an input is untried on "
+                  "Emscripten";
+#else
+  if (TypeParam::isOutOfProcess)
+    GTEST_SKIP() << "A JitCall calls its wrapper in this process, not in "
+                    "the executor";
+  // The wrappers of Construct and Destruct construct through placement new,
+  // which <new> declares.
+  TestFixture::CreateInterpreter({"-include", "new"});
+  ASSERT_TRUE(Cpp::Declare("int undo_dtors = 0;"
+                           "struct UndoDtor { ~UndoDtor() { ++undo_dtors; } };")
+                  .ok());
+  Cpp::DeclRef C = VALUE_OF(Cpp::GetNamed("UndoDtor"));
+  // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
+  const auto* Dtors = reinterpret_cast<int*>(
+      VALUE_OF(Cpp::GetVariableOffset(VALUE_OF(Cpp::GetNamed("undo_dtors")))));
+  const auto ConstructAndDestruct = [C] {
+    Cpp::ObjectRef Obj = VALUE_OF(Cpp::Construct(C));
+    ASSERT_TRUE(Cpp::Destruct(Obj, C).ok());
+  };
+  ConstructAndDestruct(); // makes the wrappers, each in an input of its own
+  EXPECT_EQ(*Dtors, 1);
+  ASSERT_TRUE(Cpp::Undo().ok()); // the input of the destructor's wrapper
+  // The next Destruct makes it again, in an input of its own: the Undo after
+  // it drops that input, not the declaration before.
+  Cpp::ObjectRef Obj = VALUE_OF(Cpp::Construct(C));
+  ASSERT_TRUE(Cpp::Declare("int undo_dtor_marker;").ok());
+  ASSERT_TRUE(Cpp::Destruct(Obj, C).ok());
+  EXPECT_EQ(*Dtors, 2);
+  ASSERT_TRUE(Cpp::Undo().ok());
+  ASSERT_TRUE(Cpp::GetNamed("undo_dtor_marker").ok());
+  ConstructAndDestruct();
+  EXPECT_EQ(*Dtors, 3);
+#endif
+}
+
 TYPED_TEST(CPPINTEROP_TEST_MODE, FunctionReflection_FailingTest1) {
 #ifdef _WIN32
   GTEST_SKIP() << "Disabled on Windows. Needs fixing.";

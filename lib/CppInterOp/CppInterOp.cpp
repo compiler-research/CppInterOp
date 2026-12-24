@@ -7963,7 +7963,11 @@ Result<void, Error> CodeComplete(std::vector<std::string>& Results,
 Result<void, Error> Undo(unsigned N) {
   INTEROP_TRACE(N);
   compat::SynthesizingCodeRAII RAII(&getInterp());
-  getInterpInfo().MaterializedODRVariables.clear();
+  InterpreterInfo& II = getInterpInfo();
+  II.MaterializedODRVariables.clear();
+  // The code of a wrapper may be in the input that is undone.
+  II.WrapperStore.clear();
+  II.DtorWrapperStore.clear();
 #ifdef CPPINTEROP_USE_CLING
   getInterp().unload(N);
   return INTEROP_RETURN(Result<void, Error>());
