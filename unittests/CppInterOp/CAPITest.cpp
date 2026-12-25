@@ -174,9 +174,6 @@ TYPED_TEST(CppInterOpTest, CAPI_ClassMemberQueries) {
 }
 
 TYPED_TEST(CppInterOpTest, CAPI_Construct) {
-#ifdef __EMSCRIPTEN__
-  GTEST_SKIP() << "Test fails for Emscripten builds";
-#endif
   if (TypeParam::isOutOfProcess)
     GTEST_SKIP() << "Test fails for OOP JIT builds";
   std::vector<const char*> args = {"-include", "new"};

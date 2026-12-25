@@ -286,9 +286,6 @@ TYPED_TEST(CPPINTEROP_TEST_MODE,
 
 TYPED_TEST(CPPINTEROP_TEST_MODE,
            FunctionReflection_MakeFunctionCallable_InheritedConstructor) {
-#ifdef __EMSCRIPTEN__
-  GTEST_SKIP() << "Test fails for Emscripten builds";
-#endif
 #if defined(CPPINTEROP_USE_CLING) && defined(_WIN32)
   GTEST_SKIP() << "Disabled on Cling/Windows.";
 #endif
@@ -387,9 +384,6 @@ TYPED_TEST(CPPINTEROP_TEST_MODE,
 // test_regression.py::test50_using_decl_base_this_offset.
 TYPED_TEST(CPPINTEROP_TEST_MODE,
            FunctionReflection_UsingShadow_BaseThisOffset) {
-#ifdef __EMSCRIPTEN__
-  GTEST_SKIP() << "Test fails for Emscripten builds";
-#endif
 #if defined(CPPINTEROP_USE_CLING) && defined(_WIN32)
   GTEST_SKIP() << "Disabled on Cling/Windows.";
 #endif
@@ -3733,11 +3727,6 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, FunctionReflection_IsStaticMethod) {
 // GetFunctionAddress.
 TYPED_TEST(CPPINTEROP_TEST_MODE,
            FunctionReflection_GetFunctionAddress_Unlinked) {
-#ifdef __EMSCRIPTEN__
-  // The intentional materialization failure leaves the process-global wasm
-  // dynamic-linking state broken for every later load (see issue #1071).
-  GTEST_SKIP() << "A failed module load poisons wasm dynamic linking";
-#endif
 #ifdef _WIN32
   // The intentional failure makes ORC print "JIT session error :" on
   // stderr, which MSBuild's canonical-error scraping promotes to a build
@@ -3875,11 +3864,6 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, FunctionReflection_IsVirtualMethod) {
 }
 
 TYPED_TEST(CPPINTEROP_TEST_MODE, FunctionReflection_JitCallAdvanced) {
-#ifdef __EMSCRIPTEN__
-#if CLANG_VERSION_MAJOR > 21
-  GTEST_SKIP() << "Test fails for Emscipten builds using LLVM 22";
-#endif
-#endif
   if (TypeParam::isOutOfProcess)
     GTEST_SKIP() << "Test fails for OOP JIT builds";
 
@@ -4785,12 +4769,6 @@ TYPED_TEST(CPPINTEROP_TEST_MODE,
   // spelled with its full explicit template argument list: the non-trailing
   // pack swallows every explicit argument. The call wrapper has to stop the
   // explicit list at the pack and leave the rest to deduction and defaults.
-#ifdef __EMSCRIPTEN__
-  // Like the other wrapper tests above (e.g. GetFunctionCallWrapper), the
-  // Emscripten JIT fails to compile the placement-new call wrapper, at least
-  // on the Linux CI hosts.
-  GTEST_SKIP() << "Test fails for Emscripten builds";
-#endif
   if (TypeParam::isOutOfProcess)
     GTEST_SKIP() << "Test fails for OOP JIT builds";
 
@@ -4914,14 +4892,6 @@ TYPED_TEST(CPPINTEROP_TEST_MODE,
   //
   // Only checks JitCall::getKind(), i.e. that the wrapper *compiles*; it never
   // Invoke()s it, so no out-of-process skip is needed.
-#ifdef __EMSCRIPTEN__
-#if CLANG_VERSION_MAJOR > 21
-  // The Emscripten JIT (LLVM 22) cannot compile this by-value wrapper -- a
-  // separate limitation from the type printing under test, shared with the
-  // other placement-new wrapper tests (e.g. FunctionReflection_Construct).
-  GTEST_SKIP() << "Test fails for Emscripten builds using LLVM 22";
-#endif
-#endif
   std::vector<const char*> interpreter_args = {"-std=c++17", "-include", "new"};
   TestFixture::CreateInterpreter(interpreter_args);
   // Single namespace block: a preceding top-level class plus a namespace in one
@@ -5259,11 +5229,6 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, FunctionReflection_ConstructClassScopeNew) {
 #ifdef _WIN32
   GTEST_SKIP() << "Disabled on Windows. Needs fixing.";
 #endif
-#ifdef __EMSCRIPTEN__
-#if CLANG_VERSION_MAJOR > 21
-  GTEST_SKIP() << "Test fails for Emscipten builds using LLVM 22";
-#endif
-#endif
   if (TypeParam::isOutOfProcess)
     GTEST_SKIP() << "Test fails for OOP JIT builds";
   std::vector<Decl*> Decls;
@@ -5383,11 +5348,6 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, FunctionReflection_ConstructClassScopeNew) {
 TYPED_TEST(CPPINTEROP_TEST_MODE, FunctionReflection_ConstructPOD) {
 #ifdef _WIN32
   GTEST_SKIP() << "Disabled on Windows. Needs fixing.";
-#endif
-#ifdef __EMSCRIPTEN__
-#if CLANG_VERSION_MAJOR > 21
-  GTEST_SKIP() << "Test fails for Emscipten builds using LLVM 22";
-#endif
 #endif
   if (TypeParam::isOutOfProcess)
     GTEST_SKIP() << "Test fails for OOP JIT builds";
@@ -6006,11 +5966,6 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, FunctionReflection_DeducingThisIntrospection) {
 }
 
 TYPED_TEST(CPPINTEROP_TEST_MODE, FunctionReflection_DeducingThisJitCall) {
-#ifdef __EMSCRIPTEN__
-#if CLANG_VERSION_MAJOR > 21
-  GTEST_SKIP() << "Test fails for Emscripten builds using LLVM 22";
-#endif
-#endif
   if (TypeParam::isOutOfProcess)
     GTEST_SKIP() << "Test fails for OOP JIT builds";
 
@@ -6059,11 +6014,6 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, FunctionReflection_DeducingThisJitCall) {
 
 TYPED_TEST(CPPINTEROP_TEST_MODE,
            FunctionReflection_DeducingThisRValueRefJitCall) {
-#ifdef __EMSCRIPTEN__
-#if CLANG_VERSION_MAJOR > 21
-  GTEST_SKIP() << "Test fails for Emscripten builds using LLVM 22";
-#endif
-#endif
   if (TypeParam::isOutOfProcess)
     GTEST_SKIP() << "Test fails for OOP JIT builds";
 
@@ -6169,11 +6119,6 @@ TYPED_TEST(CPPINTEROP_TEST_MODE,
 }
 
 TYPED_TEST(CPPINTEROP_TEST_MODE, FunctionReflection_DeducingThisByValueCopy) {
-#ifdef __EMSCRIPTEN__
-#if CLANG_VERSION_MAJOR > 21
-  GTEST_SKIP() << "Test fails for Emscripten builds using LLVM 22";
-#endif
-#endif
   if (TypeParam::isOutOfProcess)
     GTEST_SKIP() << "Test fails for OOP JIT builds";
 
@@ -6275,11 +6220,6 @@ static int JitCallIntNullary(const char* ns, const char* fn) {
 
 TYPED_TEST(CPPINTEROP_TEST_MODE,
            FunctionReflection_DeducingThisBlogDeduplication) {
-#ifdef __EMSCRIPTEN__
-#if CLANG_VERSION_MAJOR > 21
-  GTEST_SKIP() << "Test fails for Emscripten builds using LLVM 22";
-#endif
-#endif
   if (TypeParam::isOutOfProcess)
     GTEST_SKIP() << "Test fails for OOP JIT builds";
 
@@ -6307,11 +6247,6 @@ TYPED_TEST(CPPINTEROP_TEST_MODE,
 
 TYPED_TEST(CPPINTEROP_TEST_MODE,
            FunctionReflection_DeducingThisBlogCRTPPostfix) {
-#ifdef __EMSCRIPTEN__
-#if CLANG_VERSION_MAJOR > 21
-  GTEST_SKIP() << "Test fails for Emscripten builds using LLVM 22";
-#endif
-#endif
   if (TypeParam::isOutOfProcess)
     GTEST_SKIP() << "Test fails for OOP JIT builds";
 
@@ -6341,11 +6276,6 @@ TYPED_TEST(CPPINTEROP_TEST_MODE,
 
 TYPED_TEST(CPPINTEROP_TEST_MODE,
            FunctionReflection_DeducingThisBlogRecursiveLambda) {
-#ifdef __EMSCRIPTEN__
-#if CLANG_VERSION_MAJOR > 21
-  GTEST_SKIP() << "Test fails for Emscripten builds using LLVM 22";
-#endif
-#endif
   if (TypeParam::isOutOfProcess)
     GTEST_SKIP() << "Test fails for OOP JIT builds";
 
@@ -6370,11 +6300,6 @@ TYPED_TEST(CPPINTEROP_TEST_MODE,
 
 TYPED_TEST(CPPINTEROP_TEST_MODE,
            FunctionReflection_DeducingThisBlogLambdaForwarding) {
-#ifdef __EMSCRIPTEN__
-#if CLANG_VERSION_MAJOR > 21
-  GTEST_SKIP() << "Test fails for Emscripten builds using LLVM 22";
-#endif
-#endif
   if (TypeParam::isOutOfProcess)
     GTEST_SKIP() << "Test fails for OOP JIT builds";
 
@@ -6404,11 +6329,6 @@ TYPED_TEST(CPPINTEROP_TEST_MODE,
 
 TYPED_TEST(CPPINTEROP_TEST_MODE,
            FunctionReflection_DeducingThisBlogPassByValue) {
-#ifdef __EMSCRIPTEN__
-#if CLANG_VERSION_MAJOR > 21
-  GTEST_SKIP() << "Test fails for Emscripten builds using LLVM 22";
-#endif
-#endif
   if (TypeParam::isOutOfProcess)
     GTEST_SKIP() << "Test fails for OOP JIT builds";
 
@@ -6446,11 +6366,6 @@ TYPED_TEST(CPPINTEROP_TEST_MODE,
 
 TYPED_TEST(CPPINTEROP_TEST_MODE,
            FunctionReflection_DeducingThisBlogSfinaeTransform) {
-#ifdef __EMSCRIPTEN__
-#if CLANG_VERSION_MAJOR > 21
-  GTEST_SKIP() << "Test fails for Emscripten builds using LLVM 22";
-#endif
-#endif
   if (TypeParam::isOutOfProcess)
     GTEST_SKIP() << "Test fails for OOP JIT builds";
 
@@ -6481,9 +6396,6 @@ TYPED_TEST(CPPINTEROP_TEST_MODE,
 // MoveOnly's deleted copy constructor is also non-trivial (Payload's is
 // user-provided), so triviality bits cannot classify it.
 TYPED_TEST(CPPINTEROP_TEST_MODE, FunctionReflection_MoveOnlyByValueArgs) {
-#ifdef __EMSCRIPTEN__
-  GTEST_SKIP() << "Test fails for Emscripten builds";
-#endif
   if (TypeParam::isOutOfProcess)
     GTEST_SKIP() << "Test fails for OOP JIT builds";
 
@@ -6550,9 +6462,6 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, FunctionReflection_MoveOnlyByValueArgs) {
 // clean under ASan/LSan.
 TYPED_TEST(CPPINTEROP_TEST_MODE,
            FunctionReflection_DiscardDuplicateWeakEmulatedTLS) {
-#ifdef __EMSCRIPTEN__
-  GTEST_SKIP() << "Test fails for Emscripten builds";
-#endif
 #ifdef CPPINTEROP_USE_CLING
   GTEST_SKIP() << "dedupeWeakEmulatedTLS is wired into the clang-repl "
                   "CppInternal::Interpreter path, not cling's interpreter";
@@ -6608,9 +6517,6 @@ TYPED_TEST(CPPINTEROP_TEST_MODE,
 // above.
 TYPED_TEST(CPPINTEROP_TEST_MODE,
            FunctionReflection_DiscardDuplicateWeakEmulatedTLSZeroInit) {
-#ifdef __EMSCRIPTEN__
-  GTEST_SKIP() << "Test fails for Emscripten builds";
-#endif
 #ifdef CPPINTEROP_USE_CLING
   GTEST_SKIP() << "dedupeWeakEmulatedTLS is wired into the clang-repl "
                   "CppInternal::Interpreter path, not cling's interpreter";
@@ -6663,9 +6569,6 @@ TYPED_TEST(CPPINTEROP_TEST_MODE,
 // in a private member class is not spellable there (and, unlike a typedef of
 // a builtin, is not desugared by get_type_as_string), the canonical type is.
 TYPED_TEST(CPPINTEROP_TEST_MODE, FunctionReflection_PrivateTypedefReturn) {
-#ifdef __EMSCRIPTEN__
-  GTEST_SKIP() << "Test fails for Emscripten builds";
-#endif
   if (TypeParam::isOutOfProcess)
     GTEST_SKIP() << "Test fails for OOP JIT builds";
 
@@ -6734,9 +6637,6 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, FunctionReflection_PrivateTypedefChainReturn) {
 // the canonical type is spellable. A typedef of a class type underneath keeps
 // the sugar from being desugared when the type is printed (a builtin would be).
 TYPED_TEST(CPPINTEROP_TEST_MODE, FunctionReflection_DecltypeReturn) {
-#ifdef __EMSCRIPTEN__
-  GTEST_SKIP() << "Test fails for Emscripten builds";
-#endif
   if (TypeParam::isOutOfProcess)
     GTEST_SKIP() << "Test fails for OOP JIT builds";
 
