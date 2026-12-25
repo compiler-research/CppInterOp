@@ -131,6 +131,30 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, Consumer_CapturesParseError) {
   EXPECT_EQ(Cpp::GetPendingDiagnosticCount(), 0U);
 }
 
+// ActivateInterpreter reorders the interpreters; each interpreter's
+// diagnostics must still reach its own info.
+TYPED_TEST(CPPINTEROP_TEST_MODE, Consumer_FollowsItsInterpreterWhenActivated) {
+#ifdef _WIN32
+  GTEST_SKIP() << "chained diagnostic trips MSBuild error scanning on Windows";
+#endif
+  Cpp::InterpRef I1 = TestFixture::CreateInterpreter();
+  Cpp::InterpRef I2 = TestFixture::CreateInterpreter();
+  ASSERT_TRUE(I1 && I2);
+  ASSERT_TRUE(Cpp::ActivateInterpreter(I1));
+  Cpp::ClearPendingDiagnostics(I1);
+  Cpp::ClearPendingDiagnostics(I2);
+
+  EXPECT_NE(0, Cpp::Declare("int err = ;", /*silent=*/false));
+  EXPECT_GT(Cpp::GetPendingDiagnosticCount(I1), 0U);
+  EXPECT_EQ(Cpp::GetPendingDiagnosticCount(I2), 0U);
+  Cpp::ClearPendingDiagnostics(I1);
+
+  // Newest first: an out-of-process executor inherits the pipes of the
+  // executors started before it, so deleting I1 first waits on I2's.
+  EXPECT_TRUE(Cpp::DeleteInterpreter(I2));
+  EXPECT_TRUE(Cpp::DeleteInterpreter(I1));
+}
+
 // Successful Declare must not leave stale diagnostics behind.
 TYPED_TEST(CPPINTEROP_TEST_MODE, Consumer_OkDeclareLeavesBufferEmpty) {
   TestFixture::CreateInterpreter();

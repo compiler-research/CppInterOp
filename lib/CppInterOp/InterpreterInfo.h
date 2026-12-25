@@ -66,40 +66,18 @@ struct InterpreterInfo {
                   std::vector<std::string> ArgvStrs = {})
       : Interpreter(I), isOwned(Owned), ArgvStorage(std::move(ArgvStrs)) {}
 
-  InterpreterInfo(InterpreterInfo&& Other) noexcept
-      : Interpreter(Other.Interpreter), isOwned(Other.isOwned),
-        ArgvStorage(std::move(Other.ArgvStorage)),
-        OdrUseCounter(Other.OdrUseCounter),
-        MaterializedODRVariables(std::move(Other.MaterializedODRVariables)) {
-    Other.Interpreter = nullptr;
-    Other.isOwned = false;
-  }
-  InterpreterInfo& operator=(InterpreterInfo&& Other) noexcept {
-    if (this != &Other) {
-      if (isOwned)
-        delete Interpreter;
-      Interpreter = Other.Interpreter;
-      isOwned = Other.isOwned;
-      ArgvStorage = std::move(Other.ArgvStorage);
-      OdrUseCounter = Other.OdrUseCounter;
-      MaterializedODRVariables = std::move(Other.MaterializedODRVariables);
-      Other.Interpreter = nullptr;
-      Other.isOwned = false;
-    }
-    return *this;
-  }
-
   ~InterpreterInfo() {
     if (isOwned)
       delete Interpreter;
   }
 
+  // Not movable: the diagnostic consumer and callers keep pointers into it.
   InterpreterInfo(const InterpreterInfo&) = delete;
   InterpreterInfo& operator=(const InterpreterInfo&) = delete;
 };
 
 /// Resolve an InterpRef to the impl-side struct. When I is null,
-/// returns the active (last-created) interpreter.
+/// returns the active (last-activated) interpreter.
 CPPINTEROP_API InterpreterInfo* GetInterpInfo(InterpRef I = nullptr);
 
 /// Wire CppInterOp's DiagnosticConsumer into the interpreter's

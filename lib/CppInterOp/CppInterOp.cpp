@@ -119,10 +119,10 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
-#include <deque>
 #include <iostream>
 #include <iterator>
 #include <limits>
+#include <list>
 #include <map>
 #include <memory>
 #include <optional>
@@ -211,9 +211,9 @@ struct InterpreterShutdown {
 };
 
 // Function-static storage for interpreters
-static std::deque<InterpreterInfo>&
+static std::list<InterpreterInfo>&
 GetInterpreters(bool SetCrashHandler = true) {
-  static llvm::ManagedStatic<std::deque<InterpreterInfo>> sInterpreters;
+  static llvm::ManagedStatic<std::list<InterpreterInfo>> sInterpreters;
   static std::once_flag ProcessInitialized;
   std::call_once(ProcessInitialized, [SetCrashHandler]() {
     if (SetCrashHandler)
@@ -249,8 +249,8 @@ GetInterpreters(bool SetCrashHandler = true) {
 
 // Global crash handler for the entire process
 static void DefaultProcessCrashHandler(void*) {
-  // Access the static deque via the getter
-  std::deque<InterpreterInfo>& Interps = GetInterpreters();
+  // Access the static list via the getter
+  std::list<InterpreterInfo>& Interps = GetInterpreters();
 
   llvm::errs() << "\n**************************************************\n";
   llvm::errs() << "  CppInterOp CRASH DETECTED\n";
@@ -288,7 +288,7 @@ static void DefaultProcessCrashHandler(void*) {
 
 static void RegisterInterpreter(compat::Interpreter* I, bool Owned,
                                 std::vector<std::string> ArgvStorage = {}) {
-  std::deque<InterpreterInfo>& Interps = GetInterpreters(Owned);
+  std::list<InterpreterInfo>& Interps = GetInterpreters(Owned);
   Interps.emplace_back(I, Owned, std::move(ArgvStorage));
   InstallDiagConsumer(&Interps.back());
 }
@@ -317,7 +317,7 @@ CPPINTEROP_API InterpreterInfo* GetInterpInfo(InterpRef I) {
 
 InterpRef GetInterpreter() {
   INTEROP_TRACE();
-  std::deque<InterpreterInfo>& Interps = GetInterpreters();
+  std::list<InterpreterInfo>& Interps = GetInterpreters();
   if (Interps.empty())
     return INTEROP_RETURN(nullptr);
   return INTEROP_RETURN(Interps.back().Interpreter);
@@ -338,7 +338,7 @@ bool ActivateInterpreter(InterpRef I) {
   if (!I)
     return INTEROP_RETURN(false);
 
-  std::deque<InterpreterInfo>& Interps = GetInterpreters();
+  std::list<InterpreterInfo>& Interps = GetInterpreters();
   auto* Interp = unwrap<compat::Interpreter>(I);
   auto found =
       std::find_if(Interps.begin(), Interps.end(), [Interp](const auto& Info) {
@@ -347,15 +347,15 @@ bool ActivateInterpreter(InterpRef I) {
   if (found == Interps.end())
     return INTEROP_RETURN(false);
 
-  if (std::next(found) != Interps.end()) // if not already last element.
-    std::rotate(found, found + 1, Interps.end());
+  // Relinks the node: the info, and pointers into it, stay where they are.
+  Interps.splice(Interps.end(), Interps, found);
 
   return INTEROP_RETURN(true); // success
 }
 
 bool DeleteInterpreter(InterpRef I /*=nullptr*/) {
   INTEROP_TRACE(I);
-  std::deque<InterpreterInfo>& Interps = GetInterpreters();
+  std::list<InterpreterInfo>& Interps = GetInterpreters();
   if (Interps.empty())
     return INTEROP_RETURN(false);
 
