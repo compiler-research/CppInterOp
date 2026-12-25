@@ -235,6 +235,15 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, ScopeReflection_IsAggregate) {
   EXPECT_FALSE(Cpp::IsAggregate(Decls[4]));
 }
 
+// A class that is only declared is not known to be an aggregate.
+TYPED_TEST(CPPINTEROP_TEST_MODE, ScopeReflection_IsAggregateNoDefinition) {
+  TestFixture::CreateInterpreter();
+  ASSERT_EQ(Cpp::Declare("struct AggFwd;"), 0);
+  Cpp::DeclRef Fwd = Cpp::GetNamed("AggFwd");
+  ASSERT_TRUE(Fwd);
+  EXPECT_FALSE(Cpp::IsAggregate(Fwd));
+}
+
 // A null declaration is of no kind, and a declaration of the wrong kind has
 // none of the properties of a class or a template.
 TYPED_TEST(CPPINTEROP_TEST_MODE, ScopeReflection_NullOrWrongKindDecl) {

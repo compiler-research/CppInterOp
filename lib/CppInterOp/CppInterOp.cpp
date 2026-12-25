@@ -654,9 +654,11 @@ bool IsAggregate(ConstDeclRef DRef) {
     if (ValD->getType()->isArrayType())
       return INTEROP_RETURN(true);
 
-  // struct, class, union
-  if (const auto* CXXRD = dyn_cast_or_null<CXXRecordDecl>(D))
-    return INTEROP_RETURN(CXXRD->isAggregate());
+  // struct, class, union; only a definition knows whether it is one.
+  if (const auto* CXXRD = dyn_cast_or_null<CXXRecordDecl>(D)) {
+    CXXRD = CXXRD->getDefinition();
+    return INTEROP_RETURN(CXXRD && CXXRD->isAggregate());
+  }
 
   return INTEROP_RETURN(false);
 }
