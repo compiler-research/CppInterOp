@@ -8,6 +8,7 @@
 #include "clang/AST/ASTDumper.h"
 #include "clang/AST/Decl.h"
 #include "clang/AST/DeclBase.h"
+#include "clang/AST/DeclCXX.h"
 #include "clang/AST/ExternalASTSource.h"
 #include "clang/AST/GlobalDecl.h"
 #include "clang/AST/Type.h"
@@ -1142,6 +1143,28 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, ScopeReflection_GetNamedParentNotAScope) {
   EXPECT_FALSE(Cpp::GetNamed("g2", gv));
   EXPECT_TRUE(Cpp::IsVisibleName("g2"));
   EXPECT_FALSE(Cpp::IsVisibleName("g2", gv));
+}
+
+TYPED_TEST(CPPINTEROP_TEST_MODE, ScopeReflection_GetNamedEmptyName) {
+  TestFixture::CreateInterpreter();
+  Interp->declare(R"(
+    template <typename T> struct W { T t; };
+    W<int>* wp;
+  )");
+  Cpp::DeclRef W = Cpp::GetScopeFromType(
+      Cpp::GetPointeeType(Cpp::GetVariableType(Cpp::GetNamed("wp"))));
+  const auto* RD = Cpp::unwrap<clang::CXXRecordDecl>(W);
+  ASSERT_TRUE(RD);
+  ASSERT_FALSE(RD->hasDefinition());
+  // Lookup finds nothing by an empty name. Looking it up in W<int> would
+  // instantiate W<int> (or, in IsVisibleName, assert that it is complete).
+  EXPECT_FALSE(Cpp::GetNamed("", W));
+  EXPECT_FALSE(Cpp::GetType("", W));
+  EXPECT_FALSE(RD->hasDefinition());
+  EXPECT_FALSE(Cpp::IsVisibleName("", W));
+  EXPECT_FALSE(RD->hasDefinition());
+  EXPECT_TRUE(Cpp::GetNamed("t", W));
+  EXPECT_TRUE(RD->hasDefinition());
 }
 
 TYPED_TEST(CPPINTEROP_TEST_MODE, ScopeReflection_IsVisibleName) {

@@ -1412,6 +1412,9 @@ clang::NamedDecl* LookupUnqualified(clang::Sema& S,
 
 DeclRef GetNamed(const std::string& name, ConstDeclRef parent /*= nullptr*/) {
   INTEROP_TRACE(name, parent);
+  // Lookup finds nothing by an empty name: do not complete the parent.
+  if (name.empty())
+    return INTEROP_RETURN(nullptr);
   clang::DeclContext* Within = nullptr;
   if (parent) {
     auto* D = unwrap<clang::Decl>(GetUnderlyingScope(parent));
@@ -1469,6 +1472,9 @@ DeclRef GetNamed(const std::string& name, ConstDeclRef parent /*= nullptr*/) {
 
 bool IsVisibleName(const std::string& name, ConstDeclRef parent /*= nullptr*/) {
   INTEROP_TRACE(name, parent);
+  // Lookup finds nothing by an empty name: do not complete the parent.
+  if (name.empty())
+    return INTEROP_RETURN(false);
   clang::DeclContext* Within = nullptr;
   if (parent) {
     auto* D = unwrap<clang::Decl>(GetUnderlyingScope(parent));
