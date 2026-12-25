@@ -102,6 +102,7 @@
 #include "llvm/Support/Error.h"
 #include "llvm/Support/FileSystem.h"
 #include "llvm/Support/ManagedStatic.h"
+#include "llvm/Support/MathExtras.h"
 #include "llvm/Support/Path.h"
 #include "llvm/Support/Process.h"
 #include "llvm/Support/Signals.h"
@@ -6846,7 +6847,12 @@ void GetOperator(ConstDeclRef DRef, Operator op,
 
 ObjectRef Allocate(DeclRef DRef, size_t count) {
   INTEROP_TRACE(DRef, count);
-  return INTEROP_RETURN((ObjectRef)::operator new(Cpp::SizeOf(DRef) * count));
+  // A product that wraps would allocate less than count objects need.
+  bool Overflowed = false;
+  size_t Size = llvm::SaturatingMultiply(Cpp::SizeOf(DRef), count, &Overflowed);
+  if (Overflowed)
+    return INTEROP_RETURN(nullptr);
+  return INTEROP_RETURN((ObjectRef)::operator new(Size));
 }
 
 void Deallocate(DeclRef DRef, ObjectRef address, size_t count) {
