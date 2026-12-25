@@ -1312,16 +1312,24 @@ DeclRef GetScope(const std::string& name, ConstDeclRef parent) {
 
 DeclRef GetScopeFromCompleteName(const std::string& name) {
   INTEROP_TRACE(name);
+  if (name.empty() || name == "::")
+    return INTEROP_RETURN(GetGlobalScope());
   std::string delim = "::";
   size_t start = 0;
   size_t end = name.find(delim);
   DeclRef curr_scope = nullptr;
-  while (end != std::string::npos) {
-    curr_scope = GetScope(name.substr(start, end - start), curr_scope);
+  while (true) {
+    std::string part = name.substr(start, end - start);
+    // GetScope("") is the global scope, which only a leading "::" names.
+    if (part.empty() && start != 0)
+      return INTEROP_RETURN(nullptr);
+    curr_scope = GetScope(part, curr_scope);
+    // A null scope means the global one to GetScope: stop at a missing part.
+    if (!curr_scope || end == std::string::npos)
+      return INTEROP_RETURN(curr_scope);
     start = end + delim.length();
     end = name.find(delim, start);
   }
-  return INTEROP_RETURN(GetScope(name.substr(start, end), curr_scope));
 }
 
 // Sema::CurScope is private, but we need to reseat it briefly to drive
