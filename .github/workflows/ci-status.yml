@@ -2,7 +2,9 @@ name: CI status
 
 # One comment on each pull request about how its CI ran: what changed since
 # the push before (with a rebase left out), the cppjit branch it is built
-# with, where its macOS jobs ran, and Codecov's results. See
+# with, where its macOS jobs ran, Codecov's results, whether ci-workflows
+# was rebuilding its caches, and which jobs waited for a self-hosted
+# runner. See
 # compiler-research/ci-workflows docs/ci-status.md.
 
 on:
@@ -35,11 +37,16 @@ jobs:
         github.event.workflow_run.head_branch) }}
       cancel-in-progress: ${{ github.event_name == 'workflow_run' }}
     # A full SHA: the job holds a token that can write.
-    uses: compiler-research/ci-workflows/.github/workflows/ci-status.yml@07a7321eaa2dc289bf976704ed33cc5801120fa1
+    uses: compiler-research/ci-workflows/.github/workflows/ci-status.yml@716b12e591fa74aa9fd59674bd486e214bbde6fc
     permissions:
       actions: read          # the build's runs and jobs
       checks: read           # the pick job's notice, Codecov's checks
       contents: read         # the merge bases
       pull-requests: write   # the comment
     with:
+      show: changes,linked,macos,codecov,infra,waiting
       linked-repo: compiler-research/cppjit
+      # The repositories whose jobs share our self-hosted runners; the
+      # others first, as the job listings are capped.
+      runner-repos: >-
+        compiler-research/cppjit,vgvassilev/clad,compiler-research/CppInterOp
