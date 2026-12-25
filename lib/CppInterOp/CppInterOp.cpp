@@ -221,8 +221,10 @@ struct InterpreterShutdown {
 static std::list<InterpreterInfo>&
 GetInterpreters(bool SetCrashHandler = true) {
   static llvm::ManagedStatic<std::list<InterpreterInfo>> sInterpreters;
-  static std::once_flag ProcessInitialized;
-  std::call_once(ProcessInitialized, [SetCrashHandler]() {
+  // Once per process. Every call of the API comes here, some several times:
+  // on later calls the guard of a local static is a load, where call_once
+  // sets thread-locals and calls pthread_once.
+  static const bool ProcessInitialized = [SetCrashHandler]() {
     if (SetCrashHandler)
       llvm::sys::PrintStackTraceOnErrorSignal("CppInterOp");
 
@@ -245,7 +247,9 @@ GetInterpreters(bool SetCrashHandler = true) {
                                   /*Cookie=*/nullptr);
       llvm::install_out_of_memory_new_handler();
     }
-  });
+    return true;
+  }();
+  (void)ProcessInitialized;
 
   // Constructed after sInterpreters above, so its dtor fires first at
   // process exit; see InterpreterShutdown.
@@ -330,7 +334,11 @@ bool IsSameRegistration(const compat::Interpreter* I, uint64_t Serial) {
   return Info && Info->Serial == Serial;
 }
 
-static InterpreterInfo& getInterpInfo(compat::Interpreter* I = nullptr) {
+// getInterp and getInterpInfo are a few instructions on the path of every
+// call; inlined always, so that the inliner's budget in a large caller does
+// not leave them out of line there.
+LLVM_ATTRIBUTE_ALWAYS_INLINE static InterpreterInfo&
+getInterpInfo(compat::Interpreter* I = nullptr) {
   auto& Interps = GetInterpreters();
   assert(!Interps.empty() &&
          "Interpreter instance must be set before calling this!");
@@ -342,7 +350,8 @@ static InterpreterInfo& getInterpInfo(compat::Interpreter* I = nullptr) {
   return Interps.back();
 }
 
-static compat::Interpreter& getInterp(InterpRef I = nullptr) {
+LLVM_ATTRIBUTE_ALWAYS_INLINE static compat::Interpreter&
+getInterp(InterpRef I = nullptr) {
   if (I)
     return *unwrap<compat::Interpreter>(I);
   return *getInterpInfo().Interpreter;
