@@ -234,15 +234,14 @@ TYPED_TEST(CppInterOpTest, CAPI_Evaluate) {
   // Null HadError pointer is documented as supported.
   EXPECT_EQ(cppinterop_Evaluate("7 * 6", nullptr), 42);
 
-  // Error path: function writes true to HadError and returns ~0UL.
+  // Error path: function writes true to HadError and returns -1, all bits
+  // of intptr_t set also where long has 32 bits (LLP64).
   // Use a no-Value-after-success snippet (pure declaration) instead of
   // `#error`; both hit the `!V.hasValue()` arm in CXCppInterOp.cpp's
   // legacy Evaluate, but `#error` emits clang diagnostics that MSBuild's
   // error-regex flags as a compile failure on the Windows CI runner.
   had_error = false;
-  EXPECT_EQ(static_cast<unsigned long>(
-                cppinterop_Evaluate("class CAPIEvalNoValue {};", &had_error)),
-            ~0UL);
+  EXPECT_EQ(cppinterop_Evaluate("class CAPIEvalNoValue {};", &had_error), -1);
   EXPECT_TRUE(had_error);
 }
 
