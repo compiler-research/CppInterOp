@@ -37,6 +37,10 @@
 #include "CppInterOpInterpreter.h" // IWYU pragma: keep
 #endif
 
+namespace clang {
+class DiagnosticConsumer;
+} // namespace clang
+
 namespace Cpp {
 
 struct InterpreterInfo {
@@ -66,6 +70,8 @@ struct InterpreterInfo {
   // Definitions successfully emitted before GetVariableOffset's first lookup.
   // Clear on undo so a removed JIT definition can be materialized again.
   llvm::DenseSet<const clang::VarDecl*> MaterializedODRVariables;
+  // What InstallDiagConsumer installed; the engine owns it.
+  clang::DiagnosticConsumer* DiagConsumer = nullptr;
 
   InterpreterInfo(compat::Interpreter* I, bool Owned,
                   std::vector<std::string> ArgvStrs = {})
@@ -89,6 +95,11 @@ CPPINTEROP_API InterpreterInfo* GetInterpInfo(InterpRef I = nullptr);
 /// DiagnosticsEngine so parser/sema diagnostics flow into II->StoredDiags
 /// and continue forwarding to whatever consumer Clang already had.
 CPPINTEROP_API void InstallDiagConsumer(InterpreterInfo* II);
+
+/// Give the engine back the consumer that InstallDiagConsumer chained to, if
+/// the engine still has ours. If the host has replaced or wrapped ours, the
+/// engine is left alone, and the host must send ours no more diagnostics.
+void UninstallDiagConsumer(InterpreterInfo& II);
 
 } // namespace Cpp
 

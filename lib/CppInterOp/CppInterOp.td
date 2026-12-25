@@ -1691,7 +1691,9 @@ by calling dlclose.}];
 
 def UseExternalInterpreter : CppInterOpAPI {
   let Doc = [{Sets the Interpreter instance with an external interpreter,
-meant to be called before any other API calls.}];
+meant to be called before any other API calls. Call DeleteInterpreter before
+destroying \c I; it gives \c I's DiagnosticsEngine back the consumer it
+had.}];
   let ReturnType = "void";
   let Args = [Arg<"InterpRef", "I">];
 }

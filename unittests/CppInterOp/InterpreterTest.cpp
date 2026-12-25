@@ -2,6 +2,7 @@
 #include "Utils.h"
 
 #include "../../lib/CppInterOp/CompatibilityGLIBC.h"
+#include "../../lib/CppInterOp/InterpreterInfo.h"
 
 #include "CppInterOp/CppInterOp.h"
 
@@ -13,7 +14,9 @@
 #include "clang/Interpreter/Interpreter.h"
 #endif // CPPINTEROP_USE_REPL
 
+#include "clang/Basic/Diagnostic.h"
 #include "clang/Basic/Version.h"
+#include "clang/Frontend/CompilerInstance.h"
 
 #include "llvm/ADT/SmallString.h"
 #include "llvm/Config/llvm-config.h"
@@ -1029,6 +1032,82 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, Interpreter_ExternalInterpreter) {
 #ifdef CPPINTEROP_USE_CLING
   delete ExtInterp;
 #endif
+}
+
+#ifdef CPPINTEROP_USE_CLING
+namespace {
+// Counts errors itself: cling clear()s its consumer's counts after each
+// transaction.
+class ErrorCountingConsumer : public clang::DiagnosticConsumer {
+public:
+  unsigned Errors = 0;
+  void HandleDiagnostic(clang::DiagnosticsEngine::Level Level,
+                        const clang::Diagnostic& Info) override {
+    if (Level >= clang::DiagnosticsEngine::Error)
+      ++Errors;
+    clang::DiagnosticConsumer::HandleDiagnostic(Level, Info);
+  }
+};
+} // namespace
+
+// ROOT keeps its cling::Interpreter after CppInterOp lets go of it.
+TYPED_TEST(CPPINTEROP_TEST_MODE, Interpreter_ExternalGetsItsDiagConsumerBack) {
+  if (TestFixture::IsOutOfProcess())
+    GTEST_SKIP() << "The external interpreter runs in-process";
+  // UseExternalInterpreter needs an empty registry, and under ASan the
+  // interpreters of earlier tests are not deleted when they end.
+  while (Cpp::DeleteInterpreter())
+    ;
+  std::string MainExecutableName = sys::fs::getMainExecutable(nullptr, nullptr);
+  llvm::SmallString<128> P(LLVM_BINARY_DIR);
+  llvm::sys::path::append(P, CLANG_INSTALL_LIBDIR_BASENAME, "clang",
+                          CLANG_VERSION_MAJOR_STRING);
+  std::string ResourceDir = std::string(P.str());
+  std::vector<const char*> ClingArgv = {MainExecutableName.c_str(),
+                                        "-resource-dir", ResourceDir.c_str(),
+                                        "-std=c++17"};
+  auto I =
+      std::make_unique<cling::Interpreter>(ClingArgv.size(), &ClingArgv[0]);
+  clang::DiagnosticsEngine& Diag = I->getCI()->getDiagnostics();
+  // Cling does not own its consumer, so it is put back unowned below.
+  ASSERT_FALSE(Diag.ownsClient());
+  clang::DiagnosticConsumer* Cling = Diag.getClient();
+
+  // UseExternalInterpreter also sets SkipShutDown, file-static in
+  // CppInterOp, for the rest of this binary.
+  // An engine may also own the host's consumer.
+  for (bool EngineOwns : {false, true}) {
+    SCOPED_TRACE(EngineOwns ? "engine owns the consumer" : "host owns it");
+    auto* Host = new ErrorCountingConsumer;
+    std::unique_ptr<ErrorCountingConsumer> HostOwned(EngineOwns ? nullptr
+                                                                : Host);
+    Diag.setClient(Host, EngineOwns);
+
+    Cpp::UseExternalInterpreter(I.get());
+    EXPECT_NE(Diag.getClient(), Host);
+    EXPECT_TRUE(Cpp::DeleteInterpreter(I.get()));
+    EXPECT_EQ(Diag.getClient(), Host);
+    EXPECT_EQ(Diag.ownsClient(), EngineOwns);
+    EXPECT_NE(I->declare("int err = ;"), cling::Interpreter::kSuccess);
+    EXPECT_GT(Host->Errors, 0U);
+    Diag.setClient(Cling, /*ShouldOwnClient=*/false);
+  }
+}
+#endif // CPPINTEROP_USE_CLING
+
+// A host that keeps the interpreter may replace our consumer, which frees
+// it; DeleteInterpreter must then leave the host's consumer alone.
+TYPED_TEST(CPPINTEROP_TEST_MODE, Interpreter_LeavesAReplacedDiagConsumer) {
+  Cpp::InterpRef Ref = TestFixture::CreateInterpreter();
+  auto* I = Cpp::unwrap<compat::Interpreter>(Ref);
+  clang::DiagnosticsEngine& Diag = I->getCI()->getDiagnostics();
+  clang::IgnoringDiagConsumer Host;
+  Diag.setClient(&Host, /*ShouldOwnClient=*/false);
+  // Keep the interpreter past DeleteInterpreter, as such a host does.
+  Cpp::GetInterpInfo(Ref)->isOwned = false;
+  EXPECT_TRUE(Cpp::DeleteInterpreter(Ref));
+  EXPECT_EQ(Diag.getClient(), &Host);
+  delete I;
 }
 
 // Verify the basic crash banner and Active Interpreter reporting
