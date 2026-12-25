@@ -3,6 +3,8 @@
 
 #include "../../lib/CppInterOp/Compatibility.h"
 #include "../../lib/CppInterOp/CompatibilityGLIBC.h"
+#include "../../lib/CppInterOp/InterpreterInfo.h"
+#include "../../lib/CppInterOp/Unwrap.h"
 
 #include "CppInterOp/CppInterOp.h"
 
@@ -14,7 +16,9 @@
 #include "clang/Interpreter/Interpreter.h"
 #endif // CPPINTEROP_USE_REPL
 
+#include "clang/Basic/Diagnostic.h"
 #include "clang/Basic/Version.h"
+#include "clang/Frontend/CompilerInstance.h"
 
 #include "llvm/ADT/SmallString.h"
 #include "llvm/Config/llvm-config.h"
@@ -1062,6 +1066,88 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, Interpreter_ExternalInterpreter) {
 #ifdef CPPINTEROP_USE_CLING
   delete ExtInterp;
 #endif
+}
+
+namespace {
+// Counts errors itself: cling clear()s its consumer's counts after each
+// transaction.
+class ErrorCountingConsumer : public clang::DiagnosticConsumer {
+public:
+  unsigned Errors = 0;
+  void HandleDiagnostic(clang::DiagnosticsEngine::Level Level,
+                        const clang::Diagnostic& Info) override {
+    if (Level >= clang::DiagnosticsEngine::Error)
+      ++Errors;
+    clang::DiagnosticConsumer::HandleDiagnostic(Level, Info);
+  }
+};
+} // namespace
+
+// A host may keep its interpreter after CppInterOp lets go of it, as ROOT
+// keeps its cling::Interpreter.
+TYPED_TEST(CPPINTEROP_TEST_MODE, Interpreter_ExternalGetsItsDiagConsumerBack) {
+  if (TestFixture::IsOutOfProcess())
+    GTEST_SKIP() << "The external interpreter runs in-process";
+  // UseExternalInterpreter needs an empty registry, and under ASan the
+  // interpreters of earlier tests are not deleted when they end.
+  while (Cpp::DeleteInterpreter())
+    ;
+  // An interpreter that CppInterOp lets go of and the test keeps, as a host
+  // keeps its own.
+  Cpp::InterpRef Ref = TestFixture::CreateInterpreter();
+  std::unique_ptr<compat::Interpreter> Kept(
+      Cpp::unwrap<compat::Interpreter>(Ref));
+  compat::Interpreter* I = Kept.get();
+  Cpp::GetInterpInfo(Ref)->isOwned = false;
+  ASSERT_TRUE(Cpp::DeleteInterpreter(Ref));
+  clang::DiagnosticsEngine& Diag = I->getCI()->getDiagnostics();
+  std::unique_ptr<clang::DiagnosticConsumer> PrevOwned = Diag.takeClient();
+  clang::DiagnosticConsumer* Prev = Diag.getClient();
+
+  // UseExternalInterpreter also sets SkipShutDown, file-static in
+  // CppInterOp, for the rest of this binary.
+  // An engine may also own the host's consumer.
+  for (bool EngineOwns : {false, true}) {
+    SCOPED_TRACE(EngineOwns ? "engine owns the consumer" : "host owns it");
+    auto HostOwned = std::make_unique<ErrorCountingConsumer>();
+    ErrorCountingConsumer* Host = HostOwned.get();
+    Diag.setClient(EngineOwns ? HostOwned.release() : Host, EngineOwns);
+
+    Cpp::UseExternalInterpreter(I);
+    EXPECT_NE(Diag.getClient(), Host);
+    EXPECT_TRUE(Cpp::DeleteInterpreter(I));
+    EXPECT_EQ(Diag.getClient(), Host);
+    EXPECT_EQ(Diag.ownsClient(), EngineOwns);
+    EXPECT_NE(I->declare("int err = ;"), compat::Interpreter::kSuccess);
+    EXPECT_GT(Host->Errors, 0U);
+    Diag.setClient(Prev, /*ShouldOwnClient=*/false);
+  }
+  if (PrevOwned)
+    Diag.setClient(PrevOwned.release(), /*ShouldOwnClient=*/true);
+}
+
+// A host that keeps the interpreter gets back the consumer ours chained to.
+// If it replaced ours, which frees ours, its own consumer stays.
+TYPED_TEST(CPPINTEROP_TEST_MODE, Interpreter_KeptGetsItsDiagConsumerBack) {
+  for (bool Replaced : {false, true}) {
+    SCOPED_TRACE(Replaced ? "host replaced ours" : "engine has ours");
+    Cpp::InterpRef Ref = TestFixture::CreateInterpreter();
+    auto* I = Cpp::unwrap<compat::Interpreter>(Ref);
+    clang::DiagnosticsEngine& Diag = I->getCI()->getDiagnostics();
+    clang::IgnoringDiagConsumer Host;
+    if (Replaced)
+      Diag.setClient(&Host, /*ShouldOwnClient=*/false);
+    const clang::DiagnosticConsumer* Before = Diag.getClient();
+    // Keep the interpreter past DeleteInterpreter, as such a host does.
+    Cpp::GetInterpInfo(Ref)->isOwned = false;
+    EXPECT_TRUE(Cpp::DeleteInterpreter(Ref));
+    // Ours now; destroyed before Host, which the engine may still hold.
+    std::unique_ptr<compat::Interpreter> Kept(I);
+    if (Replaced)
+      EXPECT_EQ(Diag.getClient(), &Host);
+    else
+      EXPECT_NE(Diag.getClient(), Before);
+  }
 }
 
 // Verify the basic crash banner and Active Interpreter reporting
