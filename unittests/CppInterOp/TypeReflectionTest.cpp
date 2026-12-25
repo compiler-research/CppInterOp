@@ -84,6 +84,28 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, TypeReflection_GetSizeOfType) {
             sizeof(intptr_t));
 }
 
+TYPED_TEST(CPPINTEROP_TEST_MODE, TypeReflection_GetSizeOfTypeClassArray) {
+  TestFixture::CreateInterpreter();
+  ASSERT_EQ(Cpp::Declare(R"(
+    struct Fwd;
+    extern Fwd fwds[2][3];
+    extern Fwd unk[];
+    struct Empty {};
+    extern Empty empties[3];
+    template <typename T> struct W { T t; };
+    extern W<int> ws[2];
+  )"),
+            0);
+  auto SizeOfVar = [](const char* Name) {
+    return Cpp::GetSizeOfType(Cpp::GetVariableType(Cpp::GetNamed(Name)));
+  };
+  // An array of an incomplete class has no layout to measure.
+  EXPECT_EQ(SizeOfVar("fwds"), 0U);
+  EXPECT_EQ(SizeOfVar("unk"), 0U);
+  EXPECT_EQ(SizeOfVar("empties"), 3U);
+  EXPECT_EQ(SizeOfVar("ws"), 2 * sizeof(int));
+}
+
 TYPED_TEST(CPPINTEROP_TEST_MODE, TypeReflection_GetSizeOfTypeEnum) {
   TestFixture::CreateInterpreter();
   ASSERT_EQ(Cpp::Declare(R"(

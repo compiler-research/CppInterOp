@@ -559,7 +559,8 @@ def Demangle : CppInterOpAPI {
 }
 
 def GetSizeOfType : CppInterOpAPI {
-  let Doc = "Gets the size of the \"type\" that is passed in to this function.";
+  let Doc = [{Gets the size of the "type" that is passed in to this function.
+\returns 0 for an incomplete class or an array of one.}];
 
   let ReturnType = "size_t";
   let Args = [
