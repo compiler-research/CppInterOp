@@ -1503,6 +1503,14 @@ bool IsVisibleName(const std::string& name, ConstDeclRef parent /*= nullptr*/) {
     // Nothing is visible from a parent that is not a scope.
     if (!Within)
       return INTEROP_RETURN(false);
+    // Lookup in a class or an enumeration needs its definition. Complete
+    // the class, instantiating it if needed, as GetNamed does.
+    if (llvm::isa<clang::TagDecl>(D)) {
+      Within = llvm::dyn_cast_or_null<clang::DeclContext>(
+          unwrap<clang::Decl>(GetOrForceDefinition(DeclRef(D))));
+      if (!Within)
+        return INTEROP_RETURN(false);
+    }
   }
   compat::SynthesizingCodeRAII RAII(&getInterp());
   if (Within)

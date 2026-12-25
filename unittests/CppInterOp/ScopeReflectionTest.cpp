@@ -1174,7 +1174,7 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, ScopeReflection_GetNamedEmptyName) {
   ASSERT_TRUE(RD);
   ASSERT_FALSE(RD->hasDefinition());
   // Lookup finds nothing by an empty name. Looking it up in W<int> would
-  // instantiate W<int> (or, in IsVisibleName, assert that it is complete).
+  // instantiate W<int>.
   EXPECT_FALSE(Cpp::GetNamed("", W));
   EXPECT_FALSE(Cpp::GetType("", W));
   EXPECT_FALSE(RD->hasDefinition());
@@ -1222,6 +1222,28 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, ScopeReflection_IsVisibleName) {
   EXPECT_FALSE(Cpp::IsVisibleName("y", ns_N));
   EXPECT_FALSE(Cpp::IsVisibleName("does_not_exist"));
   EXPECT_FALSE(Cpp::IsVisibleName("does_not_exist", ns_P));
+}
+
+TYPED_TEST(CPPINTEROP_TEST_MODE, ScopeReflection_IsVisibleNameIncomplete) {
+  TestFixture::CreateInterpreter();
+  Interp->declare(R"(
+    int g;
+    template <typename T> struct W { T t; };
+    W<int>* wp;
+    struct Fwd;
+    enum class OpaqueE : int;
+  )");
+  Cpp::DeclRef W = Cpp::GetScopeFromType(
+      Cpp::GetPointeeType(Cpp::GetVariableType(Cpp::GetNamed("wp"))));
+  ASSERT_TRUE(W);
+  ASSERT_FALSE(Cpp::unwrap<clang::CXXRecordDecl>(W)->hasDefinition());
+  // Lookup from within a class template specialization instantiates it.
+  EXPECT_TRUE(Cpp::IsVisibleName("t", W));
+  EXPECT_TRUE(Cpp::unwrap<clang::CXXRecordDecl>(W)->hasDefinition());
+  EXPECT_TRUE(Cpp::IsVisibleName("g", W));
+  // Nothing is visible from a class or enumeration without a definition.
+  EXPECT_FALSE(Cpp::IsVisibleName("g", Cpp::GetNamed("Fwd")));
+  EXPECT_FALSE(Cpp::IsVisibleName("g", Cpp::GetNamed("OpaqueE")));
 }
 
 TYPED_TEST(CPPINTEROP_TEST_MODE, ScopeReflection_GetParentScope) {

@@ -120,7 +120,10 @@ a specific named entity (functions, enums, etcetera).}];
 def IsVisibleName : CppInterOpAPI {
   let Doc = [{Checks whether unqualified name lookup of \c name from within
 \c parent (the global scope if null) finds any declaration, including
-overload sets and declarations made visible by using-directives.}];
+overload sets and declarations made visible by using-directives. A class
+\c parent is completed first, which instantiates a class template
+specialization; nothing is visible from a class or an enumeration without
+a definition.}];
 
   let ReturnType = "bool";
   let Args = [
