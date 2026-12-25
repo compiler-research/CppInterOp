@@ -1118,6 +1118,41 @@ TYPED_TEST(CPPINTEROP_TEST_MODE,
   EXPECT_EQ(Cpp::GetVariableOffset(Fields[0]), 0);
 }
 
+TYPED_TEST(CPPINTEROP_TEST_MODE,
+           VariableReflection_GetVariableOffsetVirtualBase) {
+  TestFixture::CreateInterpreter();
+  Cpp::Declare(R"(
+    struct VB { int v; union { int vu; }; };
+    struct VD : virtual VB { int d; };
+    struct VX { virtual void f() {} int x; };
+    struct VE : VX, VD {};
+    struct VF : virtual VD {};
+    struct VG : virtual VE {};
+  )");
+  Cpp::DeclRef ClassVB = Cpp::GetNamed("VB");
+  Cpp::DeclRef ClassVD = Cpp::GetNamed("VD");
+  Cpp::DeclRef ClassVE = Cpp::GetNamed("VE");
+  ASSERT_TRUE(ClassVB && ClassVD && ClassVE);
+  Cpp::DeclRef v = Cpp::GetNamed("v", ClassVB);
+  Cpp::DeclRef vu = Cpp::GetNamed("vu", ClassVB);
+  Cpp::DeclRef d = Cpp::GetNamed("d", ClassVD);
+  Cpp::DeclRef x = Cpp::GetNamed("x", Cpp::GetNamed("VX"));
+  ASSERT_TRUE(v && vu && d && x);
+  // A member of a virtual base has no offset fixed by the derived class,
+  // whether the virtual edge is the first step from the field's class or
+  // a later one.
+  EXPECT_EQ(Cpp::GetVariableOffset(v, ClassVD), 0);
+  EXPECT_EQ(Cpp::GetVariableOffset(vu, ClassVD), 0);
+  EXPECT_EQ(Cpp::GetVariableOffset(v, ClassVE), 0);
+  EXPECT_EQ(Cpp::GetVariableOffset(d, Cpp::GetNamed("VF")), 0);
+  EXPECT_EQ(Cpp::GetVariableOffset(x, Cpp::GetNamed("VG")), 0);
+  // The non-virtual path still adds the offset of the base.
+  int64_t VDInVE = Cpp::GetBaseClassOffset(ClassVE, ClassVD);
+  EXPECT_NE(VDInVE, 0);
+  EXPECT_EQ(Cpp::GetVariableOffset(d, ClassVE),
+            VDInVE + Cpp::GetVariableOffset(d));
+}
+
 TYPED_TEST(CPPINTEROP_TEST_MODE, VariableReflection_IsPublicVariable) {
   std::vector<Decl *> Decls, SubDecls;
   std::string code = R"(

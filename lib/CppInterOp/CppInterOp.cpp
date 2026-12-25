@@ -3898,6 +3898,14 @@ intptr_t GetVariableOffset(compat::Interpreter& I, Decl* D,
         RD = RD->getCanonicalDecl();
         while (BaseCXXRD != RD) {
           CXXRecordDecl* Parent = direction.at(RD);
+          // The offset of a virtual base depends on the complete object, and
+          // the layout of Parent has none for it.
+          if (llvm::any_of(Parent->bases(), [&](const CXXBaseSpecifier& B) {
+                return B.isVirtual() &&
+                       B.getType()->getAsCXXRecordDecl()->getCanonicalDecl() ==
+                           RD;
+              }))
+            return 0;
           offset +=
               C.getASTRecordLayout(Parent).getBaseClassOffset(RD).getQuantity();
           RD = Parent;
