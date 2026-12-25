@@ -66,6 +66,24 @@ add_cppinterop_unittest(CppInterOpTests
   Utils.cpp
   VariableReflectionTest.cpp
 )
+# The same tests with tracing on (CPPINTEROP_LOG), which is when a traced
+# function checks that it returns through INTEROP_RETURN: the run above has it
+# off. The check prints in every build and asserts only with assertions. The
+# reproducers that tracing writes go to a directory of the build, not the
+# temporary directory (TMPDIR, or TEMP and TMP on Windows). Not on Emscripten,
+# whose tests run in a browser through emrun, which the ENVIRONMENT of the
+# test (CPPINTEROP_LOG) does not reach.
+if(NOT EMSCRIPTEN)
+  set(TRACED_TMPDIR ${CMAKE_CURRENT_BINARY_DIR}/traced-tmp)
+  file(MAKE_DIRECTORY ${TRACED_TMPDIR})
+  add_test(NAME cppinterop-TracedCppInterOpTests COMMAND CppInterOpTests)
+  set_tests_properties(cppinterop-TracedCppInterOpTests PROPERTIES
+    TIMEOUT "${TIMEOUT_VALUE}"
+    ENVIRONMENT
+      "CPLUS_INCLUDE_PATH=${CMAKE_BINARY_DIR}/etc;CPPINTEROP_LOG=1;TMPDIR=${TRACED_TMPDIR};TEMP=${TRACED_TMPDIR};TMP=${TRACED_TMPDIR}"
+    FAIL_REGULAR_EXPRESSION "exited without calling INTEROP_RETURN")
+endif()
+
 if (NOT EMSCRIPTEN)
   # Emscripten has no GPU; CUDA tests are native-only. The VTableOverlay
   # tests need Cpp::Construct, whose placement-new JIT wrapper does not
