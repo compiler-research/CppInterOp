@@ -146,6 +146,25 @@ filegroup(
 # configure_file(BuildInfo.inc.in -> include/CppInterOp/BuildInfo.inc).
 cppinterop_buildinfo_inc()
 
+# configure_file(Config.h.cmake -> Config.h): the ABI-breaking checks of
+# CppInterOp as CMake writes them for CPPINTEROP_ABI_BREAKING_CHECKS=
+# WITH_ASSERTS, on unless the build defines NDEBUG, as the opt compilation mode
+# does. There is no FORCE_ON or FORCE_OFF here.
+config_setting(
+    name = "compilation_mode_opt",
+    values = {"compilation_mode": "opt"},
+)
+
+genrule(
+    name = "gen_config_h",
+    srcs = ["include/CppInterOp/Config.h.cmake"],
+    outs = ["include/CppInterOp/Config.h"],
+    cmd = "sed -e 's|^#cmakedefine01 \\(.*\\)$$|#define \\1 " + select({
+        ":compilation_mode_opt": "0",
+        "//conditions:default": "1",
+    }) + "|' $< > $@",
+)
+
 # `c++` shim on PATH for Cpp::DetectSystemCompilerIncludePaths' popen().
 cppinterop_cxx_shim()
 
@@ -154,6 +173,7 @@ filegroup(
     name = "headers",
     srcs = glob(["include/**/*.h"]) + [
         "include/CppInterOp/BuildInfo.inc",
+        ":gen_config_h",
         ":tblgen_inc_files",
     ],
 )
@@ -190,7 +210,8 @@ cc_library(
         "lib/CppInterOp/CppInterOpDispatch.cpp",
         "lib/CppInterOp/DynamicLibraryManager.cpp",
         "lib/CppInterOp/DynamicLibraryManagerSymbol.cpp",
-        "lib/CppInterOp/ErrorInternal.cpp",
+        "lib/CppInterOp/ABIBreak.cpp",
+        "lib/CppInterOp/ErrorImpl.cpp",
         "lib/CppInterOp/Paths.cpp",
         "lib/CppInterOp/Tracing.cpp",
     ] + glob(["lib/CppInterOp/*.h"]),
@@ -345,11 +366,11 @@ cppinterop_cc_test(
         "unittests/CppInterOp/CommentReflectionTest.cpp",
         "unittests/CppInterOp/CppInterOpThunksTest.cpp",
         "unittests/CppInterOp/EnumReflectionTest.cpp",
+        "unittests/CppInterOp/ErrorTest.cpp",
         "unittests/CppInterOp/FunctionReflectionTest.cpp",
         "unittests/CppInterOp/HandleTypesTest.cpp",
         "unittests/CppInterOp/InterpreterTest.cpp",
         "unittests/CppInterOp/JitTest.cpp",
-        "unittests/CppInterOp/ResultTest.cpp",
         "unittests/CppInterOp/ScopeReflectionTest.cpp",
         "unittests/CppInterOp/TypeReflectionTest.cpp",
         "unittests/CppInterOp/Utils.cpp",

@@ -5,6 +5,7 @@
 #include "clang/Basic/Version.h"
 
 #include "CppInterOp/CppInterOp.h"
+#include "CppInterOp/CppInterOpTypes.h"
 
 #include "llvm/Support/FileSystem.h"
 #include "llvm/Support/raw_ostream.h"
@@ -544,6 +545,60 @@ TEST_F(TracingTest, NonPointerReturnNoAnnotation) {
   EXPECT_THAT(output, HasSubstr("Cpp::ReturnInt()"));
 }
 
+// A reproducer uses the value of a Result like any other handle, and does not
+// abort on an error. The caller still has to look at the error.
+Cpp::Result<Cpp::DeclRef> ReturnResult(void* p) {
+  INTEROP_TRACE(p);
+  if (!p)
+    return INTEROP_RETURN(Cpp::LookupError::NotFound);
+  return INTEROP_RETURN(Cpp::DeclRef(p));
+}
+
+TEST_F(TracingTest, ResultReturn) {
+  int x = 0;
+  EXPECT_EQ(ReturnResult(&x).value().data, &x);
+  auto output = TheTraceInfo->getLastLogEntry();
+  EXPECT_THAT(output, HasSubstr("auto v"));
+  EXPECT_THAT(output, HasSubstr(").value();"));
+
+  EXPECT_TRUE(ReturnResult(nullptr).reason() == Cpp::LookupError::NotFound);
+  output = TheTraceInfo->getLastLogEntry();
+  EXPECT_THAT(output, HasSubstr("  Cpp::ReturnResult(nullptr).ignore();"));
+}
+
+#if !defined(__EMSCRIPTEN__) && !defined(CPPINTEROP_USE_CLING)
+// So does a function that returns a Result<void>.
+TEST_F(TracingTest, VoidResultReturn) {
+  Cpp::CreateInterpreter({});
+  ASSERT_NE(TheTraceInfo, nullptr);
+  EXPECT_TRUE(Cpp::LoadLibrary("no-such-cppinterop-lib").reason() ==
+              Cpp::LookupError::NotFound);
+  auto output = TheTraceInfo->getLastLogEntry();
+  EXPECT_THAT(output,
+              HasSubstr("  Cpp::LoadLibrary(\"no-such-cppinterop-lib\", "
+                        "true).ignore();"));
+  Cpp::DeleteInterpreter();
+}
+#endif
+
+#if CPPINTEROP_ENABLE_ABI_BREAKING_CHECKS
+namespace undeclared {
+// Named as a function of the API, whose Errors in CppInterOp.td do not list
+// LookupError.
+Cpp::Result<void, Cpp::Error> InsertOrReplaceJitSymbol() {
+  INTEROP_TRACE();
+  return INTEROP_RETURN(Cpp::LookupError::NotFound);
+}
+} // namespace undeclared
+
+// In a checking build, an error of a kind that the function does not declare
+// aborts where it is returned.
+TEST(TracingErrorKindTest, UndeclaredKindAborts) {
+  EXPECT_DEATH(undeclared::InsertOrReplaceJitSymbol().ignore(),
+               "InsertOrReplaceJitSymbol returned an error of kind 1");
+}
+#endif
+
 // Vector input args are formatted as braced init lists of
 // recursively-formatted elements -- no longer the `{...}` placeholder
 // that produced uncompilable reproducers.
@@ -916,11 +971,12 @@ TEST_F(TracingTest, ChainedReproducerLogic) {
     {
       INTEROP_TRACE();
       h = (void*)0x111;
-      INTEROP_RETURN(h);
+      h = INTEROP_RETURN(h);
     }
     {
       INTEROP_TRACE();
-      INTEROP_RETURN(0);
+      const int Zero = INTEROP_RETURN(0);
+      (void)Zero;
     }
   }
   auto output = getFullLog();
@@ -1074,7 +1130,8 @@ TEST_F(TracingTest, WriteToFileProducesValidReproducer) {
   // Generate some trace entries.
   {
     INTEROP_TRACE();
-    INTEROP_RETURN((void*)0xF00);
+    void* const P = INTEROP_RETURN((void*)0xF00);
+    (void)P;
   }
   {
     INTEROP_TRACE();

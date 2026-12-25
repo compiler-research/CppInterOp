@@ -1162,7 +1162,6 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, Interpreter_DLMIsPerInterpreter) {
 TYPED_TEST(CPPINTEROP_TEST_MODE, Interpreter_NullString) {
   TestFixture::CreateInterpreter();
   int x = 5;
-  std::string err;
   std::vector<std::string> Paths;
   EXPECT_EQ(Cpp::Declare(nullptr), 1);
   EXPECT_EQ(Cpp::Process(nullptr), 1);
@@ -1172,10 +1171,11 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, Interpreter_NullString) {
   EXPECT_TRUE(Paths.empty());
   EXPECT_EQ(Cpp::GetFunctionAddress(static_cast<const char*>(nullptr)),
             nullptr);
-  EXPECT_TRUE(Cpp::InsertOrReplaceJitSymbol(nullptr, 0));
-  EXPECT_FALSE(Cpp::InstantiateTemplateFunctionFromString(nullptr));
-  EXPECT_FALSE(Cpp::LoadLibrary(nullptr, /*lookup=*/true, &err));
-  EXPECT_FALSE(err.empty());
+  const auto Invalid = Cpp::UsageError::InvalidArgument;
+  EXPECT_TRUE(Cpp::InsertOrReplaceJitSymbol(nullptr, 0).reason() == Invalid);
+  EXPECT_TRUE(Cpp::InstantiateTemplateFunctionFromString(nullptr).reason() ==
+              Invalid);
+  EXPECT_TRUE(Cpp::LoadLibrary(nullptr, /*lookup=*/true).reason() == Invalid);
   EXPECT_EQ(Cpp::ObjToString(nullptr, &x), "");
   EXPECT_EQ(Cpp::SearchLibrariesForSymbol(nullptr), "");
   EXPECT_EQ(Cpp::Declare("int after_null = 1;"), 0);

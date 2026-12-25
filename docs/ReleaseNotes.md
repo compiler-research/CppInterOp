@@ -26,6 +26,18 @@ infrastructure are described first.
 
 - CppInterOp v2.1.0 supports llvm 21-23
 
+## Breaking changes: errors as `Cpp::Result`
+
+Functions that can fail return a `Cpp::Result` instead of a null handle, a
+`bool` or text on stderr, without compatibility shims. The documentation of
+each function and the error reference list what it may return; see
+`docs/ErrorHandling.rst`. The unused `Status` and `ErrorRef` API of `Error.h`
+is removed, and so are the generated C wrappers of the functions that now
+return a `Result`, until the C API returns errors. With
+`CPPINTEROP_ABI_BREAKING_CHECKS` (`WITH_ASSERTS` by default, as
+`LLVM_ABI_BREAKING_CHECKS`), a `Result<T, Error>` whose error nobody looked at
+aborts.
+
 ## Introspection
 
 -

@@ -95,7 +95,37 @@ function(add_cppinterop_unittest name)
                         ENVIRONMENT "CPLUS_INCLUDE_PATH=${CMAKE_BINARY_DIR}/etc")
 endfunction()
 
+# The compilers that the compile-only tests run, with the toolchain flags that
+# CMake gives the rest of the build. Not with clang-cl, which takes MSVC flags.
+set(CPPINTEROP_COMPILE_TESTS OFF)
+if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang" AND
+   CMAKE_C_COMPILER_ID MATCHES "GNU|Clang" AND NOT MSVC)
+  set(CPPINTEROP_COMPILE_TESTS ON)
+  set(_toolchain_flags)
+  if(CMAKE_SYSROOT)
+    list(APPEND _toolchain_flags --sysroot=${CMAKE_SYSROOT})
+  endif()
+  if(APPLE AND CMAKE_OSX_SYSROOT)
+    list(APPEND _toolchain_flags -isysroot ${CMAKE_OSX_SYSROOT})
+  endif()
+  set(CPPINTEROP_TEST_CXX ${CMAKE_CXX_COMPILER} ${CMAKE_CXX_COMPILER_ARG1}
+    ${_toolchain_flags})
+  set(CPPINTEROP_TEST_CC ${CMAKE_C_COMPILER} ${CMAKE_C_COMPILER_ARG1}
+    ${_toolchain_flags})
+  if(CMAKE_CXX_COMPILER_TARGET)
+    list(APPEND CPPINTEROP_TEST_CXX --target=${CMAKE_CXX_COMPILER_TARGET})
+  endif()
+  if(CMAKE_C_COMPILER_TARGET)
+    list(APPEND CPPINTEROP_TEST_CC --target=${CMAKE_C_COMPILER_TARGET})
+  endif()
+endif()
+
 add_subdirectory(CppInterOp)
+# Result.h on its own, across shared libraries: it links neither
+# CppInterOp nor LLVM.
+if(NOT EMSCRIPTEN)
+  add_subdirectory(Result)
+endif()
 
 add_custom_target(check-cppinterop COMMAND ${CMAKE_CTEST_COMMAND} -V --build-config $<CONFIG>
   DEPENDS CppInterOpUnitTests WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})

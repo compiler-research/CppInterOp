@@ -54,6 +54,30 @@ command = 'mkdir {0}/build; cd {0}/build; cmake ../ -DClang_DIR=/usr/lib/llvm-21
          -DLLVM_DIR=/usr/lib/llvm-21/build/lib/cmake/llvm -DCPPINTEROP_ENABLE_DOXYGEN=ON\
          -DCPPINTEROP_INCLUDE_DOCS=ON'.format(CPPINTEROP_ROOT)
 subprocess.call(command, shell=True)
-# Generate .inc files so doxygen can find the API declarations in CppInterOp.h.
-subprocess.call('cmake --build {0}/build --target CppInterOpTableGen'.format(CPPINTEROP_ROOT), shell=True)
+# Generate .inc files so doxygen can find the API declarations in CppInterOp.h,
+# and the error reference that ends ErrorReference.rst.
+for target in ('CppInterOpTableGen', 'CppInterOpErrorDocs'):
+    subprocess.call('cmake --build {0}/build --target {1}'.format(
+        CPPINTEROP_ROOT, target), shell=True)
 subprocess.call('doxygen {0}/build/docs/doxygen.cfg'.format(CPPINTEROP_ROOT), shell=True)
+
+# Appended here, as ErrorReference.rst cannot name the build that made it: the
+# CMake target sphinx-cppinterop passes its own, Read the Docs uses the above.
+ERROR_REFERENCE = os.path.join(
+    os.environ.get('CPPINTEROP_DOCS_GEN_DIR', CPPINTEROP_ROOT + '/build/docs-gen'),
+    'ErrorReference.rst.inc')
+
+def append_error_reference(app, docname, source):
+    if docname != 'ErrorReference':
+        return
+    if not os.path.exists(ERROR_REFERENCE):
+        from sphinx.util import logging
+        logging.getLogger(__name__).warning(
+            'error reference not generated: %s', ERROR_REFERENCE)
+        return
+    app.env.note_dependency(ERROR_REFERENCE)
+    with open(ERROR_REFERENCE) as f:
+        source[0] += '\n' + f.read()
+
+def setup(app):
+    app.connect('source-read', append_error_reference)
