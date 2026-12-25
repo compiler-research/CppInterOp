@@ -345,10 +345,6 @@ TYPED_TEST(CPPINTEROP_TEST_MODE,
     GTEST_SKIP() << "A failed dlupdate wedges the out-of-process session";
   std::vector<const char*> interpreter_args = {"-std=c++17"};
   TestFixture::CreateInterpreter(interpreter_args);
-  // The first lookup of an address in the process makes the JIT, and reports
-  // what earlier input left behind. Make it here, before the failure.
-  ASSERT_EQ(Cpp::Declare("int ready = 1;"), 0);
-  ASSERT_NE(Cpp::GetVariableOffset(Cpp::GetNamed("ready")), 0);
   ASSERT_EQ(Cpp::Declare("int deferred_missing(); static int healthy = 4;"
                          "template <class T> struct D {"
                          "  static inline int v = deferred_missing(); };"),

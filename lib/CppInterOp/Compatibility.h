@@ -136,6 +136,10 @@ inline llvm::orc::LLJIT* getExecutionEngine(cling::Interpreter& I) {
   return I.getExecutionEngine();
 }
 
+inline llvm::Error ensureExecutor(cling::Interpreter&) {
+  return llvm::Error::success();
+}
+
 inline llvm::Expected<llvm::JITTargetAddress>
 getSymbolAddress(cling::Interpreter& I, llvm::StringRef IRName) {
   if (void* Addr = I.getAddressOfGlobal(IRName))
@@ -787,9 +791,25 @@ inline llvm::orc::LLJIT* getExecutionEngine(clang::Interpreter& I) {
 #endif
 }
 
+// Clang owns the executor and creates it on demand for this interpreter.
+// Do not execute an empty input: that also runs pending initializers.
+inline llvm::Error ensureExecutor(clang::Interpreter& I) {
+#if defined(__EMSCRIPTEN__) && CLANG_VERSION_MAJOR < 22
+  // Clang 21 creates the Wasm executor with the interpreter. Its accessor
+  // would dereference a nonexistent LLJIT.
+  return llvm::Error::success();
+#else
+  // Since Clang 22 this returns the executor itself, including on Wasm.
+  // Do not use compat::getExecutionEngine, which assumes ORC and cantFail.
+  return I.getExecutionEngine().takeError();
+#endif
+}
+
 inline llvm::Expected<llvm::JITTargetAddress>
 getSymbolAddress(clang::Interpreter& I, llvm::StringRef IRName) {
 
+  if (auto Err = ensureExecutor(I))
+    return std::move(Err);
   auto AddrOrErr = I.getSymbolAddress(IRName);
   if (llvm::Error Err = AddrOrErr.takeError())
     return std::move(Err);

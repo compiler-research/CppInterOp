@@ -3202,21 +3202,81 @@ bool IsConversionOperator(ConstFuncRef func) {
   return INTEROP_RETURN(llvm::isa_and_nonnull<CXXConversionDecl>(D));
 }
 
+#if !defined(CPPINTEROP_USE_CLING) && !defined(__EMSCRIPTEN__)
+// ORC sends the missing symbol names to its session reporter separately
+// from the materialization error returned by the lookup. There is no getter
+// for the reporter. Save and restore it around a checked in-process lookup.
+using Session = llvm::orc::ExecutionSession;
+ALLOW_ACCESS(Session, ReportError, Session::ErrorReporter);
+
+namespace {
+class LookupReporter {
+  Session& ES;
+  Session::ErrorReporter Saved;
+
+public:
+  explicit LookupReporter(Session& ES, std::string& Message)
+      : ES(ES), Saved(std::move(ACCESS(ES, ReportError))) {
+    ES.setErrorReporter([&Message](llvm::Error Err) {
+      if (Message.empty())
+        Message = llvm::toString(std::move(Err));
+      else
+        llvm::consumeError(std::move(Err));
+    });
+  }
+
+  ~LookupReporter() { ES.setErrorReporter(std::move(Saved)); }
+};
+} // namespace
+#endif
+
+template <typename T, typename Lookup>
+static Result<T> checkedLookup(Lookup Find, const char* Producer,
+                               const char* Signature) {
+  auto& Info = getInterpInfo();
+  ClearPending(&Info);
+  std::string Message;
+#if !defined(CPPINTEROP_USE_CLING) && !defined(__EMSCRIPTEN__)
+  // CreateInterpreter has already started this executor. Leave an external
+  // interpreter's reporter alone and let Find start its executor if needed.
+  auto& I = *Info.Interpreter;
+  std::optional<LookupReporter> Reporter;
+  if (Info.isOwned && !I.isOutOfProcess() && !I.isInSyntaxOnlyMode())
+    Reporter.emplace(I.getExecutionEngine()->getExecutionSession(), Message);
+#endif
+  auto Address = Find();
+  if (!Address && !Message.empty()) {
+    llvm::consumeError(Address.takeError());
+    return makeError(&Info, Status::CompileError, std::move(Message), Producer,
+                     Signature);
+  }
+  return makeResult(&Info, std::move(Address), Producer, Signature);
+}
+
+static llvm::Expected<void*> lookupFunctionAddress(const char* name) {
+  auto Addr = compat::getSymbolAddress(getInterp(), name);
+  if (!Addr)
+    return Addr.takeError();
+  return llvm::jitTargetAddressToPointer<void*>(*Addr);
+}
+
+Result<void*> GetFunctionAddress(WithErrors, const char* name) {
+  if (!name)
+    return makeError(Status::InvalidArgument);
+  return checkedLookup<void*>([&] { return lookupFunctionAddress(name); },
+                              __func__, INTEROP_FUNC_SIG);
+}
+
 void* GetFunctionAddress(const char* mangled_name) {
   INTEROP_TRACE(mangled_name);
   if (!mangled_name)
     return INTEROP_RETURN(nullptr);
-  auto& I = getInterp();
-  auto FDAorErr = compat::getSymbolAddress(I, mangled_name);
-  if (llvm::Error Err = FDAorErr.takeError())
-    llvm::consumeError(std::move(Err)); // nullptr if missing
-  else
-    return INTEROP_RETURN(llvm::jitTargetAddressToPointer<void*>(*FDAorErr));
-
-  return INTEROP_RETURN(nullptr);
+  return INTEROP_RETURN(
+      llvm::expectedToOptional(lookupFunctionAddress(mangled_name))
+          .value_or(nullptr));
 }
 
-static void* GetFunctionAddress(const FunctionDecl* FD) {
+static llvm::Expected<void*> lookupFunctionAddress(const FunctionDecl* FD) {
   const auto get_mangled_name = [](const FunctionDecl* FD) {
     auto MangleCtxt = getASTContext().createMangleContext();
 
@@ -3237,15 +3297,19 @@ static void* GetFunctionAddress(const FunctionDecl* FD) {
 
   // Constructor and Destructors needs to be handled differently
   if (!llvm::isa<CXXConstructorDecl>(FD) && !llvm::isa<CXXDestructorDecl>(FD))
-    return GetFunctionAddress(get_mangled_name(FD).c_str());
+    return lookupFunctionAddress(get_mangled_name(FD).c_str());
 
-  return 0;
+  return llvm::make_error<StatusError>(Status::InvalidArgument,
+                                       "No function address");
 }
 
-void* GetFunctionAddress(FuncRef method) {
-  INTEROP_TRACE(method);
+static llvm::Expected<void*> lookupFunctionAddress(FuncRef method,
+                                                   bool ReportCodeGen) {
   auto* D = UnwrapUsingShadowToFunction(unwrap<Decl>(method));
   if (auto* FD = llvm::dyn_cast_or_null<FunctionDecl>(D)) {
+    // ForceCodeGen needs an executor too. Fail before attempting emission.
+    if (auto Err = compat::ensureExecutor(getInterp()))
+      return std::move(Err);
     if ((IsTemplateInstantiationOrSpecialization(FD) ||
          FD->getTemplatedKind() == FunctionDecl::TK_MemberSpecialization) &&
         !FD->getDefinition())
@@ -3257,19 +3321,39 @@ void* GetFunctionAddress(FuncRef method) {
             : llvm::Error::success();
     // The emission also fails for what earlier input left behind; the
     // function can still be there.
-    void* Address = GetFunctionAddress(FD);
+    auto Address = lookupFunctionAddress(FD);
     if (!Address && CodeGenErr) {
-      llvm::logAllUnhandledErrors(std::move(CodeGenErr), llvm::errs(),
-                                  "Failed to GetFunctionAddress: ");
-      return INTEROP_RETURN(nullptr);
+      // Preserve the legacy overload's diagnostic for failed emission.
+      if (ReportCodeGen) {
+        llvm::logAllUnhandledErrors(std::move(CodeGenErr), llvm::errs(),
+                                    "Failed to GetFunctionAddress: ");
+        return Address;
+      }
+      llvm::consumeError(Address.takeError());
+      return std::move(CodeGenErr);
     }
     // Found, so the emission failed for earlier input: the function is there.
     // That failure can still have kept the initializers of its module from
     // running; it is not reported.
     llvm::consumeError(std::move(CodeGenErr));
-    return INTEROP_RETURN(Address);
+    return Address;
   }
-  return INTEROP_RETURN(nullptr);
+  return llvm::make_error<StatusError>(Status::InvalidArgument,
+                                       "Not a function");
+}
+
+Result<void*> GetFunctionAddress(WithErrors, FuncRef method) {
+  return checkedLookup<void*>(
+      [&] { return lookupFunctionAddress(method, /*ReportCodeGen=*/false); },
+      __func__, INTEROP_FUNC_SIG);
+}
+
+void* GetFunctionAddress(FuncRef method) {
+  INTEROP_TRACE(method);
+  return INTEROP_RETURN(
+      llvm::expectedToOptional(
+          lookupFunctionAddress(method, /*ReportCodeGen=*/true))
+          .value_or(nullptr));
 }
 
 bool IsVirtualMethod(ConstFuncRef method) {
@@ -3787,8 +3871,13 @@ MaterializeConstArrayValue(ASTContext& C, const VarDecl* VD, const APValue& Val,
   return It->second;
 }
 
-intptr_t GetVariableOffset(compat::Interpreter& I, Decl* D,
-                           CXXRecordDecl* BaseCXXRD) {
+static llvm::Expected<intptr_t>
+getVariableOffset(ConstDeclRef var, ConstDeclRef parent, bool ReportCodeGen) {
+  auto& I = getInterp();
+  // Lookup may trigger JIT materialization — logically const.
+  auto* D = const_cast<Decl*>(unwrap<Decl>(var));
+  auto* BaseCXXRD = const_cast<CXXRecordDecl*>(
+      llvm::dyn_cast_or_null<CXXRecordDecl>(unwrap<Decl>(parent)));
   if (!D)
     return 0;
 
@@ -3909,6 +3998,11 @@ intptr_t GetVariableOffset(compat::Interpreter& I, Decl* D,
       }
     }
 
+    // A missing symbol can fall back to emission. Return a startup error
+    // before getAddressOfGlobal can consume it as a failed probe.
+    if (auto Err = compat::ensureExecutor(I))
+      return std::move(Err);
+
     // Non-integral constexpr members (e.g. std::string_view) need real
     // storage. Emit an available discardable-ODR definition before asking
     // the JIT for its address, rather than searching libraries for a symbol
@@ -3978,9 +4072,12 @@ intptr_t GetVariableOffset(compat::Interpreter& I, Decl* D,
         llvm::consumeError(std::move(Err));
         Err = std::move(CodeGenErr);
       }
-      llvm::logAllUnhandledErrors(std::move(Err), llvm::errs(),
-                                  "Failed to GetVariableOffset: ");
-      return 0;
+      if (ReportCodeGen) {
+        llvm::logAllUnhandledErrors(std::move(Err), llvm::errs(),
+                                    "Failed to GetVariableOffset: ");
+        return 0;
+      }
+      return std::move(Err);
     }
     // Found, so the emission failed for earlier input: the variable is there.
     // That failure can still have kept the initializers of its module, and so
@@ -3994,13 +4091,21 @@ intptr_t GetVariableOffset(compat::Interpreter& I, Decl* D,
   return 0;
 }
 
+Result<intptr_t> GetVariableOffset(WithErrors, ConstDeclRef var,
+                                   ConstDeclRef parent) {
+  if (!var)
+    return makeError(Status::InvalidArgument);
+  return checkedLookup<intptr_t>(
+      [&] { return getVariableOffset(var, parent, /*ReportCodeGen=*/false); },
+      __func__, INTEROP_FUNC_SIG);
+}
+
 intptr_t GetVariableOffset(ConstDeclRef var, ConstDeclRef parent) {
   INTEROP_TRACE(var, parent);
-  // The internal overload may trigger JIT materialization — logically const.
-  auto* D = const_cast<Decl*>(unwrap<Decl>(var));
-  auto* RD = const_cast<CXXRecordDecl*>(
-      llvm::dyn_cast_or_null<CXXRecordDecl>(unwrap<Decl>(parent)));
-  return INTEROP_RETURN(GetVariableOffset(getInterp(), D, RD));
+  return INTEROP_RETURN(
+      llvm::expectedToOptional(
+          getVariableOffset(var, parent, /*ReportCodeGen=*/true))
+          .value_or(0));
 }
 
 // Check if the Access Specifier of the variable matches the provided value.
@@ -5242,7 +5347,7 @@ int get_wrapper_code(compat::Interpreter& I, const FunctionDecl* FD,
       // A function template specialization whose symbol the JIT already
       // resolves needs neither a body nor an instantiation.
       if (TK == FunctionDecl::TK_FunctionTemplateSpecialization &&
-          GetFunctionAddress(FD))
+          llvm::expectedToOptional(lookupFunctionAddress(FD)).value_or(nullptr))
         break;
       if (!Pattern->hasBody()) {
         wrapper_error() << "Cannot make wrapper for a " << What
@@ -6341,6 +6446,11 @@ bool InsertOrReplaceJitSymbol(compat::Interpreter& I,
   using namespace llvm;
   using namespace llvm::orc;
 
+  // Do not enter the infallible LLJIT accessor if startup failed.
+  if (auto Err = compat::ensureExecutor(I)) {
+    llvm::consumeError(std::move(Err));
+    return true;
+  }
   auto Symbol = compat::getSymbolAddress(I, linker_mangled_name);
   llvm::orc::LLJIT& Jit = *compat::getExecutionEngine(I);
   llvm::orc::ExecutionSession& ES = Jit.getExecutionSession();

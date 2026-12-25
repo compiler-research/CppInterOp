@@ -4,6 +4,7 @@
 #include "../../lib/CppInterOp/CompatibilityGLIBC.h"
 
 #include "CppInterOp/CppInterOp.h"
+#include "CppInterOp/Error.h"
 
 #ifdef CPPINTEROP_USE_CLING
 #include "cling/Interpreter/Interpreter.h"
@@ -954,6 +955,116 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, Interpreter_GetLanguageStandardGNU) {
   EXPECT_EQ(Cpp::GetLanguageStandard(nullptr),
             Cpp::InterpreterLanguageStandard::gnucxx17);
 }
+
+#if !defined(CPPINTEROP_USE_CLING) && !defined(__EMSCRIPTEN__)
+namespace {
+// An embedder can shut down its executor without destroying the interpreter.
+class ExternalInterpreter : public clang::Interpreter {
+public:
+  ExternalInterpreter(std::unique_ptr<clang::CompilerInstance> CI,
+                      llvm::Error& Err)
+      : clang::Interpreter(std::move(CI), Err) {}
+  using clang::Interpreter::ResetExecutor;
+};
+} // namespace
+
+TEST(InterpreterTest, LookupRestartsExternalExecutor) {
+  if (Cpp::GetInterpreter())
+    GTEST_SKIP() << "UseExternalInterpreter requires an empty registry";
+  ASSERT_TRUE(Cpp::CreateInterpreter());
+  ASSERT_EQ(Cpp::Declare("int first_global = 42;"), 0);
+  EXPECT_NE(Cpp::GetVariableOffset(Cpp::GetNamed("first_global")), 0);
+  ASSERT_TRUE(Cpp::DeleteInterpreter());
+
+  clang::IncrementalCompilerBuilder CB;
+  llvm::ExitOnError Check;
+  llvm::Error Err = llvm::Error::success();
+  auto Inner =
+      std::make_unique<ExternalInterpreter>(Check(CB.CreateCpp()), Err);
+  Check(std::move(Err));
+  Inner->ResetExecutor();
+  compat::Interpreter External(std::move(Inner));
+  Cpp::UseExternalInterpreter(&External);
+  testing::internal::CaptureStderr();
+  auto Address = Cpp::GetFunctionAddress(Cpp::WithErrors{}, "puts");
+  EXPECT_EQ(testing::internal::GetCapturedStderr(), "");
+  EXPECT_NE(Address.value_or(nullptr), nullptr);
+  EXPECT_TRUE(Cpp::DeleteInterpreter());
+}
+
+TEST(InterpreterTest, LookupReturnsExecutorFailure) {
+  if (Cpp::GetInterpreter())
+    GTEST_SKIP() << "UseExternalInterpreter requires an empty registry";
+  clang::IncrementalCompilerBuilder CB;
+  llvm::ExitOnError Check;
+  auto CI = Check(CB.CreateCpp());
+  CI->getFrontendOpts().ProgramAction = clang::frontend::ParseSyntaxOnly;
+  compat::Interpreter External(
+      Check(clang::Interpreter::create(std::move(CI))));
+  Check(External.Parse("extern int no_jit_var; void no_jit_fn();"));
+  Cpp::UseExternalInterpreter(&External);
+  auto Var = Cpp::GetNamed("no_jit_var");
+  Cpp::FuncRef Fn{Cpp::GetNamed("no_jit_fn").data};
+  testing::internal::CaptureStderr();
+  auto Offset = Cpp::GetVariableOffset(Cpp::WithErrors{}, Var);
+  auto ByName = Cpp::GetFunctionAddress(Cpp::WithErrors{}, "no_jit_fn");
+  auto ByDecl = Cpp::GetFunctionAddress(Cpp::WithErrors{}, Fn);
+  EXPECT_EQ(Cpp::GetVariableOffset(Var), 0);
+  EXPECT_EQ(Cpp::GetFunctionAddress(Fn), nullptr);
+  EXPECT_TRUE(Cpp::InsertOrReplaceJitSymbol("no_jit_fn", 0));
+  EXPECT_EQ(testing::internal::GetCapturedStderr(), "");
+  EXPECT_TRUE(Cpp::DeleteInterpreter());
+
+  for (auto Error : {Offset.error(), ByName.error(), ByDecl.error()}) {
+    EXPECT_EQ(Error.status(), Cpp::Status::CompileError);
+    ASSERT_FALSE(Error.diagnostics().empty());
+    EXPECT_THAT(Error.diagnostics()[0].message(),
+                testing::HasSubstr("No code generator available"));
+  }
+}
+
+#if CLANG_VERSION_MAJOR >= 22
+TEST(InterpreterTest, LookupLeavesInitializersPending) {
+  ASSERT_TRUE(Cpp::CreateInterpreter());
+  // Add a module without running its constructors, as an embedder can.
+  llvm::ExitOnError Check;
+  auto& PTU =
+      Check(Interp->Parse("int count_1265 = 0; int init_1265 = ++count_1265;"));
+  clang::Interpreter& I = *Interp;
+  auto& Executor = Check(I.getExecutionEngine());
+  Check(Executor.addModule(PTU));
+
+  auto Offset =
+      Cpp::GetVariableOffset(Cpp::WithErrors{}, Cpp::GetNamed("count_1265"));
+  ASSERT_TRUE(Offset);
+  auto* Count = reinterpret_cast<int*>(Offset.value());
+  ASSERT_NE(Count, nullptr);
+  EXPECT_EQ(*Count, 0);
+  Check(Executor.runCtors());
+  EXPECT_EQ(*Count, 1);
+}
+#endif
+
+TEST(ErrorKindsTest, AddressOfDeferredVariable) {
+  ASSERT_TRUE(Cpp::CreateInterpreter({"-std=c++17"}));
+  ASSERT_EQ(Cpp::Declare("int deferred_missing();"
+                         "template <class T> struct Deferred {"
+                         "  static inline int v = deferred_missing(); };"),
+            0);
+  std::vector<Cpp::TemplateArgInfo> Args = {Cpp::GetType("int").data};
+  auto Spec = Cpp::InstantiateTemplate(Cpp::GetNamed("Deferred"), Args);
+  ASSERT_TRUE(Cpp::IsComplete(Spec));
+  auto Var = Cpp::GetNamed("v", Spec);
+  ASSERT_TRUE(Var);
+  testing::internal::CaptureStderr();
+  auto Offset = Cpp::GetVariableOffset(Cpp::WithErrors{}, Var);
+  EXPECT_EQ(testing::internal::GetCapturedStderr(), "");
+  EXPECT_FALSE(Offset);
+  ASSERT_FALSE(Offset.error().diagnostics().empty());
+  EXPECT_THAT(Offset.error().diagnostics()[0].message(),
+              testing::HasSubstr("deferred_missing"));
+}
+#endif
 
 TYPED_TEST(CPPINTEROP_TEST_MODE, Interpreter_ExternalInterpreter) {
   // UseExternalInterpreter must refuse while an interpreter is registered.
