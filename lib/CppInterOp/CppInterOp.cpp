@@ -3550,7 +3550,10 @@ MakeVTableOverlay(void* inst, ConstDeclRef base, const ConstFuncRef* methods,
                   VTableOverlayDtorHook on_destroy, void* cleanup_data) {
   INTEROP_TRACE(inst, base, methods, overlay_fns, n_overlays,
                 n_extra_prefix_slots, on_destroy, cleanup_data);
-  if (!inst || (n_overlays && (!methods || !overlay_fns)))
+  // A null function would crash the next virtual call through its slot.
+  if (!inst || (n_overlays && (!methods || !overlay_fns)) ||
+      llvm::is_contained(llvm::ArrayRef<void*>(overlay_fns, n_overlays),
+                         nullptr))
     return INTEROP_RETURN(nullptr);
   // Refuse layouts the single-primary-vptr overlay cannot fully express,
   // so the caller cannot silently produce mis-dispatching objects. Must run
