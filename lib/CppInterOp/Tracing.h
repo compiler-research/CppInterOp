@@ -24,6 +24,7 @@
 #endif
 
 #include "CppInterOp/CppInterOpTypes.h"
+#include "CppInterOp/Error.h"
 
 #include "llvm/ADT/SmallString.h"
 #include "llvm/ADT/SmallVector.h"
@@ -533,6 +534,9 @@ struct TraceData {
   /// record() time -- the source vector goes out of scope before
   /// ~TraceRegion runs.
   llvm::SmallVector<const void*, 8> RetVecPtrs;
+  /// Appended to the call if it returns a Result, so that the reproducer names
+  /// the value, and does not abort on an error that it does not look at.
+  const char* Unwrap = "";
   double StartTime = 0;
   bool Returned = false;
   llvm::SmallVector<std::function<void(TraceInfo&, unsigned)>, 2> OutCallbacks;
@@ -569,6 +573,20 @@ class TraceRegion {
       m_Data->OutCallbacks.push_back(std::move(op.RegisterHandles));
   }
   template <typename T> void captureArg(T&&) {}
+
+#if CPPINTEROP_ENABLE_ABI_BREAKING_CHECKS
+  /// Aborts if \p Func returns an error of a kind that its Errors in
+  /// CppInterOp.td do not list. Only on the path of an error.
+  template <typename ErrT>
+  static void checkErrorKind(const char* Func, const ErrT& E) {
+    checkErrorKind(Func, cppinterop_result::detail::cppinterop_error_kind(
+                             cppinterop_result::detail::Access::get(E)));
+  }
+
+public:
+  CPPINTEROP_TRACE_API static void checkErrorKind(const char* Func,
+                                                  unsigned Kind);
+#endif
 
 public:
   template <typename... Args> TraceRegion(const char* Name, Args&&... args) {
@@ -662,8 +680,9 @@ public:
     }
 
     // Rewrite the placeholder with the completed call line.
-    std::string Call = llvm::formatv("  {0}Cpp::{1}({2}); // [{3} ns]", VarPart,
-                                     m_Data->Name, m_Data->ArgStr, Dur);
+    std::string Call =
+        llvm::formatv("  {0}Cpp::{1}({2}){3}; // [{4} ns]", VarPart,
+                      m_Data->Name, m_Data->ArgStr, m_Data->Unwrap, Dur);
     TI.setLogEntry(m_Data->LogIndex, Call);
 
     // After the call: register OUT-element handles and emit one
@@ -719,6 +738,63 @@ public:
         m_Data->RetVecPtrs.push_back(static_cast<const void*>(p));
     }
     return val;
+  }
+
+  /// Records \p Func as the producer of a boxed error, unless an API function
+  /// that it called already returned it: the innermost one is recorded.
+  template <typename ErrorsT>
+  static void stampProducer(const cppinterop_result::Error<ErrorsT>& E,
+                            const char* Func) {
+    cppinterop_result::detail::Access::setProducer(E, Func);
+  }
+  /// A reason has no box to record it in.
+  template <typename ErrorsT>
+  static void stampProducer(const cppinterop_result::Reason<ErrorsT>& /*R*/,
+                            const char* /*Func*/) {}
+
+  /// Returns a new Result for an error, because looking at \p R here must not
+  /// count as the caller's check; a success has nothing to check. \p Func
+  /// returns it.
+  template <typename T, typename E>
+  cppinterop_result::Result<T, E> record(cppinterop_result::Result<T, E>&& R,
+                                         const char* Func) {
+    if (!R.ok())
+      stampProducer(R.error(), Func);
+#if CPPINTEROP_ENABLE_ABI_BREAKING_CHECKS
+    if (!R.ok()) {
+      checkErrorKind(Func, R.error());
+      if (!m_Data)
+        return std::move(R).error();
+    }
+#endif
+    if (!m_Data)
+      return std::move(R);
+    if (!R.ok()) {
+      m_Data->Returned = true;
+      m_Data->Unwrap = ".ignore()";
+      return std::move(R).error();
+    }
+    m_Data->Unwrap = ".value()";
+    return record(std::move(R).value());
+  }
+
+  template <typename E>
+  cppinterop_result::Result<void, E>
+  record(cppinterop_result::Result<void, E>&& R, const char* Func) {
+    if (!R.ok())
+      stampProducer(R.error(), Func);
+#if CPPINTEROP_ENABLE_ABI_BREAKING_CHECKS
+    if (!R.ok()) {
+      checkErrorKind(Func, R.error());
+      if (!m_Data)
+        return std::move(R).error();
+    }
+#endif
+    if (!m_Data)
+      return std::move(R);
+    m_Data->Returned = true;
+    m_Data->Unwrap = ".ignore()";
+    return std::move(R).error();
   }
 
   void recordVoid() {
@@ -859,6 +935,55 @@ public:
   }
 };
 
+template <typename> struct IsResult : std::false_type {};
+template <typename T, typename E>
+struct IsResult<cppinterop_result::Result<T, E>> : std::true_type {};
+
+/// What INTEROP_RETURN gives: it converts to the return type of the function
+/// and records the value as that type, such as a Result made from a reason.
+template <typename T> class [[nodiscard]] Returning {
+  // A copy would be checked, not the named Result.
+  static_assert(!std::is_lvalue_reference_v<T> ||
+                    !IsResult<std::decay_t<T>>::value,
+                "return a named Result with std::move");
+  TraceRegion& TR;
+  const char* Func;
+  T&& Val;
+
+  // T comes from returning(), so T&& forwards.
+  // NOLINTBEGIN(cppcoreguidelines-rvalue-reference-param-not-moved)
+  template <typename R> static R convert(T&& V) {
+    // A string literal decays, as in a return.
+    // NOLINTNEXTLINE(cppcoreguidelines-pro-bounds-array-to-pointer-decay)
+    return std::forward<T>(V);
+  }
+
+public:
+  Returning(TraceRegion& TR, const char* Func, T&& V)
+      : TR(TR), Func(Func), Val(std::forward<T>(V)) {}
+  // NOLINTEND(cppcoreguidelines-rvalue-reference-param-not-moved)
+  Returning(const Returning&) = delete;
+  Returning(Returning&&) = delete;
+  Returning& operator=(const Returning&) = delete;
+  Returning& operator=(Returning&&) = delete;
+  ~Returning() = default;
+
+  template <typename R,
+            std::enable_if_t<std::is_convertible_v<T&&, R>, int> = 0>
+  // NOLINTNEXTLINE(google-explicit-constructor)
+  operator R() && {
+    if constexpr (IsResult<R>::value)
+      return TR.record(convert<R>(std::forward<T>(Val)), Func);
+    else
+      return TR.record(convert<R>(std::forward<T>(Val)));
+  }
+};
+
+template <typename T>
+Returning<T> returning(TraceRegion& TR, const char* Func, T&& V) {
+  return {TR, Func, std::forward<T>(V)};
+}
+
 } // namespace Tracing
 } // namespace CppInterOp
 
@@ -882,7 +1007,8 @@ public:
                                               0}(__VA_ARGS__)
 #endif
 
-#define INTEROP_RETURN(Val) _TR.record(Val)
+#define INTEROP_RETURN(...)                                                    \
+  CppInterOp::Tracing::returning(_TR, __func__, (__VA_ARGS__))
 #define INTEROP_VOID_RETURN() (_TR.recordVoid())
 
 #define INTEROP_OUT(Var) CppInterOp::Tracing::MakeOutParam(Var)

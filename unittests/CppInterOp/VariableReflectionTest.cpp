@@ -255,10 +255,15 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, VariableReflection_LookupDatamember) {
 
   GetAllTopLevelDecls(code, Decls);
 
-  EXPECT_EQ(Cpp::GetQualifiedName(Cpp::LookupDatamember("a", Decls[0])), "C::a");
-  EXPECT_EQ(Cpp::GetQualifiedName(Cpp::LookupDatamember("c", Decls[0])), "C::c");
-  EXPECT_EQ(Cpp::GetQualifiedName(Cpp::LookupDatamember("e", Decls[0])), "C::e");
-  EXPECT_EQ(Cpp::GetQualifiedName(Cpp::LookupDatamember("k", Decls[0])), "<unnamed>");
+  EXPECT_EQ(
+      Cpp::GetQualifiedName(VALUE_OF(Cpp::LookupDatamember("a", Decls[0]))),
+      "C::a");
+  EXPECT_EQ(
+      Cpp::GetQualifiedName(VALUE_OF(Cpp::LookupDatamember("c", Decls[0]))),
+      "C::c");
+  EXPECT_EQ(
+      Cpp::GetQualifiedName(VALUE_OF(Cpp::LookupDatamember("e", Decls[0]))),
+      "C::e");
 }
 
 TYPED_TEST(CPPINTEROP_TEST_MODE, VariableReflection_GetVariableType) {
@@ -354,7 +359,8 @@ TYPED_TEST(CPPINTEROP_TEST_MODE,
                          "  static inline int v = deferred_missing(); };"),
             0);
   std::vector<Cpp::TemplateArgInfo> Args = {Cpp::GetType("int").data};
-  Cpp::DeclRef Spec = Cpp::InstantiateTemplate(Cpp::GetNamed("D"), Args);
+  Cpp::DeclRef Spec =
+      VALUE_OF(Cpp::InstantiateTemplate(Cpp::GetNamed("D"), Args));
   ASSERT_TRUE(Cpp::IsComplete(Spec));
   testing::internal::CaptureStderr();
   intptr_t Address = Cpp::GetVariableOffset(Cpp::GetNamed("v", Spec));
@@ -434,7 +440,7 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, VariableReflection_GetVariableOffset) {
   std::vector<Cpp::TemplateArgInfo> template_args = {
       {C.IntTy.getAsOpaquePtr()}};
   Cpp::DeclRef klass_instantiated =
-      Cpp::InstantiateTemplate(klass, template_args);
+      VALUE_OF(Cpp::InstantiateTemplate(klass, template_args));
   EXPECT_TRUE(klass_instantiated);
 
   Cpp::DeclRef var = Cpp::GetNamed("ref_value", klass_instantiated);
@@ -450,8 +456,8 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, VariableReflection_GetVariableOffset) {
     };
     template <typename T> T const ClassWithConstStatic<T>::ref_value = 43;
   )");
-  Cpp::DeclRef const_klass = Cpp::InstantiateTemplate(
-      Cpp::GetNamed("ClassWithConstStatic"), template_args);
+  Cpp::DeclRef const_klass = VALUE_OF(Cpp::InstantiateTemplate(
+      Cpp::GetNamed("ClassWithConstStatic"), template_args));
   EXPECT_TRUE(const_klass);
   Cpp::DeclRef const_var = Cpp::GetNamed("ref_value", const_klass);
   EXPECT_TRUE(const_var);
@@ -636,7 +642,7 @@ TYPED_TEST(CPPINTEROP_TEST_MODE,
     std::vector<Cpp::TemplateArgInfo> Args = {
         {Interp->getCI()->getASTContext().IntTy.getAsOpaquePtr()},
     };
-    Cpp::DeclRef Klass = Cpp::InstantiateTemplate(Tmpl, Args);
+    Cpp::DeclRef Klass = VALUE_OF(Cpp::InstantiateTemplate(Tmpl, Args));
     ASSERT_TRUE(Klass);
     Cpp::DeclRef Member = Cpp::GetNamed("typeName", Klass);
     ASSERT_TRUE(Member);
@@ -868,7 +874,7 @@ TYPED_TEST(CPPINTEROP_TEST_MODE,
   ASTContext& C = Interp->getCI()->getASTContext();
   std::vector<Cpp::TemplateArgInfo> template_args = {
       {C.IntTy.getAsOpaquePtr()}};
-  Cpp::DeclRef inst = Cpp::InstantiateTemplate(tmpl, template_args);
+  Cpp::DeclRef inst = VALUE_OF(Cpp::InstantiateTemplate(tmpl, template_args));
   EXPECT_TRUE(inst);
   Cpp::DeclRef member = Cpp::GetNamed("member", inst);
   EXPECT_TRUE(member);
@@ -1230,8 +1236,8 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, VariableReflection_StaticConstExprDatamember) {
   std::vector<Cpp::TemplateArgInfo> template_args = {
       {C.IntTy.getAsOpaquePtr(), "5"}};
 
-  Cpp::DeclRef MyTemplatedClass = Cpp::InstantiateTemplate(
-      Cpp::GetNamed("MyTemplatedClass"), template_args);
+  Cpp::DeclRef MyTemplatedClass = VALUE_OF(Cpp::InstantiateTemplate(
+      Cpp::GetNamed("MyTemplatedClass"), template_args));
   EXPECT_TRUE(MyTemplatedClass);
 
   datamembers.clear();
@@ -1244,8 +1250,8 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, VariableReflection_StaticConstExprDatamember) {
   std::vector<Cpp::TemplateArgInfo> ele_template_args = {
       {C.IntTy.getAsOpaquePtr()}, {C.FloatTy.getAsOpaquePtr()}};
 
-  Cpp::DeclRef Elements =
-      Cpp::InstantiateTemplate(Cpp::GetNamed("Elements"), ele_template_args);
+  Cpp::DeclRef Elements = VALUE_OF(
+      Cpp::InstantiateTemplate(Cpp::GetNamed("Elements"), ele_template_args));
   EXPECT_TRUE(Elements);
 
   EXPECT_EQ(1, Cpp::GetNumBases(Elements));
@@ -1309,7 +1315,7 @@ TYPED_TEST(CPPINTEROP_TEST_MODE,
 
   ASTContext& C = Interp->getCI()->getASTContext();
   std::vector<Cpp::TemplateArgInfo> args = {C.CharTy.getAsOpaquePtr()};
-  Cpp::DeclRef Holder = Cpp::InstantiateTemplate(Decls[0], args);
+  Cpp::DeclRef Holder = VALUE_OF(Cpp::InstantiateTemplate(Decls[0], args));
   ASSERT_TRUE(Holder);
 
   // Any code handed to the interpreter adds a top-level decl (cling's wrapper

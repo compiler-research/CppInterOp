@@ -44,11 +44,11 @@ add_cppinterop_unittest(CppInterOpTests
   CppInterOpThunksTest.cpp
   DiagnosticTest.cpp
   EnumReflectionTest.cpp
+  ErrorTest.cpp
   FunctionReflectionTest.cpp
   HandleTypesTest.cpp
   InterpreterTest.cpp
   JitTest.cpp
-  ResultTest.cpp
   ScopeReflectionTest.cpp
   TypeReflectionTest.cpp
   Utils.cpp
@@ -135,6 +135,19 @@ if (CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
     PROPERTIES COMPILE_FLAGS "-Wno-maybe-uninitialized")
 endif()
 
+# Checks that the kinds and reasons of CppInterOp.td are those of Error.h.
+if(TARGET CppInterOpErrorChecks)
+  add_dependencies(CppInterOpTests CppInterOpErrorChecks)
+  set_property(SOURCE ErrorTest.cpp APPEND PROPERTY INCLUDE_DIRECTORIES
+    ${CPPINTEROP_BINARY_DIR}/unittests-gen)
+  set_property(SOURCE ErrorTest.cpp APPEND PROPERTY COMPILE_DEFINITIONS
+    CPPINTEROP_HAVE_ERROR_KINDS_CHECK)
+  if(NOT MSVC)
+    set_property(SOURCE ErrorTest.cpp APPEND PROPERTY COMPILE_OPTIONS
+      -Werror=switch)
+  endif()
+endif()
+
 add_subdirectory(TestSharedLib)
 add_dependencies(DynamicLibraryManagerTests TestSharedLib)
 
@@ -148,6 +161,41 @@ if(BUILD_SHARED_LIBS AND CPPINTEROP_SHARED_LIBRARY_VERSIONING AND UNIX
     "${CPPINTEROP_VERSION_MAJOR}.${CPPINTEROP_VERSION_MINOR}")
   set_tests_properties(cppinterop-Soname PROPERTIES PASS_REGULAR_EXPRESSION
     "soname: \\[libCppInterOp\\.so\\.${_soname_version}\\]")
+endif()
+
+# CppInterOp's configuration of Result.h, Error.h, compiles as C and as C++17
+# in an extern "C" block, which also covers it outside of one. Result.h itself
+# is tested in unittests/Result.
+if(CPPINTEROP_COMPILE_TESTS AND NOT EMSCRIPTEN)
+  set(_error_header_flags -fsyntax-only -Wall -Wextra -pedantic -Werror
+    -I${CMAKE_CURRENT_SOURCE_DIR}/../../include -I${CPPINTEROP_BINARY_DIR}/include)
+  add_test(NAME cppinterop-ErrorHeader-c
+    COMMAND ${CPPINTEROP_TEST_CC} -x c -std=c11 ${_error_header_flags}
+      ${CMAKE_CURRENT_SOURCE_DIR}/ErrorHeaderCheck.c)
+  add_test(NAME cppinterop-ErrorHeader-c++17-extern-c
+    COMMAND ${CPPINTEROP_TEST_CXX} -x c++ -std=c++17 -DCHECK_EXTERN_C
+      ${_error_header_flags} ${CMAKE_CURRENT_SOURCE_DIR}/ErrorHeaderCheck.c)
+  # And in Objective-C and Objective-C++, with the names of <objc/objc.h>
+  # (unittests/Result/ObjCNames.h). Clang only.
+  set(_error_header_objc -fobjc-arc -fobjc-runtime=macosx-10.15
+    -include ${CMAKE_CURRENT_SOURCE_DIR}/../Result/ObjCNames.h
+    ${_error_header_flags} ${CMAKE_CURRENT_SOURCE_DIR}/ErrorHeaderCheck.c)
+  if(CMAKE_C_COMPILER_ID MATCHES "Clang")
+    add_test(NAME cppinterop-ErrorHeader-objective-c
+      COMMAND ${CPPINTEROP_TEST_CC} -x objective-c -std=c11
+        ${_error_header_objc})
+  endif()
+  if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+    add_test(NAME cppinterop-ErrorHeader-objective-c++
+      COMMAND ${CPPINTEROP_TEST_CXX} -x objective-c++ -std=c++17
+        ${_error_header_objc})
+  endif()
+  # Only Error.h requests CppInterOp's guard symbol.
+  add_test(NAME cppinterop-ErrorHeader-stray-guard
+    COMMAND ${CPPINTEROP_TEST_CC} -x c -std=c11 -DRESULT_H_DEFINE_CHECKS_SYMBOL
+      ${_error_header_flags} ${CMAKE_CURRENT_SOURCE_DIR}/ErrorHeaderCheck.c)
+  set_tests_properties(cppinterop-ErrorHeader-stray-guard PROPERTIES
+    PASS_REGULAR_EXPRESSION "define CPPINTEROP_DEFINE_ABI_BREAKING_CHECKS instead")
 endif()
 
 # Cross-TU VTableOverlay perf check, built as part of the test suite.
@@ -208,6 +256,22 @@ if(NOT EMSCRIPTEN AND BUILD_SHARED_LIBS)
   target_include_directories(DispatchTests PRIVATE
     ${CMAKE_CURRENT_BINARY_DIR} ${GTEST_INCLUDE_DIR})
   target_link_libraries(DispatchTests PRIVATE ${gtest_libs} ${link_pthreads_lib})
+  # A library whose Results have the other check mode, which LoadDispatchAPI
+  # refuses.
+  if(CPPINTEROP_ENABLE_ABI_BREAKING_CHECKS)
+    set(_other_mode cppinterop_abi_breaking_checks_off)
+  else()
+    set(_other_mode cppinterop_abi_breaking_checks_on)
+  endif()
+  add_library(DispatchFakeMode SHARED EXCLUDE_FROM_ALL DispatchFakeLib.cpp)
+  target_compile_definitions(DispatchFakeMode PRIVATE
+    FAKE_MODE_SYMBOL=${_other_mode})
+  set_output_directory(DispatchFakeMode
+    BINARY_DIR ${CMAKE_CURRENT_BINARY_DIR}/bin/$<CONFIG>/
+    LIBRARY_DIR ${CMAKE_CURRENT_BINARY_DIR}/bin/$<CONFIG>/)
+  add_dependencies(DispatchTests DispatchFakeMode)
+  target_compile_definitions(DispatchTests PRIVATE
+    DISPATCH_FAKE_MODE="$<TARGET_FILE:DispatchFakeMode>")
   # Deliberately no target_link_libraries(... CppInterOp).
   # CMAKE_BINARY_DIR, not this directory: the shared library goes to the
   # top-level lib/.

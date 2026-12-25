@@ -4,6 +4,8 @@
 
 #include "gtest/gtest.h"
 
+#include <cstdint>
+
 using namespace TestUtils;
 
 static int printf_jit(const char* format, ...) {
@@ -27,16 +29,17 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, Jit_InsertOrReplaceJitSymbol) {
 
   GetAllTopLevelDecls(code, Decls);
 
-  EXPECT_FALSE(Cpp::InsertOrReplaceJitSymbol("printf", (uint64_t)&printf_jit));
+  EXPECT_TRUE(
+      Cpp::InsertOrReplaceJitSymbol("printf", (uint64_t)&printf_jit).ok());
 
   testing::internal::CaptureStderr();
   Cpp::Process("printf(\"Blah\");");
   std::string cerrs = testing::internal::GetCapturedStderr();
   EXPECT_STREQ(cerrs.c_str(), "printf_jit called!\n");
 
+  // It already has that address: nothing to do.
   EXPECT_TRUE(
-      Cpp::InsertOrReplaceJitSymbol("non_existent", (uint64_t)&printf_jit));
-  EXPECT_TRUE(Cpp::InsertOrReplaceJitSymbol("non_existent", 0));
+      Cpp::InsertOrReplaceJitSymbol("printf", (uint64_t)&printf_jit).ok());
 }
 
 TYPED_TEST(CPPINTEROP_TEST_MODE, Jit_StreamRedirect) {

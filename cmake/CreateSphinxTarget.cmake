@@ -15,7 +15,8 @@ function(create_sphinx_target)
   set(SPHINX_DOC_TREE_DIR ${CMAKE_CURRENT_BINARY_DIR}/_doctrees)
 
   add_custom_target(${SPHINX_TARGET_NAME}
-                    COMMAND
+                    COMMAND ${CMAKE_COMMAND} -E env
+                    CPPINTEROP_DOCS_GEN_DIR=${CPPINTEROP_BINARY_DIR}/docs-gen
                     ${SPHINX_EXECUTABLE} -b html -d ${SPHINX_DOC_TREE_DIR} -q ${SPHINX_SOURCE_DIR} ${SPHINX_BUILD_DIR}
                     COMMENT
                     "Generating sphinx user documentation into \"${SPHINX_BUILD_DIR}\""

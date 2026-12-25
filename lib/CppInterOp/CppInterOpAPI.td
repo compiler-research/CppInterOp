@@ -193,6 +193,46 @@ def CMap_VecTAI_in    : CTypeMap<"const std::vector<TemplateArgInfo>&",
 // CppInterOpArray.data is void** but TemplateArgInfo is not pointer-sized.
 // GetClassTemplateInstantiationArgs needs a hand-written wrapper.
 
+//===----------------------------------------------------------------------===//
+// Errors — the source of the error reference in the docs, of the "Errors"
+// section of each function's documentation, and of the kinds each function
+// may return, which checking builds enforce (see Tracing.h). They must match
+// include/CppInterOp/Error.h, which a generated unittest check
+// (ErrorKindsCheck.inc) makes sure of.
+//===----------------------------------------------------------------------===//
+
+// A reason of a kind. Example names a "// [marker]" in a test, as
+// "ErrorTest.cpp:lookup", whose code the docs show; "" for none.
+class ErrorReason<string name, string meaning, string example = ""> {
+  string Name = name;
+  string Meaning = meaning;
+  string Example = example;
+}
+
+// The reasons of one enum of a kind: the kind itself for an enum kind, else
+// the Why of its payload, such as "Cpp::OverloadError::Reason". They are in
+// the order of their values, which start at First.
+class ErrorReasons<string enum, list<ErrorReason> reasons, int first = 1> {
+  string Enum = enum;
+  list<ErrorReason> Reasons = reasons;
+  int First = first;
+}
+
+// A kind of Cpp::Errors. Number is its place in Cpp::Errors::Kinds.
+class ErrorKind<int number, string meaning, list<ErrorReasons> reasons = [],
+                string example = ""> {
+  int Number = number;
+  string Meaning = meaning;
+  list<ErrorReasons> Reasons = reasons;
+  string Example = example;
+}
+
+// That a function may return an error of Kind, and when.
+class Returns<ErrorKind kind, string when = ""> {
+  ErrorKind Kind = kind;
+  string When = when;
+}
+
 // Base class for all CppInterOp API functions.
 class CppInterOpAPI {
   // The C++ function name as it appears in Cpp::.
@@ -212,6 +252,11 @@ class CppInterOpAPI {
   string Deprecated = "";
   // If true, skip C wrapper generation for this function (e.g. because
   // it uses types that cannot be mapped to C). The emitter will warn
-  // for any skipped function so gaps are visible.
+  // for any skipped function so gaps are visible. Set for every function
+  // that returns a Result: until the C API returns errors, a C wrapper would
+  // have to drop the error.
   bit NoCWrapper = false;
+  // The errors that it may return. Required for a function that returns a
+  // Result: the emitter refuses one without.
+  list<Returns> Errors = [];
 }

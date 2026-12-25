@@ -11,6 +11,8 @@
 
 #include "Compatibility.h"
 
+#include "llvm/Support/raw_ostream.h"
+
 #include <cstdlib>
 #include <cstring>
 #include <vector>
@@ -61,9 +63,13 @@ CPPINTEROP_API intptr_t cppinterop_Evaluate(const char* code, bool* HadError) {
   return Cpp::Evaluate(code, HadError);
 }
 
-// The std::string* reason argument of Cpp::LoadLibrary is C++-only.
+// True on success, as before Cpp::LoadLibrary returned a Result.
 CPPINTEROP_API bool cppinterop_LoadLibrary(const char* lib_stem, bool lookup) {
-  return Cpp::LoadLibrary(lib_stem, lookup);
+  // The C function keeps its interface, and prints why, as it did.
+  const auto R = Cpp::LoadLibrary(lib_stem, lookup);
+  if (!R.ok())
+    llvm::errs() << R.message() << '\n';
+  return R.ok();
 }
 
 // GetClassTemplatedMethods returns bool AND fills a vector out-param.

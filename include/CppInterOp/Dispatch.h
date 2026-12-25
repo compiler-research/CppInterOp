@@ -24,6 +24,9 @@
 #ifdef CPPINTEROP_CPPINTEROP_H
 #error "CppInterOp.h and Dispatch.h are mutually exclusive — include only one."
 #endif
+#if defined(CPPINTEROP_ERROR_H) && !defined(CPPINTEROP_DISPATCH_CLIENT)
+#error "Define CPPINTEROP_DISPATCH_CLIENT before Error.h in Dispatch.h clients."
+#endif
 
 #ifdef _WIN32
 #include <windows.h>
@@ -32,8 +35,15 @@
 #include <dlfcn.h>
 #endif
 
+// The library is not linked: its ABI-breaking checks are looked up at load
+// time (CheckedGetProc) rather than referenced. A client whose other sources
+// include Error.h defines this for all of them.
+#ifndef CPPINTEROP_DISPATCH_CLIENT
+#define CPPINTEROP_DISPATCH_CLIENT
+#endif
 #include "CppInterOp/Box.h"
 #include "CppInterOp/CppInterOpTypes.h"
+#include "CppInterOp/Error.h"
 
 #include <cstdlib>
 #include <iostream>
@@ -47,6 +57,32 @@ using CppFnPtrTy = void (*)();
 ///
 ///\returns the function address of the requested API, or nullptr if not found
 extern "C" CPPINTEROP_API CppFnPtrTy CppGetProcAddress(const char* procname);
+
+namespace CppInternal {
+/// The CppGetProcAddress of a library, which \p Sym looks up symbols in, if
+/// its ABI-breaking checks are those of this client's headers; else null, and a
+/// message on stderr.
+template <typename SymT>
+void* (*CheckedGetProc(SymT Sym, const char* Where))(const char*) {
+  // A Result crosses with the layout of the ABI-breaking checks of the library
+  // (see Result.h), so the headers of this client must have the same mode.
+#if CPPINTEROP_ENABLE_ABI_BREAKING_CHECKS
+  const char* const Checks = "cppinterop_abi_breaking_checks_on";
+#else
+  const char* const Checks = "cppinterop_abi_breaking_checks_off";
+#endif
+  if (!Sym(Checks)) {
+    std::cerr << "[CppInterOp Dispatch] " << Where << " does not define "
+              << Checks
+              << ": it is older or its ABI-breaking checks are not those of "
+                 "this client; rebuild one of them with the "
+                 "CPPINTEROP_ABI_BREAKING_CHECKS of the other\n";
+    return nullptr;
+  }
+  // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
+  return reinterpret_cast<void* (*)(const char*)>(Sym("CppGetProcAddress"));
+}
+} // namespace CppInternal
 
 // TODO: implement overload that takes an existing opened DL handle
 inline void* dlGetProcAddress(const char* name,
@@ -65,18 +101,21 @@ inline void* dlGetProcAddress(const char* name,
   // dlopening.
 #ifdef _WIN32
     if (HMODULE self = GetModuleHandleA(nullptr)) {
-      if (auto* proc = reinterpret_cast<void* (*)(const char*)>(
-              GetProcAddress(self, "CppGetProcAddress"))) {
-        getProc = proc;
+      auto Sym = [self](const char* N) {
+        return reinterpret_cast<void*>(GetProcAddress(self, N));
+      };
+      if (Sym("CppGetProcAddress")) {
+        getProc = CppInternal::CheckedGetProc(Sym, "the process");
         return;
       }
     }
 #else
     if (void* self = dlopen(nullptr, RTLD_LOCAL | RTLD_NOW)) {
-      // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
-      if (auto* proc = reinterpret_cast<void* (*)(const char*)>(
-              dlsym(self, "CppGetProcAddress"))) {
-        getProc = proc;
+      auto Sym = [self](const char* N) { return dlsym(self, N); };
+      if (Sym("CppGetProcAddress")) {
+        getProc = CppInternal::CheckedGetProc(Sym, "the process");
+        if (!getProc)
+          dlclose(self);
         return;
       }
       dlclose(self);
@@ -91,8 +130,11 @@ inline void* dlGetProcAddress(const char* name,
 #ifdef _WIN32
     HMODULE h = LoadLibraryA(path);
     if (h) {
-      getProc = reinterpret_cast<void* (*)(const char*)>(
-          GetProcAddress(h, "CppGetProcAddress"));
+      getProc = CppInternal::CheckedGetProc(
+          [h](const char* N) {
+            return reinterpret_cast<void*>(GetProcAddress(h, N));
+          },
+          path);
       if (!getProc)
         FreeLibrary(h);
     } else {
@@ -102,9 +144,8 @@ inline void* dlGetProcAddress(const char* name,
 #else
     void* handle = dlopen(path, RTLD_LOCAL | RTLD_NOW);
     if (handle) {
-      // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
-      getProc = reinterpret_cast<void* (*)(const char*)>(
-          dlsym(handle, "CppGetProcAddress"));
+      getProc = CppInternal::CheckedGetProc(
+          [handle](const char* N) { return dlsym(handle, N); }, path);
       if (!getProc)
         dlclose(handle);
     } else {

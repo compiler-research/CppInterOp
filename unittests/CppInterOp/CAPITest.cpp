@@ -52,8 +52,11 @@ TYPED_TEST(CppInterOpTest, CAPI_GetBaseClassOffsetWithAddress) {
 
 TYPED_TEST(CppInterOpTest, CAPI_LoadLibrary) {
   TestFixture::CreateInterpreter();
-  // The hand-written two-argument wrapper still exists and forwards.
+  // The hand-written two-argument wrapper still exists and forwards, and
+  // prints why it fails, as C has no error to look at.
+  testing::internal::CaptureStderr();
   EXPECT_FALSE(cppinterop_LoadLibrary("no-such-cppinterop-lib", true));
+  EXPECT_NE(testing::internal::GetCapturedStderr(), "");
 }
 
 TYPED_TEST(CppInterOpTest, CAPI_ScopeQueries) {

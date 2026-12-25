@@ -167,6 +167,11 @@ jobs:
         # FIXME: Drop this once ROOT uses the name CppInterOp for the target.
         sed -i 's/clangCppInterOp/CppInterOp/g' root/interpreter/CMakeLists.txt \
           root/core/metacling/src/CMakeLists.txt
+        # FIXME: Drop this once ROOT stages the headers that CppInterOp.h
+        # includes for its errors: Error.h, Result.h and the generated Config.h.
+        sed -i -e 's|^\(  .*/CppInterOp/include/CppInterOp/\)Box.h$|&\n\1Error.h\n\1Result.h|' \
+          -e 's|^  ${cppinterop_gen_dir}/BuildInfo.inc$|&\n  ${cppinterop_gen_dir}/Config.h|' \
+          root/interpreter/CMakeLists.txt
 
     - name: Configure ROOT
       shell: bash
