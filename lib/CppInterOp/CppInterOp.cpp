@@ -291,9 +291,12 @@ static void DefaultProcessCrashHandler(void*) {
   llvm::sys::Process::Exit(/*RetCode=*/1, /*NoCleanup=*/false);
 }
 
+/// \p Owned: CppInterOp deletes \p I. \p SetCrashHandler: CppInterOp, not
+/// a host, owns the process's signal handlers.
 static void RegisterInterpreter(compat::Interpreter* I, bool Owned,
+                                bool SetCrashHandler,
                                 std::vector<std::string> ArgvStorage = {}) {
-  std::list<InterpreterInfo>& Interps = GetInterpreters(Owned);
+  std::list<InterpreterInfo>& Interps = GetInterpreters(SetCrashHandler);
   Interps.emplace_back(I, Owned, std::move(ArgvStorage));
   InstallDiagConsumer(&Interps.back());
 }
@@ -334,8 +337,31 @@ void UseExternalInterpreter(InterpRef I) {
     return INTEROP_VOID_RETURN();
   assert(GetInterpreters(false).empty() && "sInterpreter already in use!");
   SkipShutDown = true;
-  RegisterInterpreter(unwrap<compat::Interpreter>(I), /*Owned=*/false);
+#ifdef CPPINTEROP_USE_CLING
+  RegisterInterpreter(unwrap<compat::Interpreter>(I), /*Owned=*/false,
+                      /*SetCrashHandler=*/false);
+#else
+  // I is the host's clang::Interpreter, not our wrapper around one. Own a
+  // wrapper that borrows it; deleting the wrapper leaves I alone. The
+  // registry owns the wrapper.
+  // NOLINTNEXTLINE(cppcoreguidelines-owning-memory)
+  RegisterInterpreter(new compat::Interpreter(*unwrap<clang::Interpreter>(I)),
+                      /*Owned=*/true, /*SetCrashHandler=*/false);
+#endif
   return INTEROP_VOID_RETURN();
+}
+
+/// Whether \p Info is \p I: CppInterOp's handle or, with clang-repl, the
+/// host's interpreter that UseExternalInterpreter was given.
+static bool IsInterpreter(const InterpreterInfo& Info, InterpRef I) {
+  if (Info.Interpreter == unwrap<compat::Interpreter>(I))
+    return true;
+#ifndef CPPINTEROP_USE_CLING
+  const clang::Interpreter& Inner = *Info.Interpreter;
+  return &Inner == unwrap<clang::Interpreter>(I);
+#else
+  return false;
+#endif
 }
 
 bool ActivateInterpreter(InterpRef I) {
@@ -344,11 +370,9 @@ bool ActivateInterpreter(InterpRef I) {
     return INTEROP_RETURN(false);
 
   std::list<InterpreterInfo>& Interps = GetInterpreters();
-  auto* Interp = unwrap<compat::Interpreter>(I);
-  auto found =
-      std::find_if(Interps.begin(), Interps.end(), [Interp](const auto& Info) {
-        return Info.Interpreter == Interp;
-      });
+  auto found = llvm::find_if(Interps, [I](const InterpreterInfo& Info) {
+    return IsInterpreter(Info, I);
+  });
   if (found == Interps.end())
     return INTEROP_RETURN(false);
 
@@ -377,11 +401,9 @@ bool DeleteInterpreter(InterpRef I /*=nullptr*/) {
     return INTEROP_RETURN(true);
   }
 
-  auto* Interp = unwrap<compat::Interpreter>(I);
-  auto found =
-      std::find_if(Interps.begin(), Interps.end(), [Interp](const auto& Info) {
-        return Info.Interpreter == Interp;
-      });
+  auto found = llvm::find_if(Interps, [I](const InterpreterInfo& Info) {
+    return IsInterpreter(Info, I);
+  });
   if (found == Interps.end())
     return INTEROP_RETURN(false); // failure
 
@@ -6105,7 +6127,8 @@ InterpRef CreateInterpreter(const std::vector<const char*>& Args /*={}*/,
   )");
   }
 
-  RegisterInterpreter(I, /*Owned=*/true, std::move(ArgvStorage));
+  RegisterInterpreter(I, /*Owned=*/true, /*SetCrashHandler=*/true,
+                      std::move(ArgvStorage));
 
 // Define runtime symbols in the JIT dylib for clang-repl
 #if !defined(CPPINTEROP_USE_CLING) && !defined(__EMSCRIPTEN__)

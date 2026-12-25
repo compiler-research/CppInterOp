@@ -92,5 +92,6 @@
 -Wl,--export=_ZN5clang17DiagnosticsEngine9setClientEPNS_18DiagnosticConsumerEb
 -Wl,--export=_ZN5clang18DiagnosticConsumerD2Ev
 -Wl,--export=_ZTVN5clang20IgnoringDiagConsumerE
+-Wl,--export=_ZN5clang11Interpreter15ParseAndExecuteEN4llvm9StringRefEPNS_5ValueE
 -Wl,--export=_ZN5clang18DiagnosticConsumer16HandleDiagnosticENS_17DiagnosticsEngine5LevelERKNS_10DiagnosticE
 -Wl,--export=_ZNK5clang18DiagnosticConsumer25IncludeInDiagnosticCountsEv
