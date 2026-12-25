@@ -245,6 +245,7 @@ inline void codeComplete(std::vector<std::string>& Results,
 #endif
 
 #if LLVM_VERSION_MAJOR > 21 && !defined(_WIN32)
+#include <sys/stat.h>
 #include <unistd.h>
 #endif
 
@@ -253,6 +254,7 @@ inline void codeComplete(std::vector<std::string>& Results,
 #endif
 
 #include <algorithm>
+#include <system_error>
 
 namespace compat {
 
@@ -435,6 +437,27 @@ inline bool configureBundledOOPRuntime(clang::IncrementalExecutorBuilder& B) {
 }
 #endif // LLVM_VERSION_MAJOR > 21
 
+#if LLVM_VERSION_MAJOR > 21 && !defined(_WIN32)
+/// The descriptors above stderr that this process has open; empty if
+/// /dev/fd cannot be read.
+inline std::vector<int> getOpenDescriptors() {
+  std::vector<int> FDs;
+  std::error_code EC;
+  for (llvm::sys::fs::directory_iterator It("/dev/fd", EC), End;
+       !EC && It != End; It.increment(EC)) {
+    int FD = -1;
+    if (!llvm::sys::path::filename(It->path()).getAsInteger(10, FD) &&
+        FD > STDERR_FILENO)
+      FDs.push_back(FD);
+  }
+  // Drop the iterator's own descriptor, closed by now: a pipe to the
+  // executor may get its number.
+  struct stat St = {};
+  llvm::erase_if(FDs, [&St](int FD) { return fstat(FD, &St) != 0; });
+  return FDs;
+}
+#endif
+
 /// \param[out] DeviceCIOut the device-side CompilerInstance under --cuda,
 /// null otherwise. The returned interpreter owns it.
 inline std::unique_ptr<clang::Interpreter>
@@ -532,11 +555,21 @@ createClangInterpreter(std::vector<const char*>& args, int stdin_fd = -1,
     OutOfProcessConfig->UseSharedMemory = false;
     OutOfProcessConfig->SlabAllocateSize = 0;
     // The child execs the executor right after this, so only the
-    // descriptors carry over: no stdio calls here.
-    OutOfProcessConfig->CustomizeFork = [stdin_fd, stdout_fd, stderr_fd]() {
+    // descriptors carry over: no stdio calls here. Of those, the executor
+    // gets only its stdio and its pipes, which launchExecutor creates after
+    // this list: an older executor would not see EOF on its input while
+    // this one held the write end. Racy only if another thread closes one
+    // of these and a pipe to this executor reuses its number.
+    OutOfProcessConfig->CustomizeFork = [stdin_fd, stdout_fd, stderr_fd,
+                                         Inherited = getOpenDescriptors()]() {
+      // LCOV_EXCL_START -- runs in the child, which execs before it could
+      // write coverage.
       dup2(stdin_fd, STDIN_FILENO);
       dup2(stdout_fd, STDOUT_FILENO);
       dup2(stderr_fd, STDERR_FILENO);
+      for (int FD : Inherited)
+        close(FD);
+      // LCOV_EXCL_STOP
     };
   }
   auto innerOrErr =

@@ -303,8 +303,6 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, Interpreter_Evaluate_NonValueStatement) {
 }
 
 TYPED_TEST(CPPINTEROP_TEST_MODE, Interpreter_DeleteInterpreter) {
-  if (TypeParam::isOutOfProcess)
-    GTEST_SKIP() << "Test fails for OOP JIT builds";
   auto I1 = TestFixture::CreateInterpreter();
   auto I2 = TestFixture::CreateInterpreter();
   auto I3 = TestFixture::CreateInterpreter();
