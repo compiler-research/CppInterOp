@@ -1255,6 +1255,25 @@ TEST_F(TracingTest, JitCallWrapperSourceLogged) {
   EXPECT_THAT(log, HasSubstr("add"));
 }
 
+// The .td must mark ambiguous_candidates as an out-argument: a traced call
+// checks it against INTEROP_OUT and asserts on a mismatch.
+TEST_F(TracingTest, BestOverloadFunctionMatchAmbiguousCandidatesIsOut) {
+  using TR = CppInterOp::Tracing::TraceRegion;
+  EXPECT_EQ(TR::lookupOutMask("BestOverloadFunctionMatch"), 0b1000ULL);
+
+  Cpp::CreateInterpreter({});
+  ASSERT_NE(TheTraceInfo, nullptr);
+  Cpp::Declare("namespace AmbNS { void f(int); void f(long); }");
+  auto Candidates = Cpp::GetFunctionsUsingName(Cpp::GetScope("AmbNS"), "f");
+  ASSERT_EQ(Candidates.size(), 2U);
+
+  std::vector<Cpp::FuncRef> Ambiguous;
+  EXPECT_FALSE(Cpp::BestOverloadFunctionMatch(
+      Candidates, {}, {Cpp::GetType("double").data}, Ambiguous));
+  EXPECT_EQ(Ambiguous.size(), 2U);
+  EXPECT_THAT(getFullLog(), HasSubstr("Cpp::BestOverloadFunctionMatch("));
+}
+
 #ifndef NDEBUG
 TEST_F(TracingTest, JitCallInvokeLogged) {
   Cpp::CreateInterpreter({});

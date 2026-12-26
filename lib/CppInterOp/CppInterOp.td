@@ -1251,7 +1251,7 @@ ambiguous, the best viable candidates are appended to
     Arg<"const std::vector<FuncRef>&", "candidates">,
     Arg<"const std::vector<TemplateArgInfo>&", "explicit_types">,
     Arg<"const std::vector<TemplateArgInfo>&", "arg_types">,
-    Arg<"std::vector<FuncRef>&", "ambiguous_candidates">,
+    OutArg<"std::vector<FuncRef>&", "ambiguous_candidates">,
     Arg<"bool", "is_operator", "false">
   ];
 }
