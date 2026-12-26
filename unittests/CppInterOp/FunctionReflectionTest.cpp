@@ -537,6 +537,19 @@ TYPED_TEST(CPPINTEROP_TEST_MODE,
   EXPECT_FALSE(Cpp::Construct(Fwd));
 }
 
+// The pattern of a class template depends on its parameters: it has no
+// constructor to look up or call.
+TYPED_TEST(CPPINTEROP_TEST_MODE,
+           FunctionReflection_GetDefaultConstructorDependent) {
+  TestFixture::CreateInterpreter();
+  ASSERT_EQ(Cpp::Declare("template <typename T> struct DefCtorTmpl { T t; };"),
+            0);
+  Cpp::DeclRef Pattern = Cpp::GetTemplatedDecl(Cpp::GetNamed("DefCtorTmpl"));
+  ASSERT_TRUE(Pattern);
+  EXPECT_FALSE(Cpp::GetDefaultConstructor(Pattern));
+  EXPECT_FALSE(Cpp::Construct(Pattern));
+}
+
 TYPED_TEST(CPPINTEROP_TEST_MODE, FunctionReflection_GetDestructor) {
   std::vector<Decl*> Decls;
   std::string code = R"(

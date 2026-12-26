@@ -1805,6 +1805,11 @@ FuncRef GetDefaultConstructor(compat::Interpreter& interp, DeclRef DRef) {
     return nullptr;
 
   auto* CXXRD = unwrap<clang::CXXRecordDecl>(DRef);
+  // A class template's pattern, a member of one, or a partial
+  // specialization: Sema declares no special member in a dependent context,
+  // and LookupDefaultConstructor asserts there.
+  if (CXXRD->isDependentContext())
+    return nullptr;
   compat::SynthesizingCodeRAII RAII(&getInterp());
   return interp.getCI()->getSema().LookupDefaultConstructor(CXXRD);
 }

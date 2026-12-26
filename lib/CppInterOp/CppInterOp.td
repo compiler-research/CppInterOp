@@ -1343,7 +1343,9 @@ that is supplied as a parameter.}];
 }
 
 def GetDefaultConstructor : CppInterOpAPI {
-  let Doc = "\\returns the default constructor of a class, if any.";
+  let Doc = [{\returns the default constructor of a class, if any; nullptr for
+a class in a dependent context (a class template's pattern, a member of one,
+or a partial specialization), whose members depend on template parameters.}];
   let ReturnType = "FuncRef";
   let Args = [Arg<"DeclRef", "DRef">];
 }
