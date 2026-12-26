@@ -1070,8 +1070,14 @@ size_t GetSizeOfType(ConstTypeRef TyRef) {
   if (!TyRef)
     return INTEROP_RETURN(0);
   QualType QT = QualType::getFromOpaquePtr(TyRef.data);
-  if (const auto* RT = QT->getAs<RecordType>())
-    return INTEROP_RETURN(SizeOf(RT->getDecl()));
+  // A class without a layout (incomplete or invalid), or an array of one,
+  // has no size. SizeOf is 0 only for such a class: an empty class has
+  // size 1.
+  if (const auto* RT = QT->getBaseElementTypeUnsafe()->getAs<RecordType>()) {
+    size_t Size = SizeOf(RT->getDecl());
+    if (!Size || !QT->isArrayType())
+      return INTEROP_RETURN(Size);
+  }
 
   auto TI = getSema().getASTContext().getTypeInfo(QT);
   size_t TypeSize = TI.Width;
