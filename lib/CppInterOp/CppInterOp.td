@@ -606,7 +606,8 @@ has no definition concept.}];
 def Allocate : CppInterOpAPI {
   let Doc = [{Allocates memory required by an object of a given class
 \param[in] scope Given class for which to allocate memory for
-\param[in] count is used to indicate the number of objects to allocate for.}];
+\param[in] count is used to indicate the number of objects to allocate for.
+\returns nullptr if \c count times the size of the class overflows size_t.}];
 
   let ReturnType = "ObjectRef";
   let Args = [

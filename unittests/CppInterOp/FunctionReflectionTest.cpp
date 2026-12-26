@@ -5161,6 +5161,17 @@ TYPED_TEST(CPPINTEROP_TEST_MODE,
 #endif // EMSCRIPTEN
 }
 
+// A count of objects whose size in bytes does not fit in size_t gets no
+// memory, not a block that wrapped around to a small size.
+TYPED_TEST(CPPINTEROP_TEST_MODE, FunctionReflection_AllocateOverflow) {
+  TestFixture::CreateInterpreter();
+  ASSERT_EQ(Cpp::Declare("struct AllocTwo { char a, b; };"), 0);
+  Cpp::DeclRef S = Cpp::GetNamed("AllocTwo");
+  ASSERT_EQ(Cpp::SizeOf(S), 2U);
+  // 2 * (SIZE_MAX / 2 + 1) wraps to 0.
+  EXPECT_EQ(Cpp::Allocate(S, (SIZE_MAX / 2) + 1).data, nullptr);
+}
+
 TYPED_TEST(CPPINTEROP_TEST_MODE, FunctionReflection_Construct) {
 #ifdef _WIN32
   GTEST_SKIP() << "Disabled on Windows. Needs fixing.";
