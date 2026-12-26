@@ -255,6 +255,15 @@ public:
   void HandleDiagnostic(clang::DiagnosticsEngine::Level Level,
                         const clang::Diagnostic& Info) override;
 
+  /// Hand the chained consumer back to \p Diag, with the ownership that the
+  /// engine had of it.
+  void restoreChained(clang::DiagnosticsEngine& Diag) {
+    if (Owned)
+      Diag.setClient(Owned.release(), /*ShouldOwnClient=*/true);
+    else
+      Diag.setClient(Raw, /*ShouldOwnClient=*/false);
+  }
+
 private:
   InterpreterInfo* II;
   std::unique_ptr<clang::DiagnosticConsumer> Owned;
@@ -319,6 +328,16 @@ CPPINTEROP_API void InstallDiagConsumer(InterpreterInfo* II) {
   clang::DiagnosticConsumer* PrevRaw = Diag.getClient();
   auto* New = new CppInteropDiagConsumer(II, std::move(PrevOwned), PrevRaw);
   Diag.setClient(New, /*ShouldOwnClient=*/true);
+  II->DiagConsumer = New;
+}
+
+void UninstallDiagConsumer(InterpreterInfo& II) {
+  clang::DiagnosticsEngine& Diag = II.Interpreter->getCI()->getDiagnostics();
+  // setClient may have freed ours if the engine no longer has it.
+  if (Diag.getClient() == II.DiagConsumer) {
+    std::unique_ptr<clang::DiagnosticConsumer> Ours = Diag.takeClient();
+    static_cast<CppInteropDiagConsumer*>(II.DiagConsumer)->restoreChained(Diag);
+  }
 }
 
 CPPINTEROP_API void DrainPendingInto(InterpreterInfo* II, ErrorSlice* S) {

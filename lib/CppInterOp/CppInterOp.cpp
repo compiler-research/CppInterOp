@@ -357,6 +357,14 @@ bool ActivateInterpreter(InterpRef I) {
   return INTEROP_RETURN(true); // success
 }
 
+/// Erase \p It, giving a host that keeps the interpreter its consumer back
+/// first, while the interpreter is still alive.
+static void UnregisterInterpreter(std::list<InterpreterInfo>& Interps,
+                                  std::list<InterpreterInfo>::iterator It) {
+  UninstallDiagConsumer(*It);
+  Interps.erase(It); // Triggers ~InterpreterInfo() and potential delete
+}
+
 bool DeleteInterpreter(InterpRef I /*=nullptr*/) {
   INTEROP_TRACE(I);
   std::list<InterpreterInfo>& Interps = GetInterpreters();
@@ -364,7 +372,7 @@ bool DeleteInterpreter(InterpRef I /*=nullptr*/) {
     return INTEROP_RETURN(false);
 
   if (!I) {
-    Interps.pop_back(); // Triggers ~InterpreterInfo() and potential delete
+    UnregisterInterpreter(Interps, std::prev(Interps.end()));
     return INTEROP_RETURN(true);
   }
 
@@ -376,7 +384,7 @@ bool DeleteInterpreter(InterpRef I /*=nullptr*/) {
   if (found == Interps.end())
     return INTEROP_RETURN(false); // failure
 
-  Interps.erase(found);
+  UnregisterInterpreter(Interps, found);
   return INTEROP_RETURN(true);
 }
 
