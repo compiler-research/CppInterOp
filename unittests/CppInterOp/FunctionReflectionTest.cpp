@@ -3541,6 +3541,77 @@ TYPED_TEST(CPPINTEROP_TEST_MODE,
   EXPECT_EQ(Match({SubDecls[5]}, {}), "int BOKinds::get()");
 }
 
+TYPED_TEST(CPPINTEROP_TEST_MODE,
+           FunctionReflection_BestOverloadFunctionMatch_ObjectQualifiers) {
+  std::vector<Decl*> Decls;
+  std::vector<Decl*> SubDecls;
+  std::string code = R"(
+    struct BOQuals {
+      int foo(int) { return 0; }
+      int foo(int) const { return 1; }
+      int bar() & { return 0; }
+      int bar() && { return 1; }
+      int baz() const & { return 0; }
+      int baz() && { return 1; }
+      template <typename T> int tmpl(T) & { return 0; }
+      template <typename T> int tmpl(T) && { return 1; }
+    };
+  )";
+  GetAllTopLevelDecls(code, Decls);
+  ASSERT_EQ(Decls.size(), 1U);
+  GetAllSubDecls(Decls[0], SubDecls, /*filter_implicitGenerated=*/true);
+  ASSERT_EQ(SubDecls.size(), 8U);
+  std::vector<Cpp::FuncRef> foo = {SubDecls[0], SubDecls[1]};
+  std::vector<Cpp::FuncRef> bar = {SubDecls[2], SubDecls[3]};
+  std::vector<Cpp::FuncRef> baz = {SubDecls[4], SubDecls[5]};
+  std::vector<Cpp::FuncRef> tmpl = {SubDecls[6], SubDecls[7]};
+
+  Cpp::TypeRef Int = Cpp::GetType("int");
+  Cpp::TypeRef Obj = Cpp::GetTypeFromScope(Decls[0]);
+  Cpp::TypeRef ConstObj = Cpp::AddTypeQualifier(Obj, Cpp::QualKind::Const);
+  Cpp::TypeRef ObjLRef = Cpp::GetReferencedType(Obj);
+  Cpp::TypeRef ObjRRef = Cpp::GetReferencedType(Obj, /*rvalue=*/true);
+  Cpp::TypeRef ConstObjLRef = Cpp::GetReferencedType(ConstObj);
+  Cpp::TypeRef ConstObjRRef = Cpp::GetReferencedType(ConstObj, /*rvalue=*/true);
+
+  std::vector<Cpp::FuncRef> ambiguous_candidates;
+  auto Match = [&](const std::vector<Cpp::FuncRef>& candidates,
+                   const std::vector<Cpp::TemplateArgInfo>& arg_types) {
+    return Cpp::GetFunctionSignature(Cpp::BestOverloadFunctionMatch(
+        candidates, {}, arg_types, ambiguous_candidates));
+  };
+
+  // The constness of the object selects between const and non-const methods.
+  EXPECT_EQ(Match(foo, {ObjLRef.data, Int.data}), "int BOQuals::foo(int)");
+  EXPECT_EQ(Match(foo, {ConstObjLRef.data, Int.data}),
+            "int BOQuals::foo(int) const");
+  EXPECT_EQ(Match(foo, {Obj.data, Int.data}), "int BOQuals::foo(int)");
+  EXPECT_EQ(Match(foo, {ConstObj.data, Int.data}),
+            "int BOQuals::foo(int) const");
+
+  // An lvalue reference type makes the object an lvalue; any other type makes
+  // it an rvalue.
+  EXPECT_EQ(Match(bar, {ObjLRef.data}), "int BOQuals::bar() &");
+  EXPECT_EQ(Match(bar, {ObjRRef.data}), "int BOQuals::bar() &&");
+  EXPECT_EQ(Match(bar, {Obj.data}), "int BOQuals::bar() &&");
+  EXPECT_FALSE(Cpp::BestOverloadFunctionMatch(bar, {}, {ConstObjLRef.data},
+                                              ambiguous_candidates));
+
+  // An rvalue prefers && to const &, but a const rvalue can only call const &.
+  EXPECT_EQ(Match(baz, {ObjLRef.data}), "int BOQuals::baz() const &");
+  EXPECT_EQ(Match(baz, {ConstObjLRef.data}), "int BOQuals::baz() const &");
+  EXPECT_EQ(Match(baz, {ObjRRef.data}), "int BOQuals::baz() &&");
+  EXPECT_EQ(Match(baz, {ConstObjRRef.data}), "int BOQuals::baz() const &");
+
+  // The same holds for member function templates.
+  EXPECT_EQ(Match(tmpl, {ObjLRef.data, Int.data}),
+            "template<> int BOQuals::tmpl<int>(int) &");
+  EXPECT_EQ(Match(tmpl, {ObjRRef.data, Int.data}),
+            "template<> int BOQuals::tmpl<int>(int) &&");
+
+  EXPECT_TRUE(ambiguous_candidates.empty());
+}
+
 TYPED_TEST(CPPINTEROP_TEST_MODE, FunctionReflection_IsPublicMethod) {
   std::vector<Decl *> Decls, SubDecls;
   std::string code = R"(
