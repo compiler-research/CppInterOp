@@ -29,6 +29,7 @@
 #include <cstdlib>
 
 #ifndef _WIN32
+#include <sys/resource.h>
 #include <sys/wait.h>
 #include <unistd.h>
 #endif
@@ -313,6 +314,29 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, Interpreter_DeleteInterpreter) {
 
   EXPECT_TRUE(Cpp::DeleteInterpreter(I1));
   EXPECT_EQ(I2, Cpp::GetInterpreter()) << "I2 is not active";
+}
+
+// With no free descriptor, the out-of-process redirection files cannot be
+// created; interpreter creation must report it instead of crashing.
+TEST(InterpreterTest, OutOfProcessTempFileFailure) {
+#if LLVM_VERSION_MAJOR > 21 && !defined(_WIN32) &&                             \
+    !defined(CPPINTEROP_OOP_DISABLED)
+  // dup() returns the lowest free descriptor: a limit equal to it makes the
+  // next open() (and so tmpfile()) fail with EMFILE.
+  int Lowest = dup(STDERR_FILENO);
+  ASSERT_NE(Lowest, -1);
+  close(Lowest);
+  struct rlimit Old;
+  ASSERT_EQ(getrlimit(RLIMIT_NOFILE, &Old), 0);
+  struct rlimit Low = Old;
+  Low.rlim_cur = Lowest;
+  ASSERT_EQ(setrlimit(RLIMIT_NOFILE, &Low), 0);
+  Cpp::InterpRef I = Cpp::CreateInterpreter({"--use-oop-jit"});
+  ASSERT_EQ(setrlimit(RLIMIT_NOFILE, &Old), 0);
+  EXPECT_FALSE(I);
+#else
+  GTEST_SKIP() << "Needs out-of-process JIT support";
+#endif
 }
 
 TYPED_TEST(CPPINTEROP_TEST_MODE, Interpreter_StaticDtorsRunOnDelete) {
