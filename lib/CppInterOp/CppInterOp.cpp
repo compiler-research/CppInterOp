@@ -72,6 +72,7 @@
 #include "clang/Basic/Version.h"
 #include "clang/Frontend/CompilerInstance.h"
 #include "clang/Interpreter/Interpreter.h"
+#include "clang/Sema/EnterExpressionEvaluationContext.h"
 #include "clang/Sema/Lookup.h"
 #include "clang/Sema/Overload.h"
 #include "clang/Sema/Ownership.h"
@@ -730,44 +731,40 @@ static SourceLocation GetValidSLoc(Sema& semaRef) {
 }
 
 namespace {
+// Before LLVM 23 and unless CountErrors, diagnostics are suppressed, which
+// leaves errors uncounted.
 class clangSilent {
 public:
-  clangSilent(clang::DiagnosticsEngine& diag)
-#if LLVM_VERSION_MAJOR < 23
+  clangSilent(clang::DiagnosticsEngine& diag, bool CountErrors = false)
       : fDiagEngine(diag),
-        fOldDiagValue(fDiagEngine.getSuppressAllDiagnostics()) {
-#else
-      : fDiagEngine(diag), fOldClient(diag.getClient()),
-        fOldOwnedClient(diag.takeClient()) {
-#endif
-#if LLVM_VERSION_MAJOR < 23
-    fDiagEngine.setSuppressAllDiagnostics(true);
-#else
+        fOldDiagValue(fDiagEngine.getSuppressAllDiagnostics()),
+        fSwapClient(CountErrors || LLVM_VERSION_MAJOR >= 23) {
+    if (!fSwapClient) {
+      fDiagEngine.setSuppressAllDiagnostics(true);
+      return;
+    }
+    fOldClient = diag.getClient();
+    fOldOwnedClient = diag.takeClient();
     fDiagEngine.setClient(&fIgnoringClient, /*ShouldOwnClient=*/false);
-#endif
   }
 
   ~clangSilent() {
-#if LLVM_VERSION_MAJOR < 23
-    fDiagEngine.setSuppressAllDiagnostics(fOldDiagValue);
-#else
-    if (fOldOwnedClient)
+    if (!fSwapClient)
+      fDiagEngine.setSuppressAllDiagnostics(fOldDiagValue);
+    else if (fOldOwnedClient)
       fDiagEngine.setClient(fOldOwnedClient.release(),
                             /*ShouldOwnClient=*/true);
     else
       fDiagEngine.setClient(fOldClient, /*ShouldOwnClient=*/false);
-#endif
   }
 
 protected:
   clang::DiagnosticsEngine& fDiagEngine;
-#if LLVM_VERSION_MAJOR < 23
   bool fOldDiagValue;
-#else
-  clang::DiagnosticConsumer* fOldClient;
+  bool fSwapClient;
+  clang::DiagnosticConsumer* fOldClient = nullptr;
   std::unique_ptr<clang::DiagnosticConsumer> fOldOwnedClient;
   clang::IgnoringDiagConsumer fIgnoringClient;
-#endif
 };
 } // namespace
 
@@ -3091,6 +3088,59 @@ BestOverloadFunctionMatch(const std::vector<FuncRef>& candidates,
 
   delete[] Exprs;
   return INTEROP_RETURN(Result);
+}
+
+FuncRef LookupOperator(Operator op, ConstTypeRef lhs, ConstTypeRef rhs) {
+  INTEROP_TRACE(op, lhs, rhs);
+  auto OO = static_cast<OverloadedOperatorKind>(op);
+  if (!lhs)
+    return INTEROP_RETURN(nullptr);
+  auto& S = getSema();
+  compat::SynthesizingCodeRAII RAII(&getInterp());
+  compat::DiagnosticsEngineRAII DiagsRAII(S.getDiagnostics());
+  // Outside a template, as for a decltype in an input: any error fails the
+  // expression, and a warning does not. Errors are counted, so that code
+  // generation skips what they leave behind.
+  std::optional<clangSilent> Silence(std::in_place, S.getDiagnostics(),
+                                     /*CountErrors=*/true);
+  DiagnosticErrorTrap ErrorTrap(S.getDiagnostics());
+  SourceLocation Loc = SourceLocation::getFromRawEncoding(1);
+  EnterExpressionEvaluationContext Decltype(
+      S, Sema::ExpressionEvaluationContext::Unevaluated,
+      /*LambdaContextDecl=*/nullptr,
+      Sema::ExpressionEvaluationContextRecord::EK_Decltype);
+  // Deducing a placeholder return type instantiates the body, which queues
+  // the definitions it uses: instantiate them here, as clang-repl does at the
+  // end of an input.
+  Sema::GlobalEagerInstantiationScope GlobalInstantiations(S, /*Enabled=*/true,
+                                                           /*AtEndOfTU=*/false);
+  // The operands as in BestOverloadFunctionMatch.
+  auto Operand = [&](ConstTypeRef type) {
+    QualType T = QualType::getFromOpaquePtr(type.data);
+    return new (S.getASTContext())
+        OpaqueValueExpr(Loc, T.getNonReferenceType(),
+                        T->isLValueReferenceType() ? VK_LValue : VK_XValue);
+  };
+  ExprResult E = ExprError();
+  // The opcode of the operator, if it has one for this arity.
+#define BINARY_OPERATION(Name, Spelling)                                       \
+  if (rhs && clang::BinaryOperator::getOverloadedOperator(BO_##Name) == OO)    \
+    E = S.BuildBinOp(S.TUScope, Loc, BO_##Name, Operand(lhs), Operand(rhs));
+#define UNARY_OPERATION(Name, Spelling)                                        \
+  if (!rhs && !clang::UnaryOperator::isPostfix(UO_##Name) &&                   \
+      clang::UnaryOperator::getOverloadedOperator(UO_##Name) == OO)            \
+    E = S.BuildUnaryOp(S.TUScope, Loc, UO_##Name, Operand(lhs));
+#include "clang/AST/OperationKinds.def"
+  if (E.isUsable())
+    E = S.ActOnDecltypeExpression(E.get());
+  // As at the end of an input, an error in these definitions is printed.
+  Silence.reset();
+  GlobalInstantiations.perform();
+  // A built-in or rewritten operator is no CXXOperatorCallExpr.
+  auto* Call = dyn_cast_or_null<CXXOperatorCallExpr>(E.get());
+  if (!Call || ErrorTrap.hasErrorOccurred())
+    return INTEROP_RETURN(nullptr);
+  return INTEROP_RETURN(Call->getDirectCallee());
 }
 
 // Gets the AccessSpecifier of the function and checks if it is equal to

@@ -3541,6 +3541,102 @@ TYPED_TEST(CPPINTEROP_TEST_MODE,
   EXPECT_EQ(Match({SubDecls[5]}, {}), "int BOKinds::get()");
 }
 
+TYPED_TEST(CPPINTEROP_TEST_MODE, FunctionReflection_LookupOperator) {
+  TestFixture::CreateInterpreter({"-std=c++20"});
+  ASSERT_EQ(Cpp::Declare(R"(
+    template <class T> struct H { H() {} H(const H&) { T::missing(); } };
+    namespace N {
+    struct B {};
+    struct R { ~R() {} };
+    R operator*(const B&, const B&);
+    struct T {};
+    int operator/(H<T>, H<T>);
+    struct V { V(V&&) = delete; };
+    }
+    struct D : N::B {};
+    H<N::T> h;
+    bool operator==(D&, const D&);
+    int operator+(N::V&&, int);
+    int operator+(const N::V&, int);
+    int operator-(N::V, int);
+    int operator++(N::V&);
+    class Priv { int operator-(); };
+  )"),
+            0);
+  Cpp::TypeRef Int = Cpp::GetType("int");
+  Cpp::TypeRef D = Cpp::GetReferencedType(Cpp::GetType("D"));
+  Cpp::TypeRef H =
+      Cpp::GetReferencedType(Cpp::GetVariableType(Cpp::GetNamed("h")));
+  Cpp::TypeRef V = Cpp::GetType("V", Cpp::GetScope("N"));
+  Cpp::TypeRef VRef = Cpp::GetReferencedType(V);
+  auto Sig = [](Cpp::FuncRef F) { return Cpp::GetFunctionSignature(F); };
+
+  testing::internal::CaptureStderr();
+  // Only argument-dependent lookup finds these, in the namespace of a base
+  // class and of a template argument. As in decltype, R is no temporary and
+  // the copy of H is not instantiated.
+  EXPECT_TRUE(Cpp::LookupOperator(Cpp::OP_Star, D, D));
+  EXPECT_TRUE(Cpp::LookupOperator(Cpp::OP_Slash, H, H));
+  // C++20 accepts this with a warning, as the reversed form matches as well.
+  EXPECT_TRUE(Cpp::LookupOperator(Cpp::OP_EqualEqual, D, D));
+  // Only unqualified lookup finds these. V is an xvalue, which the deleted
+  // move constructor cannot pass by value.
+  EXPECT_EQ(Sig(Cpp::LookupOperator(Cpp::OP_Plus, V, Int)),
+            "int operator+(N::V &&, int)");
+  EXPECT_EQ(Sig(Cpp::LookupOperator(Cpp::OP_Plus, VRef, Int)),
+            "int operator+(const N::V &, int)");
+  EXPECT_FALSE(Cpp::LookupOperator(Cpp::OP_Minus, V, Int));
+  EXPECT_TRUE(Cpp::LookupOperator(Cpp::OP_PlusPlus, VRef));
+  // No function for an inaccessible operator or a null operand.
+  EXPECT_FALSE(Cpp::LookupOperator(Cpp::OP_Minus, Cpp::GetType("Priv")));
+  EXPECT_FALSE(Cpp::LookupOperator(Cpp::OP_Plus, nullptr, Int));
+  EXPECT_EQ(testing::internal::GetCapturedStderr(), "");
+}
+
+TYPED_TEST(CPPINTEROP_TEST_MODE, FunctionReflection_LookupOperator_Template) {
+  if (TypeParam::isOutOfProcess)
+    GTEST_SKIP() << "Test fails for OOP JIT builds";
+  TestFixture::CreateInterpreter();
+  ASSERT_EQ(Cpp::Declare(R"(
+    #include <new>
+    template <class T> struct Box { T v; };
+    template <class T> T twice(T t) { return t + t; }
+    template <class T> T bad(T t) { return t.missing; }
+    void only(int*);
+    template <class T> auto operator-(const Box<T>& b, T) { return twice(b.v); }
+    template <class T> auto operator|(const Box<T>& b, T) { return bad(b.v); }
+    template <class T> auto operator^(const Box<T>&, T i) { only(i); return i; }
+    Box<int> box;
+  )"),
+            0);
+  Cpp::TypeRef Box =
+      Cpp::GetReferencedType(Cpp::GetVariableType(Cpp::GetNamed("box")));
+  Cpp::TypeRef Int = Cpp::GetType("int");
+
+  // The specialization, with the twice<int> that its body uses instantiated.
+  Cpp::FuncRef Sub = Cpp::LookupOperator(Cpp::OP_Minus, Box, Int);
+  EXPECT_EQ(Cpp::GetFunctionSignature(Sub),
+            "template<> int operator-<int>(const Box<int> &b, int)");
+  EXPECT_EQ(Cpp::MakeFunctionCallable(Sub).getKind(),
+            Cpp::JitCall::kGenericCall);
+
+  // An error in such a definition is printed and fails the lookup.
+  testing::internal::CaptureStderr();
+  EXPECT_FALSE(Cpp::LookupOperator(Cpp::OP_Pipe, Box, Int));
+  EXPECT_NE(testing::internal::GetCapturedStderr().find("error:"),
+            std::string::npos);
+  EXPECT_EQ(Cpp::Declare("int after_error = 1;"), 0);
+
+  // An error in the operator's body fails the lookup. The later lookup finds
+  // the specialization, and code generation skips its incomplete body.
+  EXPECT_FALSE(Cpp::LookupOperator(Cpp::OP_Caret, Box, Int));
+  Cpp::FuncRef Bad = Cpp::LookupOperator(Cpp::OP_Caret, Box, Int);
+  ASSERT_TRUE(Bad);
+  testing::internal::CaptureStderr();
+  Cpp::MakeFunctionCallable(Bad);
+  testing::internal::GetCapturedStderr();
+}
+
 TYPED_TEST(CPPINTEROP_TEST_MODE, FunctionReflection_IsPublicMethod) {
   std::vector<Decl *> Decls, SubDecls;
   std::string code = R"(

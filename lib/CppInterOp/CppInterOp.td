@@ -1256,6 +1256,23 @@ ambiguous, the best viable candidates are appended to
   ];
 }
 
+def LookupOperator : CppInterOpAPI {
+  let Doc = [{Resolves `lhs op rhs`, or `op lhs` if \c rhs is null, at
+translation unit scope. An lvalue reference type gives an lvalue operand and
+any other type an xvalue.
+
+\returns the operator function that the expression calls, the specialization
+for a template, or nullptr if it calls none or is ill-formed. Clang diagnoses
+an error in an instantiated definition once, so a later lookup can return a
+specialization whose definition failed.}];
+  let ReturnType = "FuncRef";
+  let Args = [
+    Arg<"Operator", "op">,
+    Arg<"ConstTypeRef", "lhs">,
+    Arg<"ConstTypeRef", "rhs", "nullptr">
+  ];
+}
+
 def CodeComplete : CppInterOpAPI {
   let Doc = [{Append all code completion suggestions to Results.
 \param[out] Results CC suggestions for code fragment (appended).
