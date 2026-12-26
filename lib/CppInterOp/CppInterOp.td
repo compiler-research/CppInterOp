@@ -662,7 +662,7 @@ def IsAggregate : CppInterOpAPI {
   let Doc = [{Checks if the given class represents an aggregate type).
 \returns true if \c scope is an array or a C++ tag (as per C++
 [dcl.init.aggr]) \returns true if the scope supports aggregate
-initialization.}];
+initialization; false for a class that is only declared.}];
 
   let ReturnType = "bool";
   let Args = [
