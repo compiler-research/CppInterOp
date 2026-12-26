@@ -20,6 +20,10 @@
 #include "Sins.h" // for access to private members
 #include "Tracing.h"
 
+#ifndef CPPINTEROP_USE_CLING
+#include "CppInterOpInterpreter.h"
+#endif
+
 // MSan workaround for clang-repl <= 23: __clang_Interpreter_SetValueNoAlloc
 // receives JIT-emitted values through varargs, and MSan cannot track shadow
 // across that JIT/native boundary -- the returned Value carries correct bits

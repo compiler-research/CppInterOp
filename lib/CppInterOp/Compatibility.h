@@ -122,6 +122,16 @@ public:
   SynthesizingCodeRAII(Interpreter* i) : Interpreter::PushTransactionRAII(i) {}
 };
 
+inline void InstantiateClassTemplateSpecialization(
+    Interpreter& interp, clang::ClassTemplateSpecializationDecl* CTSD) {
+  cling::Interpreter::PushTransactionRAII RAII(&interp);
+  interp.getSema().InstantiateClassTemplateSpecialization(
+      clang::SourceLocation::getFromRawEncoding(1), CTSD,
+      clang::TemplateSpecializationKind::TSK_ExplicitInstantiationDefinition,
+      /*Complain=*/true,
+      /*PrimaryHasMatchedPackOnParmToNonPackOnArg=*/false);
+}
+
 inline void maybeMangleDeclName(const clang::GlobalDecl& GD,
                                 std::string& mangledName) {
   cling::utils::Analyze::maybeMangleDeclName(GD, mangledName);
@@ -845,7 +855,11 @@ inline void codeComplete(std::vector<std::string>& Results,
 
 } // namespace compat
 
-#include "CppInterOpInterpreter.h"
+// CppInterOpInterpreter.h includes this header, so only declare the
+// interpreter here.
+namespace CppInternal {
+class Interpreter;
+} // namespace CppInternal
 
 namespace compat {
 using Interpreter = CppInternal::Interpreter;
@@ -942,18 +956,6 @@ inline Cpp::Box MakeValueBox(Value& V, void* qt) noexcept {
   auto* Payload = new detail::ValueRefCount(V);
 #endif
   return Cpp::Box::AdoptObject(Payload, &detail::ValueRefCount::Ops, qt);
-}
-
-inline void InstantiateClassTemplateSpecialization(
-    Interpreter& interp, clang::ClassTemplateSpecializationDecl* CTSD) {
-#ifdef CPPINTEROP_USE_CLING
-  cling::Interpreter::PushTransactionRAII RAII(&interp);
-#endif
-  interp.getSema().InstantiateClassTemplateSpecialization(
-      clang::SourceLocation::getFromRawEncoding(1), CTSD,
-      clang::TemplateSpecializationKind::TSK_ExplicitInstantiationDefinition,
-      /*Complain=*/true,
-      /*PrimaryHasMatchedPackOnParmToNonPackOnArg=*/false);
 }
 
 class DiagnosticsEngineRAII {

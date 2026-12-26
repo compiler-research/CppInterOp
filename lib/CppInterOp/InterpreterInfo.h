@@ -32,6 +32,11 @@
 #include <utility>
 #include <vector>
 
+#ifndef CPPINTEROP_USE_CLING
+// Deleting the interpreter needs its definition.
+#include "CppInterOpInterpreter.h" // IWYU pragma: keep
+#endif
+
 namespace Cpp {
 
 struct InterpreterInfo {
