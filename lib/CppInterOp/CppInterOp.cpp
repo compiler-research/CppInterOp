@@ -60,6 +60,7 @@
 #include "clang/AST/RecordLayout.h"
 #include "clang/AST/RecursiveASTVisitor.h"
 #include "clang/AST/Stmt.h"
+#include "clang/AST/StmtCXX.h"
 #include "clang/AST/Type.h"
 #include "clang/AST/VTableBuilder.h"
 #include "clang/Basic/Builtins.h"
@@ -2300,6 +2301,63 @@ struct AllocationTraverser : RecursiveASTVisitor<AllocationTraverser> {
     return true;
   }
 
+  bool TraverseCXXTryStmt(clang::CXXTryStmt* TS) {
+    auto* undoLogCopy = undoLog;
+    using VarStateMap =
+        std::unordered_map<const clang::VarDecl*, std::optional<AllocType>>;
+    VarStateMap undoLogTry;
+    undoLog = &undoLogTry;
+    TraverseStmt(TS->getTryBlock());
+
+    // An exception in the try block may occur before or after an assignment,
+    // so catch handlers start from the join of pre-try and post-try states.
+    VarStateMap preTryValues;
+    VarStateMap catchEntryValues;
+    VarStateMap mergedValues;
+    for (const auto& [VD, preVal] : undoLogTry) {
+      preTryValues[VD] = preVal;
+      auto tryVal = varMap[VD];
+      mergedValues[VD] = tryVal;
+      catchEntryValues[VD] = join(preVal, tryVal);
+    }
+
+    for (unsigned i = 0; i < TS->getNumHandlers(); ++i) {
+      for (const auto& [VD, catchEntryVal] : catchEntryValues)
+        varMap[VD] = catchEntryVal;
+
+      VarStateMap undoLogHandler;
+      undoLog = &undoLogHandler;
+      TraverseStmt(TS->getHandler(i));
+
+      for (const auto& [VD, entryVal] : undoLogHandler) {
+        preTryValues.try_emplace(VD, entryVal);
+        auto it = mergedValues.find(VD);
+        if (it == mergedValues.end())
+          mergedValues[VD] = join(entryVal, varMap[VD]);
+        else
+          it->second = join(it->second, varMap[VD]);
+        varMap[VD] = entryVal;
+      }
+
+      for (const auto& [VD, catchEntryVal] : catchEntryValues) {
+        if (undoLogHandler.find(VD) == undoLogHandler.end())
+          mergedValues[VD] = join(mergedValues[VD], catchEntryVal);
+      }
+    }
+
+    for (const auto& [VD, mergedVal] : mergedValues)
+      varMap[VD] = mergedVal;
+
+    // Inform upper branch about changes done across try and catch branches.
+    if (undoLogCopy) {
+      for (const auto& [VD, preVal] : preTryValues)
+        undoLogCopy->try_emplace(VD, preVal);
+    }
+
+    undoLog = undoLogCopy;
+    return true;
+  }
+
   bool VisitVarDecl(VarDecl* VD) {
     Expr* expr = VD->getInit();
     if (expr)
@@ -2448,17 +2506,13 @@ AnalyzeAllocType(const clang::FunctionDecl* Fn,
   const clang::QualType QT = Fn->getReturnType();
   if (!QT->isPointerType())
     return AllocType::None;
-  const Stmt* fnBody = Fn->getBody();
+  clang::Stmt* fnBody = Fn->getBody();
   if (!fnBody)
-    return AllocType::Unknown;
-  const auto* CmpStmt = dyn_cast<clang::CompoundStmt>(fnBody);
-  // FIXME:: try catch blocks are not CompoundStmt, only edge case
-  if (!CmpStmt)
     return AllocType::Unknown;
   AllocationTraverser Traverser(visitedFuncs);
   for (auto* parm : Fn->parameters())
     Traverser.VisitVarDecl(parm);
-  Traverser.TraverseStmt(const_cast<clang::CompoundStmt*>(CmpStmt));
+  Traverser.TraverseStmt(fnBody);
   auto res = Traverser.result;
   visitedFuncs[Fn] = res;
   return res;
