@@ -329,6 +329,24 @@ def GetLanguageStandard : CppInterOpAPI {
   ];
 }
 
+def GetLanguageName : CppInterOpAPI {
+  let Doc = "Returns the string name of the given programming language.";
+
+  let ReturnType = "const char*";
+  let Args = [
+    Arg<"InterpreterLanguage", "Lang">
+  ];
+}
+
+def GetLanguageStandardName : CppInterOpAPI {
+  let Doc = "Returns the string name of the given language standard.";
+
+  let ReturnType = "const char*";
+  let Args = [
+    Arg<"InterpreterLanguageStandard", "Std">
+  ];
+}
+
 def GetReferencedType : CppInterOpAPI {
   let Doc = "Get lvalue referenced type, or rvalue if rvalue is true";
 

@@ -4,6 +4,7 @@
 #include "Utils.h"
 
 #include "CppInterOp/CXCppInterOp.h"
+#include "CppInterOp/CppInterOpTypes.h"
 
 #include "gtest/gtest.h"
 
@@ -214,7 +215,16 @@ TYPED_TEST(CppInterOpTest, CAPI_EnumFunctions) {
 
   // GetLanguage returns an InterpreterLanguage enum as unsigned char.
   // CXX == 5 (Unknown=0, Asm=1, CIR=2, LLVM_IR=3, C=4, CXX=5)
-  EXPECT_EQ(cppinterop_GetLanguage(nullptr), 5);
+  unsigned char lang = cppinterop_GetLanguage(nullptr);
+  EXPECT_EQ(lang, 5);
+  EXPECT_STREQ(cppinterop_GetLanguageName(lang), "C++");
+
+  unsigned char langStd = cppinterop_GetLanguageStandard(nullptr);
+  EXPECT_NE(cppinterop_GetLanguageStandardName(langStd), nullptr);
+  EXPECT_STREQ(cppinterop_GetLanguageStandardName(
+                   static_cast<unsigned char>(
+                       Cpp::InterpreterLanguageStandard::cxx20)),
+               "cxx20");
 }
 
 // Exercises the hand-written cppinterop_Evaluate C bridge. The C++ overload
