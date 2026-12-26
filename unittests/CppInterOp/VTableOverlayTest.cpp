@@ -193,6 +193,9 @@ TEST(VTableOverlay, RejectsInvalidInput) {
             nullptr); // methods
   EXPECT_EQ(Cpp::MakeVTableOverlay(inst, B, &beta, nullptr, 1),
             nullptr); // overlay_fns
+  void* no_fn = nullptr;
+  EXPECT_EQ(Cpp::MakeVTableOverlay(inst, B, &beta, &no_fn, 1),
+            nullptr); // overlay_fns[0]
   Cpp::Destruct(inst, B);
 }
 

@@ -1746,8 +1746,9 @@ overlay does not touch and is rejected outright -- see \returns.
 \param[in] cleanup_data Opaque pointer passed back to \c on_destroy.
 \returns nullptr if \c inst is null, \c methods or \c overlay_fns is
          null while \c n_overlays is not 0, any method is null or not
-         virtual, \c base is not a polymorphic class, or \c base has
-         multiple polymorphic direct bases or any virtual base.}];
+         virtual, any of \c overlay_fns is null, \c base is not a
+         polymorphic class, or \c base has multiple polymorphic direct
+         bases or any virtual base.}];
   let NoCWrapper = true;
   let ReturnType = "VTableOverlay*";
   let Args = [
