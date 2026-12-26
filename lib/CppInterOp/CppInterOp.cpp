@@ -5234,7 +5234,7 @@ int get_wrapper_code(compat::Interpreter& I, const FunctionDecl* FD,
   //  instantiate and codegen this function.
   //
   bool needInstantiation = false;
-  const FunctionDecl* Definition = 0;
+  const FunctionDecl* Definition = nullptr;
   compat::SynthesizingCodeRAII RAII(&getInterp());
   if (!FD->isDefined(Definition)) {
     FunctionDecl::TemplatedKind TK = FD->getTemplatedKind();
@@ -5291,10 +5291,13 @@ int get_wrapper_code(compat::Interpreter& I, const FunctionDecl* FD,
         //       header file.
         break;
       }
-      // A function template specialization whose symbol the JIT already
-      // resolves needs neither a body nor an instantiation.
+      // When the pattern has a body the specialization is instantiated (Sema
+      // would do it anyway when the wrapper uses it), so a binary only has to
+      // provide a function template specialization when there is no body.
+      // Looking it up otherwise can make the JIT search every library on the
+      // search path.
       if (TK == FunctionDecl::TK_FunctionTemplateSpecialization &&
-          GetFunctionAddress(FD))
+          !Pattern->hasBody() && GetFunctionAddress(FD))
         break;
       if (!Pattern->hasBody()) {
         wrapper_error() << "Cannot make wrapper for a " << What
