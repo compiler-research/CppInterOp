@@ -892,6 +892,14 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, ScopeReflection_GetScopefromCompleteName) {
   EXPECT_EQ(Cpp::GetQualifiedName(Cpp::GetScopeFromCompleteName("N1::N2")), "N1::N2");
   EXPECT_EQ(Cpp::GetQualifiedName(Cpp::GetScopeFromCompleteName("N1::N2::C")), "N1::N2::C");
   EXPECT_EQ(Cpp::GetQualifiedName(Cpp::GetScopeFromCompleteName("N1::N2::C::S")), "N1::N2::C::S");
+  EXPECT_EQ(Cpp::GetScopeFromCompleteName("::N1"), Cpp::GetScope("N1"));
+  EXPECT_EQ(Cpp::GetScopeFromCompleteName("::"), Cpp::GetGlobalScope());
+  EXPECT_EQ(Cpp::GetScopeFromCompleteName(""), Cpp::GetGlobalScope());
+  // Only a leading "::" names the global scope.
+  EXPECT_FALSE(Cpp::GetScopeFromCompleteName("N1::"));
+  EXPECT_FALSE(Cpp::GetScopeFromCompleteName("N1::::N1"));
+  // A missing part does not fall back to a lookup in the global scope.
+  EXPECT_FALSE(Cpp::GetScopeFromCompleteName("N3::N1"));
 }
 
 TYPED_TEST(CPPINTEROP_TEST_MODE, ScopeReflection_GetNamed) {

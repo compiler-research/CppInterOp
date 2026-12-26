@@ -1490,9 +1490,11 @@ the "qualified" name, it also gets the template arguments.}];
 }
 
 def GetScopeFromCompleteName : CppInterOpAPI {
-  let Doc = [{When the namespace is known, then the parent doesn't need
-to be specified. This will probably be phased-out in
-future versions of the interop library.}];
+  let Doc = [{Gets the scope that a qualified name such as \c A::B::C
+names, as GetScope of each part in the scope that the part before it names.
+A leading \c :: names the global scope, as do \c :: and an empty name
+alone. \returns nullptr if a part names no scope or is empty after the
+first.}];
   let ReturnType = "DeclRef";
   let Args = [Arg<"const std::string&", "name">];
 }
