@@ -75,9 +75,7 @@ int call_slot_no_arg(void* inst, int slot) {
 // Itanium has a destructor pair (D1/D0) before the user virtuals; MSVC
 // has a single deleting-dtor slot, so the user-virtual indices differ.
 Cpp::DeclRef DeclareBase() {
-  // -include new: Construct's wrapper uses placement new, so every
-  // interpreter compilation must see <new>.
-  Cpp::CreateInterpreter({"-include", "new"});
+  Cpp::CreateInterpreter({});
   Cpp::Declare("struct OverlayB {"
                "  virtual ~OverlayB() {}"
                "  virtual int alpha(int x) { return x + 10; }"
@@ -224,7 +222,7 @@ TEST(VTableOverlay, OverlayIsPerInstance) {
 // they can read the object's data members directly. Layout assumed by the
 // test: [ vptr ][ int value ] (true on every ABI we build for).
 TEST(VTableOverlay, ThunkReadsThisAndDataMember) {
-  Cpp::CreateInterpreter({"-include", "new"});
+  Cpp::CreateInterpreter({});
   Cpp::Declare("struct OverlayWithData {"
                "  int value;"
                "  OverlayWithData() : value(100) {}"
@@ -250,7 +248,7 @@ TEST(VTableOverlay, ThunkReadsThisAndDataMember) {
 // Derived class with an override has the same single-vtable layout as the
 // base; overlay still finds and replaces the (overridden) slot.
 TEST(VTableOverlay, DerivedClassWithOverride) {
-  Cpp::CreateInterpreter({"-include", "new"});
+  Cpp::CreateInterpreter({});
   Cpp::Declare("struct DvBase {"
                "  virtual ~DvBase() {}"
                "  virtual int frob(int x) { return x + 1; }"
@@ -277,7 +275,7 @@ TEST(VTableOverlay, DerivedClassWithOverride) {
 // Three-level single-inheritance chain (A <- B <- C). Slot layout is still
 // flat (one vptr), so overlay on C through C's scope replaces the slot.
 TEST(VTableOverlay, MultiLevelInheritance) {
-  Cpp::CreateInterpreter({"-include", "new"});
+  Cpp::CreateInterpreter({});
   Cpp::Declare("struct MlA { virtual ~MlA() {} virtual int frob(int x) { return x + 1; } };"
                "struct MlB : MlA { int frob(int x) override { return x + 2; } };"
                "struct MlC : MlB { int frob(int x) override { return x + 3; } };");
@@ -302,7 +300,7 @@ TEST(VTableOverlay, MultiLevelInheritance) {
 // refuses such a layout outright so the caller never gets back a handle
 // that would mis-dispatch through the untouched secondary vptr.
 TEST(VTableOverlay, RejectsMultipleInheritance) {
-  Cpp::CreateInterpreter({"-include", "new"});
+  Cpp::CreateInterpreter({});
   Cpp::Declare("struct MiA { virtual ~MiA() {} virtual int af(int x) { return x + 10; } };"
                "struct MiB { virtual ~MiB() {} virtual int bf(int x) { return x + 20; } };"
                "struct MiC : MiA, MiB {"
@@ -324,7 +322,7 @@ TEST(VTableOverlay, RejectsMultipleInheritance) {
 // Non-polymorphic class has no vtable to overlay; rejected at the
 // RD->isPolymorphic() gate inside MakeVTableOverlay.
 TEST(VTableOverlay, RejectsNonPolymorphicBase) {
-  Cpp::CreateInterpreter({"-include", "new"});
+  Cpp::CreateInterpreter({});
   Cpp::Declare("struct NonPoly { int x; };"
                "struct PolyMethodHolder {"
                "  virtual int dummy(int x) { return x; }"
@@ -345,7 +343,7 @@ TEST(VTableOverlay, RejectsNonPolymorphicBase) {
 // exceeds the target base's vtable size; applyVTableOverlay's per-slot
 // bounds check rejects rather than writing past the overlay block.
 TEST(VTableOverlay, RejectsOutOfRangeMethodSlot) {
-  Cpp::CreateInterpreter({"-include", "new"});
+  Cpp::CreateInterpreter({});
   Cpp::Declare("struct SmallBase {"
                "  virtual ~SmallBase() {}"
                "  virtual int sf(int x) { return x; }"
@@ -430,7 +428,7 @@ TEST(VTableOverlay, OverlayThroughHierarchyAccessesDataMembers) {
 // primary-vptr overlay. MakeVTableOverlay refuses, mirroring the multi-
 // inheritance case. Reviewer ref: stackoverflow.com/a/39182009.
 TEST(VTableOverlay, RejectsVirtualInheritance) {
-  Cpp::CreateInterpreter({"-include", "new"});
+  Cpp::CreateInterpreter({});
   Cpp::Declare("struct ViBase {"
                "  virtual ~ViBase() {}"
                "  virtual int frob(int x) { return x + 1; }"
@@ -487,7 +485,7 @@ TEST(VTableOverlay, DestructorHookFires) {
 // the other's callback. Routing is per-instance (via the hidden
 // self-pointer slot in each block), not per-interpreter.
 TEST(VTableOverlay, DestructorHookIsPerInstance) {
-  Cpp::InterpRef I1 = Cpp::CreateInterpreter({"-include", "new"});
+  Cpp::InterpRef I1 = Cpp::CreateInterpreter({});
   ASSERT_NE(I1, nullptr);
   Cpp::Declare("struct DhBase1 { virtual ~DhBase1() {} "
                "virtual int frob(int x) { return x + 1; } };");
@@ -502,7 +500,7 @@ TEST(VTableOverlay, DestructorHookIsPerInstance) {
       &counter1);
   ASSERT_NE(ov1, nullptr);
 
-  Cpp::InterpRef I2 = Cpp::CreateInterpreter({"-include", "new"});
+  Cpp::InterpRef I2 = Cpp::CreateInterpreter({});
   ASSERT_NE(I2, nullptr);
   Cpp::Declare("struct DhBase2 { virtual ~DhBase2() {} "
                "virtual int frob(int x) { return x + 2; } };");

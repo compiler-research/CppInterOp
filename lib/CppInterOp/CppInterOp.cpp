@@ -62,6 +62,7 @@
 #include "clang/Basic/CharInfo.h"
 #include "clang/Basic/Diagnostic.h"
 #include "clang/Basic/DiagnosticSema.h"
+#include "clang/Basic/FileManager.h"
 #include "clang/Basic/LLVM.h"
 #include "clang/Basic/LangStandard.h"
 #include "clang/Basic/Linkage.h"
@@ -72,6 +73,9 @@
 #include "clang/Basic/Version.h"
 #include "clang/Frontend/CompilerInstance.h"
 #include "clang/Interpreter/Interpreter.h"
+#include "clang/Lex/DirectoryLookup.h"
+#include "clang/Lex/HeaderSearch.h"
+#include "clang/Lex/Preprocessor.h"
 #include "clang/Sema/Lookup.h"
 #include "clang/Sema/Overload.h"
 #include "clang/Sema/Ownership.h"
@@ -100,12 +104,14 @@
 #include "llvm/Support/Compiler.h"
 #include "llvm/Support/Debug.h"
 #include "llvm/Support/Error.h"
+#include "llvm/Support/ErrorOr.h"
 #include "llvm/Support/FileSystem.h"
 #include "llvm/Support/ManagedStatic.h"
 #include "llvm/Support/Path.h"
 #include "llvm/Support/Process.h"
 #include "llvm/Support/Signals.h"
 #include "llvm/Support/TargetSelect.h"
+#include "llvm/Support/VirtualFileSystem.h"
 #include "llvm/Support/raw_ostream.h"
 #include "llvm/TargetParser/Host.h"
 #include "llvm/TargetParser/Triple.h"
@@ -4887,20 +4893,90 @@ void make_narg_call(const FunctionDecl* FD, const std::string& return_type,
   callbuf << ")";
 }
 
-void make_narg_ctor_with_return(const FunctionDecl* FD, const unsigned N,
-                                const std::string& class_name,
+// The type of the argument that selects CppInterOp's own placement operator
+// new. At global scope and not in __internal_CppInterOp: undoing an input that
+// reopens a namespace hides everything else in that namespace.
+#define CPPINTEROP_PLACEMENT_TAG "__internal_CppInterOp_PlacementTag"
+
+enum class PlacementNew : uint8_t { None, Standard, Tagged };
+
+/// The placement operator new that is declared: the one from <new>, otherwise
+/// CppInterOp's own. Looked up for each wrapper and not remembered, since Undo
+/// can remove either.
+PlacementNew FindPlacementNew(compat::Interpreter& I) {
+  // Cling includes <new> itself, and C or ObjC have no placement new.
+#ifndef CPPINTEROP_USE_CLING
+  Sema& S = I.getSema();
+  ASTContext& C = S.getASTContext();
+  if (C.getLangOpts().CPlusPlus) {
+    auto Declared = [&](DeclarationName Name, bool ReservedPlacementOnly) {
+      LookupResult R(S, Name, SourceLocation(), Sema::LookupOrdinaryName);
+      R.suppressDiagnostics();
+      S.LookupQualifiedName(R, C.getTranslationUnitDecl());
+      return llvm::any_of(R, [&](const NamedDecl* D) {
+        if (!ReservedPlacementOnly)
+          return true;
+        const auto* FD = dyn_cast<FunctionDecl>(D->getUnderlyingDecl());
+        return FD && FD->isReservedGlobalPlacementOperator();
+      });
+    };
+    DeclarationNameTable& Names = C.DeclarationNames;
+    if (Declared(Names.getCXXOperatorName(OO_New), true) &&
+        Declared(Names.getCXXOperatorName(OO_Array_New), true))
+      return PlacementNew::Standard;
+    return Declared(&C.Idents.get(CPPINTEROP_PLACEMENT_TAG), false)
+               ? PlacementNew::Tagged
+               : PlacementNew::None;
+  }
+#endif
+  return PlacementNew::Standard;
+}
+
+/// The extra placement argument that selects CppInterOp's own operator new;
+/// empty when the wrappers use the one from <new>.
+const char* PlacementTag(compat::Interpreter& I) {
+  return FindPlacementNew(I) == PlacementNew::Tagged
+             ? ", " CPPINTEROP_PLACEMENT_TAG "()"
+             : "";
+}
+
+/// Whether array new with a non-standard placement operator may put a cookie
+/// before the elements of \p RD. Clang adds one if the elements must be
+/// destroyed or the usual operator delete[] takes a size
+/// (https://itanium-cxx-abi.github.io/cxx-abi/abi.html#array-cookies); any
+/// operator delete[] of the class or a base is taken to be such a one.
+bool MayHaveArrayCookie(const CXXRecordDecl* RD) {
+  ASTContext& C = RD->getASTContext();
+  if (compat::GetTypeFromDecl(RD).isDestructedType())
+    return true;
+  DeclarationName ArrayDelete =
+      C.DeclarationNames.getCXXOperatorName(OO_Array_Delete);
+  bool Found = !RD->lookup(ArrayDelete).empty();
+  RD->forallBases([&](const CXXRecordDecl* Base) {
+    Found |= !Base->lookup(ArrayDelete).empty();
+    return !Found;
+  });
+  return Found;
+}
+
+void make_narg_ctor_with_return(compat::Interpreter& I, const FunctionDecl* FD,
+                                const unsigned N, const std::string& class_name,
                                 std::ostringstream& buf, int indent_level) {
   // Make a code string that follows this pattern:
   //
   // Array new if nary has been passed, and nargs is 0 (must be default ctor)
-  // if (nary) {
-  //    (*(ClassName**)ret) = (obj) ? new (*(ClassName**)ret) ClassName[nary] :
-  //    new ClassName[nary];
+  // if (nary > 1) {
+  //    (*(ClassName**)ret) = (is_arena)
+  //        ? ::new (*(ClassName**)ret, Tag) ClassName[nary]
+  //        : new ClassName[nary];
   //   }
   // else {
-  //    (*(ClassName**)ret) = (obj) ? new (*(ClassName**)ret) ClassName(args...)
-  //    : new ClassName(args...);
+  //    (*(ClassName**)ret) = (is_arena)
+  //        ? ::new (*(ClassName**)ret, Tag) ClassName(args...)
+  //        : new ClassName(args...);
   //   }
+  //
+  // ", Tag" only with CppInterOp's own placement operator new.
   {
     std::ostringstream typedefbuf;
     std::ostringstream callbuf;
@@ -4909,21 +4985,57 @@ void make_narg_ctor_with_return(const FunctionDecl* FD, const unsigned N,
     //
     indent(callbuf, indent_level);
     const auto* CD = dyn_cast<CXXConstructorDecl>(FD);
+    const char* Tag = PlacementTag(I);
+    // With CppInterOp's own operator, array new may put a cookie before the
+    // elements, moving them off the arena: construct them one by one instead.
+    // Only where a cookie is possible, since the loop does not destroy the
+    // elements already built if a later one throws.
+    const bool OneByOne = *Tag && CD->isDefaultConstructor() &&
+                          MayHaveArrayCookie(CD->getParent());
 
-    // Activate this block only if array new is possible
-    // if (nary) {
-    //    (*(ClassName**)ret) = (obj) ? new (*(ClassName**)ret) ClassName[nary]
-    //    : new ClassName[nary];
-    //   }
-    // else {
-    if (CD->isDefaultConstructor()) {
+    if (OneByOne) {
+      // if (nary > 1) {
+      //   if (is_arena)
+      //     for (__SIZE_TYPE__ __i = 0; __i < nary; ++__i)
+      //       ::new ((void*)(*(ClassName**)ret + __i), Tag) ClassName;
+      //   else
+      //     (*(ClassName**)ret) = new ClassName[nary];
+      // }
+      // else {
+      callbuf << "if (nary > 1) {\n";
+      indent(callbuf, indent_level + 1);
+      callbuf << "if (is_arena)\n";
+      indent(callbuf, indent_level + 2);
+      callbuf << "for (__SIZE_TYPE__ __i = 0; __i < nary; ++__i)\n";
+      indent(callbuf, indent_level + 3);
+      // Ignore the arguments and default-initialize, as array new does.
+      callbuf << "::new ((void*)(*(" << class_name << "**)ret + __i)" << Tag
+              << ") " << class_name << ";\n";
+      indent(callbuf, indent_level + 1);
+      callbuf << "else\n";
+      indent(callbuf, indent_level + 2);
+      callbuf << "(*(" << class_name << "**)ret) = new ";
+      make_narg_ctor(FD, N, typedefbuf, callbuf, class_name, indent_level,
+                     true);
+      callbuf << ";\n";
+      indent(callbuf, indent_level);
+      callbuf << "}\n";
+      callbuf << "else {\n";
+    } else if (CD->isDefaultConstructor()) {
+      // if (nary > 1) {
+      //   (*(ClassName**)ret) = (is_arena)
+      //       ? ::new (*(ClassName**)ret, Tag) ClassName[nary]
+      //       : new ClassName[nary];
+      // }
+      // else {
       callbuf << "if (nary > 1) {\n";
       indent(callbuf, indent_level);
       callbuf << "(*(" << class_name << "**)ret) = ";
       // Use ::new to construct in the arena: a class-scope operator new
       // (e.g. a custom allocator with no matching placement form) would
       // otherwise hide the global placement operator new.
-      callbuf << "(is_arena) ? ::new (*(" << class_name << "**)ret) ";
+      callbuf << "(is_arena) ? ::new (*(" << class_name << "**)ret" << Tag
+              << ") ";
       make_narg_ctor(FD, N, typedefbuf, callbuf, class_name, indent_level,
                      true);
 
@@ -4943,12 +5055,14 @@ void make_narg_ctor_with_return(const FunctionDecl* FD, const unsigned N,
     }
 
     // Standard branch:
-    // (*(ClassName**)ret) = (obj) ? new (*(ClassName**)ret) ClassName(args...)
-    // : new ClassName(args...);
+    // (*(ClassName**)ret) = (is_arena)
+    //     ? ::new (*(ClassName**)ret, Tag) ClassName(args...)
+    //     : new ClassName(args...);
     indent(callbuf, indent_level);
     callbuf << "(*(" << class_name << "**)ret) = ";
     // ::new for the same reason as in the array branch above.
-    callbuf << "(is_arena) ? ::new (*(" << class_name << "**)ret) ";
+    callbuf << "(is_arena) ? ::new (*(" << class_name << "**)ret" << Tag
+            << ") ";
     make_narg_ctor(FD, N, typedefbuf, callbuf, class_name, indent_level);
 
     callbuf << ": new ";
@@ -5030,12 +5144,13 @@ void make_narg_call_with_return(compat::Interpreter& I, const FunctionDecl* FD,
   // Make a code string that follows this pattern:
   //
   // if (ret) {
-  //    new (ret) (return_type) ((class_name*)obj)->func(args...);
+  //    ::new (ret, Tag) (return_type) ((class_name*)obj)->func(args...);
   // }
   // else {
   //    (void)(((class_name*)obj)->func(args...));
   // }
   //
+  // ", Tag" only with CppInterOp's own placement operator new.
   if (const auto* CD = dyn_cast<CXXConstructorDecl>(FD)) {
     if (N <= 1 && CD->isInheritingConstructor()) {
       auto SpecMemKind = I.getCI()->getSema().getSpecialMember(
@@ -5050,7 +5165,7 @@ void make_narg_call_with_return(compat::Interpreter& I, const FunctionDecl* FD,
         return;
       }
     }
-    make_narg_ctor_with_return(FD, N, class_name, buf, indent_level);
+    make_narg_ctor_with_return(I, FD, N, class_name, buf, indent_level);
     return;
   }
   QualType QT = getWrapperSpellableType(FD->getReturnType());
@@ -5088,7 +5203,7 @@ void make_narg_call_with_return(compat::Interpreter& I, const FunctionDecl* FD,
       indent(callbuf, indent_level);
       // ::new so that a class-scope operator new cannot hide the global
       // placement form used to construct the return value in `ret`.
-      callbuf << "::new (ret) ";
+      callbuf << "::new (ret" << PlacementTag(I) << ") ";
       //
       //  Write the TyRef part of the placement new.
       //
@@ -5389,6 +5504,61 @@ int get_wrapper_code(compat::Interpreter& I, const FunctionDecl* FD,
   return 1;
 }
 
+#ifndef CPPINTEROP_USE_CLING
+/// Whether a directory of the include path has <new>, without parsing
+/// anything. Not with Preprocessor::LookupFile, as __has_include does: Clang
+/// remembers a lookup that fails, also after AddIncludePath adds the directory
+/// that has the header, so <new> would stay not found.
+bool HasNewHeader(const clang::Preprocessor& PP) {
+  const clang::HeaderSearch& HS = PP.getHeaderSearchInfo();
+  clang::FileManager& FM = PP.getFileManager();
+  for (auto It = HS.angled_dir_begin(), End = HS.search_dir_end(); It != End;
+       ++It) {
+    // Header maps and frameworks do not hold <new>.
+    if (!It->isNormalDir())
+      continue;
+    llvm::SmallString<256> Path(It->getName());
+    llvm::sys::path::append(Path, "new");
+    // Asks the file system, not FileManager::getOptionalFileRef, which
+    // remembers a miss too.
+    llvm::ErrorOr<llvm::vfs::Status> Stat =
+        FM.getVirtualFileSystem().status(Path);
+    if (Stat && !Stat->isDirectory())
+      return true;
+  }
+  return false;
+}
+#endif
+
+/// Make a placement operator new visible to the wrappers: the one from <new>
+/// if there is a standard library, otherwise CppInterOp's own, selected by a
+/// tag argument.
+void DeclarePlacementNew(compat::Interpreter& I) {
+#ifndef CPPINTEROP_USE_CLING
+  if (FindPlacementNew(I) != PlacementNew::None)
+    return;
+  // A <new> that is found may still not compile, e.g. one of another standard
+  // library, or declare nothing, since clang-repl keeps the include guard of
+  // a <new> that was undone; fall back to CppInterOp's own then.
+  if (HasNewHeader(I.getCI()->getPreprocessor()) &&
+      I.declare("#include <new>") == compat::Interpreter::kSuccess &&
+      FindPlacementNew(I) == PlacementNew::Standard)
+    return;
+  // always_inline leaves no symbol for the JIT to look up.
+  I.declare("struct " CPPINTEROP_PLACEMENT_TAG " {};\n"
+            "__attribute__((always_inline)) inline void*\n"
+            "operator new(__SIZE_TYPE__, void* p, " CPPINTEROP_PLACEMENT_TAG
+            ") noexcept {\n"
+            "  return p;\n"
+            "}\n"
+            "__attribute__((always_inline)) inline void*\n"
+            "operator new[](__SIZE_TYPE__, void* p, " CPPINTEROP_PLACEMENT_TAG
+            ") noexcept {\n"
+            "  return p;\n"
+            "}\n");
+#endif
+}
+
 JitCall::GenericCall make_wrapper(compat::Interpreter& I,
                                   const FunctionDecl* FD,
                                   bool relaxAccessControl = false) {
@@ -5401,6 +5571,7 @@ JitCall::GenericCall make_wrapper(compat::Interpreter& I,
   std::string wrapper_name;
   std::string wrapper_code;
 
+  DeclarePlacementNew(I);
   if (get_wrapper_code(I, FD, wrapper_name, wrapper_code) == 0)
     return 0;
 

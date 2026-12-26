@@ -13,13 +13,16 @@
 #include <CppInterOp/CppInterOpTypes.h>
 #include <cstdint>
 #include <llvm/ADT/ArrayRef.h>
+#include <llvm/ADT/SmallString.h>
 #include <llvm/Support/Casting.h>
+#include <llvm/Support/FileSystem.h>
 #include <llvm/Support/raw_ostream.h>
 
 #include "gtest/gtest.h"
 
 #include <array>
 #include <string>
+#include <system_error>
 #include <vector>
 
 using namespace TestUtils;
@@ -254,9 +257,8 @@ TYPED_TEST(CPPINTEROP_TEST_MODE,
     };
     )";
 
-  // `-include new` is needed for the constructor wrapper's placement new.
   GetAllTopLevelDecls(code, Decls, /*filter_implicitGenerated=*/false,
-                      /*interpreter_args=*/{"-include", "new"});
+                      /*interpreter_args=*/{});
 
   // The using-promoted foo (the two-argument overload from the base).
   Cpp::FuncRef using_promoted = FindMethod(Decls[1], "foo", 2);
@@ -315,7 +317,7 @@ TYPED_TEST(CPPINTEROP_TEST_MODE,
     )";
 
   GetAllTopLevelDecls(code, Decls, /*filter_implicitGenerated=*/false,
-                      /*interpreter_args=*/{"-include", "new"});
+                      /*interpreter_args=*/{});
   Cpp::DeclRef BaseScope = Cpp::GetNamed("Base");
   Cpp::DeclRef DerivedScope = Cpp::GetNamed("Derived");
   ASSERT_TRUE(BaseScope);
@@ -416,9 +418,8 @@ TYPED_TEST(CPPINTEROP_TEST_MODE,
     };
     )";
 
-  // `-include new` is needed for the constructor wrapper's placement new.
   GetAllTopLevelDecls(code, Decls, /*filter_implicitGenerated=*/false,
-                      /*interpreter_args=*/{"-include", "new"});
+                      /*interpreter_args=*/{});
 
   // The using-imported set_value (the one-argument overload).
   Cpp::FuncRef imported = FindMethod(Decls[2], "set_value", 1);
@@ -1637,7 +1638,6 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, FunctionReflection_OwnershipAttributes) {
 
 TYPED_TEST(CPPINTEROP_TEST_MODE, FunctionReflection_GetDeallocType) {
   std::string code = R"(
-    #include <new>
     #include <stdlib.h>
 
     void func0(int* p){ delete p; }
@@ -2307,7 +2307,7 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, FunctionReflection_GetAllocType) {
   TestFixture::CreateInterpreter({"-std=c++17"});
 #endif
 
-  Interp->declare(code);
+  ASSERT_EQ(Interp->declare(code), 0);
 #define TESTAC(N, EXP)                                                         \
   EXPECT_EQ(                                                                   \
       Cpp::GetAllocType(Cpp::ConstFuncRef { Cpp::GetNamed("func" #N).data }),  \
@@ -2499,7 +2499,7 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, FunctionReflection_ExistsFunctionTemplate) {
 
 TYPED_TEST(CPPINTEROP_TEST_MODE,
            FunctionReflection_InstantiateTemplateFunctionFromString) {
-  std::vector<const char*> interpreter_args = { "-include", "new" };
+  std::vector<const char*> interpreter_args = {};
   TestFixture::CreateInterpreter(interpreter_args);
   std::string code = R"(#include <memory>)";
   Interp->process(code);
@@ -3803,7 +3803,8 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, FunctionReflection_GetFunctionAddress) {
 
   std::vector<Decl*> Decls;
   std::string code = "int f1(int i) { return i * i; }";
-  std::vector<const char*> interpreter_args = {"-include", "new", "-Xclang", "-iwithsysroot/include/compat"};
+  std::vector<const char*> interpreter_args = {"-Xclang",
+                                               "-iwithsysroot/include/compat"};
 
   GetAllTopLevelDecls(code, Decls, /*filter_implicitGenerated=*/false,
                       interpreter_args);
@@ -3878,7 +3879,7 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, FunctionReflection_JitCallAdvanced) {
       } name;
     )";
 
-  std::vector<const char*> interpreter_args = {"-include", "new"};
+  std::vector<const char*> interpreter_args = {};
 
   GetAllTopLevelDecls(code, Decls, /*filter_implicitGenerated=*/false,
                       interpreter_args);
@@ -4002,8 +4003,7 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, FunctionReflection_JitCallDebug) {
       }
     };)";
 
-  std::vector<const char*> interpreter_args = {"-include", "new",
-                                               "-debug-only=jitcall"};
+  std::vector<const char*> interpreter_args = {"-debug-only=jitcall"};
   GetAllTopLevelDecls(code, Decls, /*filter_implicitGenerated=*/false,
                       interpreter_args);
 
@@ -4166,7 +4166,7 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, FunctionReflection_GetFunctionCallWrapper) {
     int f1(int i) { return i * i; }
     )";
 
-  std::vector<const char*> interpreter_args = {"-include", "new"};
+  std::vector<const char*> interpreter_args = {};
 
   GetAllTopLevelDecls(code, Decls, /*filter_implicitGenerated=*/false,
                       interpreter_args);
@@ -4781,7 +4781,7 @@ TYPED_TEST(CPPINTEROP_TEST_MODE,
   if (TypeParam::isOutOfProcess)
     GTEST_SKIP() << "Test fails for OOP JIT builds";
 
-  std::vector<const char*> interpreter_args = {"-include", "new"};
+  std::vector<const char*> interpreter_args = {};
   TestFixture::CreateInterpreter(interpreter_args);
   // Stdlib-free stand-ins for std::enable_if_t and std::is_arithmetic_v.
   Interp->process(R"(
@@ -4909,7 +4909,7 @@ TYPED_TEST(CPPINTEROP_TEST_MODE,
   GTEST_SKIP() << "Test fails for Emscripten builds using LLVM 22";
 #endif
 #endif
-  std::vector<const char*> interpreter_args = {"-std=c++17", "-include", "new"};
+  std::vector<const char*> interpreter_args = {"-std=c++17"};
   TestFixture::CreateInterpreter(interpreter_args);
   // Single namespace block: a preceding top-level class plus a namespace in one
   // process() call makes the LLVM 20 REPL wrap the namespace into non-global
@@ -5159,11 +5159,10 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, FunctionReflection_Construct) {
 #endif
   if (TypeParam::isOutOfProcess)
     GTEST_SKIP() << "Test fails for OOP JIT builds";
-  std::vector<const char*> interpreter_args = {"-include", "new"};
+  std::vector<const char*> interpreter_args = {};
   std::vector<Decl*> Decls, SubDecls;
 
   std::string code = R"(
-    #include <new>
     extern "C" int printf(const char*,...);
     class C {
     public:
@@ -5278,7 +5277,7 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, FunctionReflection_ConstructClassScopeNew) {
     };
     )";
 
-  GetAllTopLevelDecls(code, Decls, false, {"-include", "new"});
+  GetAllTopLevelDecls(code, Decls, false, {});
   Cpp::DeclRef scope = Cpp::GetNamed("WithClassNew");
   ASSERT_TRUE(scope);
 
@@ -5367,7 +5366,7 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, FunctionReflection_ConstructPOD) {
 #endif
   if (TypeParam::isOutOfProcess)
     GTEST_SKIP() << "Test fails for OOP JIT builds";
-  std::vector<const char*> interpreter_args = {"-include", "new"};
+  std::vector<const char*> interpreter_args = {};
   TestFixture::CreateInterpreter(interpreter_args);
 
   Interp->declare(R"(
@@ -5413,11 +5412,10 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, FunctionReflection_ConstructNested) {
   if (TypeParam::isOutOfProcess)
     GTEST_SKIP() << "Test fails for OOP JIT builds";
 
-  std::vector<const char*> interpreter_args = {"-include", "new"};
+  std::vector<const char*> interpreter_args = {};
   TestFixture::CreateInterpreter(interpreter_args);
 
   Interp->declare(R"(
-    #include <new>
     extern "C" int printf(const char*,...);
     class A {
     public:
@@ -5464,6 +5462,233 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, FunctionReflection_ConstructNested) {
   output.clear();
 }
 
+// Whether the active interpreter finds <new>. Without printing an error: on
+// Windows, MSBuild fails the test step for an error-like line in its output.
+static bool HasNewHeader() {
+  Cpp::Declare("#if __has_include(<new>)\nint HasNewHeader_found;\n#endif\n");
+  return static_cast<bool>(Cpp::GetNamed("HasNewHeader_found"));
+}
+
+// The wrappers construct in place, so they need a placement operator new
+// even if the interpreted code includes nothing.
+TYPED_TEST(CPPINTEROP_TEST_MODE, FunctionReflection_JitCallNeedsNoHeaders) {
+  if (TypeParam::isOutOfProcess)
+    GTEST_SKIP() << "Test fails for OOP JIT builds";
+
+  TestFixture::CreateInterpreter();
+  ASSERT_EQ(0, Cpp::Declare("struct NoHdr { int v = 42; ~NoHdr() {} };"
+                            "NoHdr makeNoHdr() { return NoHdr(); }"));
+  auto Make =
+      Cpp::MakeFunctionCallable(Cpp::FuncRef(Cpp::GetNamed("makeNoHdr").data));
+  ASSERT_TRUE(Make.isValid());
+  int Ret = 0;
+  Make.Invoke(&Ret);
+  EXPECT_EQ(Ret, 42);
+  int Arena = 0;
+  EXPECT_EQ(Cpp::Construct(Cpp::GetNamed("NoHdr"), &Arena).data, &Arena);
+  EXPECT_EQ(Arena, 42);
+}
+
+// Without a standard library the wrappers use CppInterOp's own placement
+// operator new. Array new with it may put a cookie before the elements, which
+// must still start at the arena.
+TYPED_TEST(CPPINTEROP_TEST_MODE, FunctionReflection_JitCallWithoutStdLib) {
+#ifdef CPPINTEROP_USE_CLING
+  GTEST_SKIP() << "Cling includes <new> itself";
+#endif
+  if (TypeParam::isOutOfProcess)
+    GTEST_SKIP() << "Test fails for OOP JIT builds";
+
+  TestFixture::CreateInterpreter({"-nostdinc++"});
+  if (HasNewHeader())
+    GTEST_SKIP() << "<new> is found despite -nostdinc++";
+  // Clang puts a cookie before the elements of the first three, see
+  // CGCXXABI::requiresArrayCookie, and none before those of Trivial.
+  ASSERT_EQ(0, Cpp::Declare(R"(
+    struct Destructed { int v = 1; ~Destructed() {} };
+    struct SizedDelete {
+      int v = 2;
+      void operator delete[](void* p, __SIZE_TYPE__) { ::operator delete[](p); }
+    };
+    struct FromBase : SizedDelete { FromBase() { v = 3; } };
+    struct Trivial { int v = 4; };
+    Destructed makeDestructed() { return Destructed(); }
+  )"));
+  auto Make = Cpp::MakeFunctionCallable(
+      Cpp::FuncRef(Cpp::GetNamed("makeDestructed").data));
+  ASSERT_TRUE(Make.isValid());
+  int Ret = 0;
+  Make.Invoke(&Ret);
+  EXPECT_EQ(Ret, 1);
+  int One = 0;
+  EXPECT_EQ(Cpp::Construct(Cpp::GetNamed("Destructed"), &One).data, &One);
+  EXPECT_EQ(One, 1);
+
+  int Expected = 0;
+  for (const char* Name :
+       {"Destructed", "SizedDelete", "FromBase", "Trivial"}) {
+    SCOPED_TRACE(Name);
+    ++Expected;
+    std::array<int, 3> Arena = {0, 0, 0};
+    EXPECT_EQ(Cpp::Construct(Cpp::GetNamed(Name), Arena.data(), 3).data,
+              Arena.data());
+    for (int V : Arena)
+      EXPECT_EQ(V, Expected);
+  }
+}
+
+// A <new> that is found but does not compile falls back to CppInterOp's own
+// placement operator new.
+TYPED_TEST(CPPINTEROP_TEST_MODE, FunctionReflection_JitCallWithBrokenNew) {
+#ifdef CPPINTEROP_USE_CLING
+  GTEST_SKIP() << "Cling includes <new> itself";
+#endif
+  if (TypeParam::isOutOfProcess)
+    GTEST_SKIP() << "Test fails for OOP JIT builds";
+
+  llvm::SmallString<256> Dir;
+  ASSERT_FALSE(llvm::sys::fs::createUniqueDirectory("broken-new", Dir));
+  {
+    std::error_code EC;
+    llvm::raw_fd_ostream OS((Dir + "/new").str(), EC);
+    ASSERT_FALSE(EC);
+    OS << "#error this <new> does not compile\n";
+  }
+  std::string Inc = "-I" + Dir.str().str();
+  TestFixture::CreateInterpreter({"-nostdinc++", Inc.c_str()});
+  ASSERT_EQ(0, Cpp::Declare("struct Broken { int v = 5; };"));
+  int Arena = 0;
+  // Capture the error of the broken <new>: on Windows, MSBuild fails the test
+  // step for an error-like line in its output.
+  testing::internal::CaptureStderr();
+  void* Made = Cpp::Construct(Cpp::GetNamed("Broken"), &Arena).data;
+  std::string Err = testing::internal::GetCapturedStderr();
+  EXPECT_NE(Err.find("this <new> does not compile"), std::string::npos);
+  EXPECT_EQ(Made, &Arena);
+  EXPECT_EQ(Arena, 5);
+  EXPECT_FALSE(llvm::sys::fs::remove_directories(Dir));
+}
+
+// A <new> that compiles but declares no placement operator new, like one whose
+// include guard outlived an Undo, falls back to CppInterOp's own as well.
+TYPED_TEST(CPPINTEROP_TEST_MODE, FunctionReflection_JitCallWithEmptyNew) {
+#ifdef CPPINTEROP_USE_CLING
+  GTEST_SKIP() << "Cling includes <new> itself";
+#endif
+  if (TypeParam::isOutOfProcess)
+    GTEST_SKIP() << "Test fails for OOP JIT builds";
+
+  llvm::SmallString<256> Dir;
+  ASSERT_FALSE(llvm::sys::fs::createUniqueDirectory("empty-new", Dir));
+  {
+    std::error_code EC;
+    llvm::raw_fd_ostream OS((Dir + "/new").str(), EC);
+    ASSERT_FALSE(EC);
+    OS << "int EmptyNewIncluded = 1;\n";
+  }
+  std::string Inc = "-I" + Dir.str().str();
+  TestFixture::CreateInterpreter({"-nostdinc++", Inc.c_str()});
+  ASSERT_EQ(0, Cpp::Declare("struct Empty { int v = 7; };"));
+  int Arena = 0;
+  EXPECT_EQ(Cpp::Construct(Cpp::GetNamed("Empty"), &Arena).data, &Arena);
+  EXPECT_EQ(Arena, 7);
+  EXPECT_TRUE(Cpp::GetNamed("EmptyNewIncluded"));
+  EXPECT_FALSE(llvm::sys::fs::remove_directories(Dir));
+}
+
+// Undo may remove the input that declared CppInterOp's own placement operator
+// new. The next wrapper must declare it again, and the other wrappers must
+// still find __internal_CppInterOp::function.
+TYPED_TEST(CPPINTEROP_TEST_MODE, FunctionReflection_JitCallAfterUndo) {
+#ifdef __EMSCRIPTEN__
+  GTEST_SKIP() << "This test requires native JIT module removal";
+#endif
+#ifdef CPPINTEROP_USE_CLING
+  GTEST_SKIP() << "Cling includes <new> itself";
+#endif
+  if (TypeParam::isOutOfProcess)
+    GTEST_SKIP() << "Test fails for OOP JIT builds";
+
+  TestFixture::CreateInterpreter({"-nostdinc++"});
+  if (HasNewHeader())
+    GTEST_SKIP() << "<new> is found despite -nostdinc++";
+  ASSERT_EQ(0, Cpp::Declare(R"(
+    struct First { int v = 1; ~First() {} };
+    struct Second { int v = 2; ~Second() {} };
+    auto makeLambda() { return [](int x) { return x + 1; }; }
+  )"));
+  std::array<int, 2> Arena = {0, 0};
+  EXPECT_EQ(Cpp::Construct(Cpp::GetNamed("First"), Arena.data()).data,
+            Arena.data());
+  EXPECT_EQ(Arena[0], 1);
+
+  // The wrapper, and before it the placement operator new.
+  ASSERT_EQ(0, Cpp::Undo(2));
+  EXPECT_EQ(Cpp::Construct(Cpp::GetNamed("Second"), &Arena[1]).data, &Arena[1]);
+  EXPECT_EQ(Arena[1], 2);
+
+  ASSERT_EQ(0, Cpp::Undo(2));
+  auto Make =
+      Cpp::MakeFunctionCallable(Cpp::FuncRef(Cpp::GetNamed("makeLambda").data));
+  EXPECT_TRUE(Make.isValid());
+}
+
+// A wrapper made while <new> is not on the include path must not keep it from
+// being found once it is.
+TYPED_TEST(CPPINTEROP_TEST_MODE,
+           FunctionReflection_JitCallBeforeAddIncludePath) {
+#ifdef CPPINTEROP_USE_CLING
+  GTEST_SKIP() << "Cling includes <new> itself";
+#endif
+  if (TypeParam::isOutOfProcess)
+    GTEST_SKIP() << "Test fails for OOP JIT builds";
+
+  llvm::SmallString<256> Dir;
+  ASSERT_FALSE(llvm::sys::fs::createUniqueDirectory("late-new", Dir));
+  // Clang inserts a directory that is added later before the system ones, and
+  // repeats a lookup that failed only in the last directory: have a system one.
+  std::string Sys = (Dir + "/sys").str();
+  std::string Inc = (Dir + "/inc").str();
+  ASSERT_FALSE(llvm::sys::fs::create_directory(Sys));
+  ASSERT_FALSE(llvm::sys::fs::create_directory(Inc));
+  {
+    std::error_code EC;
+    llvm::raw_fd_ostream OS(Inc + "/new", EC);
+    ASSERT_FALSE(EC);
+    OS << "int LateNewIncluded = 1;\n";
+  }
+  // No HasNewHeader() here: it would itself be a lookup that fails. Where
+  // <new> is found despite -nostdinc++, the test passes without checking much.
+  TestFixture::CreateInterpreter({"-nostdinc++", "-isystem", Sys.c_str()});
+  ASSERT_EQ(0, Cpp::Declare("struct Early { int v = 6; };"));
+  int Arena = 0;
+  EXPECT_EQ(Cpp::Construct(Cpp::GetNamed("Early"), &Arena).data, &Arena);
+  EXPECT_EQ(Arena, 6);
+
+  Cpp::AddIncludePath(Inc.c_str());
+  EXPECT_EQ(0, Cpp::Declare("#include <new>"));
+  EXPECT_FALSE(llvm::sys::fs::remove_directories(Dir));
+}
+
+// C has no placement new: making a wrapper must not declare one.
+TYPED_TEST(CPPINTEROP_TEST_MODE, FunctionReflection_JitCallInC) {
+#ifdef CPPINTEROP_USE_CLING
+  GTEST_SKIP() << "Cling has no C mode";
+#endif
+  if (TypeParam::isOutOfProcess)
+    GTEST_SKIP() << "Test fails for OOP JIT builds";
+
+  TestFixture::CreateInterpreter({"-xc", "-std=c17"});
+  ASSERT_EQ(Cpp::GetLanguage(), Cpp::InterpreterLanguage::C);
+  ASSERT_EQ(0, Cpp::Declare("int inC(int x) { return x; }"));
+  // The wrappers are C++ and do not compile in C. Capture their errors: on
+  // Windows, MSBuild fails the test step for an error-like line in its output.
+  testing::internal::CaptureStderr();
+  Cpp::MakeFunctionCallable(Cpp::FuncRef(Cpp::GetNamed("inC").data));
+  std::string Err = testing::internal::GetCapturedStderr();
+  EXPECT_EQ(Err.find("operator new"), std::string::npos) << Err;
+}
+
 TYPED_TEST(CPPINTEROP_TEST_MODE, FunctionReflection_ConstructArray) {
 #if defined(EMSCRIPTEN)
   GTEST_SKIP() << "Test fails for Emscripten builds";
@@ -5477,7 +5702,6 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, FunctionReflection_ConstructArray) {
   TestFixture::CreateInterpreter();
 
   Interp->declare(R"(
-      #include <new>
       extern "C" int printf(const char*,...);
       class C {
         int x;
@@ -5527,11 +5751,10 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, FunctionReflection_Destruct) {
   if (TypeParam::isOutOfProcess)
     GTEST_SKIP() << "Test fails for OOP JIT builds";
 
-  std::vector<const char*> interpreter_args = {"-include", "new"};
+  std::vector<const char*> interpreter_args = {};
   TestFixture::CreateInterpreter(interpreter_args);
 
   Interp->declare(R"(
-    #include <new>
     extern "C" int printf(const char*,...);
     class C {
       C() {}
@@ -5589,11 +5812,10 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, FunctionReflection_DestructArray) {
   if (TypeParam::isOutOfProcess)
     GTEST_SKIP() << "Test fails for OOP JIT builds";
 
-  std::vector<const char*> interpreter_args = {"-include", "new"};
+  std::vector<const char*> interpreter_args = {};
   TestFixture::CreateInterpreter(interpreter_args);
 
   Interp->declare(R"(
-      #include <new>
       extern "C" int printf(const char*,...);
       class C {
         int x;
@@ -5821,7 +6043,7 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, FunctionReflection_IsExplicitTemplated) {
 
 TYPED_TEST(CPPINTEROP_TEST_MODE, FunctionReflection_IsExplicitDeductionGuide) {
   // Deduction guides are a C++17 feature
-  std::vector<const char*> interpreter_args = {"-include", "new", "-std=c++17"};
+  std::vector<const char*> interpreter_args = {"-std=c++17"};
   Cpp::CreateInterpreter(interpreter_args, {});
 
   Interp->declare(R"(
@@ -5999,9 +6221,8 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, FunctionReflection_DeducingThisJitCall) {
   )";
 
   std::vector<Decl*> Decls;
-  // `-include new` is needed for the constructor wrapper's placement new.
   GetAllTopLevelDecls(code, Decls, /*filter_implicitGenerated=*/false,
-                      /*interpreter_args=*/{"-std=c++23", "-include", "new"});
+                      /*interpreter_args=*/{"-std=c++23"});
 
   Cpp::DeclRef Widget = Cpp::GetNamed("Widget");
   ASSERT_TRUE(Widget);
@@ -6058,7 +6279,7 @@ TYPED_TEST(CPPINTEROP_TEST_MODE,
 
   std::vector<Decl*> Decls;
   GetAllTopLevelDecls(code, Decls, /*filter_implicitGenerated=*/false,
-                      /*interpreter_args=*/{"-std=c++23", "-include", "new"});
+                      /*interpreter_args=*/{"-std=c++23"});
 
   for (const char* name : {"RWidget", "QWidget"}) {
     Cpp::DeclRef W = Cpp::GetNamed(name);
@@ -6165,7 +6386,7 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, FunctionReflection_DeducingThisByValueCopy) {
 
   std::vector<Decl*> Decls;
   GetAllTopLevelDecls(code, Decls, /*filter_implicitGenerated=*/false,
-                      /*interpreter_args=*/{"-std=c++23", "-include", "new"});
+                      /*interpreter_args=*/{"-std=c++23"});
 
   Cpp::DeclRef W = Cpp::GetNamed("CopyWidget");
   ASSERT_TRUE(W);
@@ -6210,7 +6431,7 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, FunctionReflection_DeducingThisInheritance) {
 
   std::vector<Decl*> Decls;
   GetAllTopLevelDecls(code, Decls, /*filter_implicitGenerated=*/false,
-                      /*interpreter_args=*/{"-std=c++23", "-include", "new"});
+                      /*interpreter_args=*/{"-std=c++23"});
 
   Cpp::DeclRef Derived = Cpp::GetNamed("Derived");
   Cpp::DeclRef Base = Cpp::GetNamed("Base");
@@ -6277,7 +6498,7 @@ TYPED_TEST(CPPINTEROP_TEST_MODE,
 
   std::vector<Decl*> Decls;
   GetAllTopLevelDecls(code, Decls, /*filter_implicitGenerated=*/false,
-                      /*interpreter_args=*/{"-std=c++23", "-include", "new"});
+                      /*interpreter_args=*/{"-std=c++23"});
   EXPECT_EQ(JitCallIntNullary("BlogDedup", "drive"), 17);
 }
 
@@ -6311,7 +6532,7 @@ TYPED_TEST(CPPINTEROP_TEST_MODE,
 
   std::vector<Decl*> Decls;
   GetAllTopLevelDecls(code, Decls, /*filter_implicitGenerated=*/false,
-                      /*interpreter_args=*/{"-std=c++23", "-include", "new"});
+                      /*interpreter_args=*/{"-std=c++23"});
   EXPECT_EQ(JitCallIntNullary("BlogCRTP", "drive"), 1); // old.v=0, c.v=1
 }
 
@@ -6340,7 +6561,7 @@ TYPED_TEST(CPPINTEROP_TEST_MODE,
 
   std::vector<Decl*> Decls;
   GetAllTopLevelDecls(code, Decls, /*filter_implicitGenerated=*/false,
-                      /*interpreter_args=*/{"-std=c++23", "-include", "new"});
+                      /*interpreter_args=*/{"-std=c++23"});
   EXPECT_EQ(JitCallIntNullary("BlogRecLambda", "drive"), 55);
 }
 
@@ -6374,7 +6595,7 @@ TYPED_TEST(CPPINTEROP_TEST_MODE,
 
   std::vector<Decl*> Decls;
   GetAllTopLevelDecls(code, Decls, /*filter_implicitGenerated=*/false,
-                      /*interpreter_args=*/{"-std=c++23", "-include", "new"});
+                      /*interpreter_args=*/{"-std=c++23"});
   EXPECT_EQ(JitCallIntNullary("BlogLambdaFwd", "drive"), 42);
 }
 
@@ -6401,7 +6622,7 @@ TYPED_TEST(CPPINTEROP_TEST_MODE,
 
   std::vector<Decl*> Decls;
   GetAllTopLevelDecls(code, Decls, /*filter_implicitGenerated=*/false,
-                      /*interpreter_args=*/{"-std=c++23", "-include", "new"});
+                      /*interpreter_args=*/{"-std=c++23"});
 
   Cpp::DeclRef W =
       Cpp::GetNamed("just_a_little_guy", Cpp::GetNamed("BlogByValue"));
@@ -6448,7 +6669,7 @@ TYPED_TEST(CPPINTEROP_TEST_MODE,
 
   std::vector<Decl*> Decls;
   GetAllTopLevelDecls(code, Decls, /*filter_implicitGenerated=*/false,
-                      /*interpreter_args=*/{"-std=c++23", "-include", "new"});
+                      /*interpreter_args=*/{"-std=c++23"});
   EXPECT_EQ(JitCallIntNullary("BlogTransform", "drive"), 42);
 }
 
@@ -6484,7 +6705,7 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, FunctionReflection_MoveOnlyByValueArgs) {
   )";
 
   GetAllTopLevelDecls(code, Decls, /*filter_implicitGenerated=*/false,
-                      /*interpreter_args=*/{"-include", "new"});
+                      /*interpreter_args=*/{});
   ASSERT_EQ(Decls.size(), 6);
 
   // Function argument path (make_narg_call).
@@ -6547,9 +6768,8 @@ TYPED_TEST(CPPINTEROP_TEST_MODE,
     template <int Tag> thread_local int HeavyThing<Tag>::tls = Tag + 1;
     inline int worker() { return HeavyThing<1>::tls; }
   )";
-  // -include new: MakeFunctionCallable's wrapper uses placement new.
   GetAllTopLevelDecls(header, Decls, /*filter_implicitGenerated=*/false,
-                      /*interpreter_args=*/{"-std=c++23", "-include", "new"});
+                      /*interpreter_args=*/{"-std=c++23"});
 
   // Two distinct modules, each odr-using worker() -> each re-emits worker() and
   // the non-zero-init thread_local as linkonce_odr.
@@ -6606,9 +6826,8 @@ TYPED_TEST(CPPINTEROP_TEST_MODE,
     template <int Tag> thread_local NonTrivial HeavyZero<Tag>::tls{};
     inline int workerZero() { return HeavyZero<1>::tls.id; }
   )";
-  // -include new: MakeFunctionCallable's wrapper uses placement new.
   GetAllTopLevelDecls(header, Decls, /*filter_implicitGenerated=*/false,
-                      /*interpreter_args=*/{"-std=c++23", "-include", "new"});
+                      /*interpreter_args=*/{"-std=c++23"});
 
   // Two distinct modules, each odr-using workerZero() -> each re-emits it and
   // the zero-init thread_local as linkonce_odr; defining the second runs
@@ -6657,7 +6876,7 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, FunctionReflection_PrivateTypedefReturn) {
   )";
 
   GetAllTopLevelDecls(code, Decls, /*filter_implicitGenerated=*/false,
-                      /*interpreter_args=*/{"-include", "new"});
+                      /*interpreter_args=*/{});
   ASSERT_EQ(Decls.size(), 2);
   auto Fns = Cpp::GetFunctionsUsingName(Decls[1], "get");
   ASSERT_EQ(Fns.size(), 1);
@@ -6689,7 +6908,7 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, FunctionReflection_PrivateTypedefChainReturn) {
   )";
 
   GetAllTopLevelDecls(code, Decls, /*filter_implicitGenerated=*/false,
-                      /*interpreter_args=*/{"-include", "new"});
+                      /*interpreter_args=*/{});
   ASSERT_EQ(Decls.size(), 1);
   auto Fns = Cpp::GetFunctionsUsingName(Decls[0], "get");
   ASSERT_EQ(Fns.size(), 1);
@@ -6727,7 +6946,7 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, FunctionReflection_DecltypeReturn) {
   )";
 
   GetAllTopLevelDecls(code, Decls, /*filter_implicitGenerated=*/false,
-                      /*interpreter_args=*/{"-include", "new"});
+                      /*interpreter_args=*/{});
   ASSERT_EQ(Decls.size(), 1);
   auto Fns = Cpp::GetFunctionsUsingName(Decls[0], "get");
   ASSERT_EQ(Fns.size(), 1);

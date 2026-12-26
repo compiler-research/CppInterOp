@@ -1236,8 +1236,6 @@ TEST_F(TracingTest, JitCallWrapperSourceLogged) {
   Cpp::CreateInterpreter({});
   ASSERT_NE(TheTraceInfo, nullptr);
 
-  // Placement new requires <new>.
-  Cpp::Declare("#include <new>");
   Cpp::Declare("namespace WrapNS { int add(int a, int b) { return a + b; } }");
   auto Func = Cpp::GetNamed("add", Cpp::GetScope("WrapNS"));
   ASSERT_TRUE(Func);
@@ -1260,7 +1258,6 @@ TEST_F(TracingTest, JitCallInvokeLogged) {
   Cpp::CreateInterpreter({});
   ASSERT_NE(TheTraceInfo, nullptr);
 
-  Cpp::Declare("#include <new>");
   Cpp::Declare("namespace InvNS { int square(int x) { return x * x; } }");
   auto Func = Cpp::GetNamed("square", Cpp::GetScope("InvNS"));
   ASSERT_TRUE(Func);
@@ -1313,7 +1310,6 @@ TEST_F(TracingTest, JitCallConstructorInvokeLogged) {
   Cpp::CreateInterpreter({});
   ASSERT_NE(TheTraceInfo, nullptr);
 
-  Cpp::Declare("#include <new>");
   Cpp::Declare("namespace InvCtorNS { struct Bar { int x = 7; }; }");
   auto ClassBar = Cpp::GetScope("Bar", Cpp::GetScope("InvCtorNS"));
   ASSERT_TRUE(ClassBar);
@@ -1348,7 +1344,6 @@ TEST_F(TracingTest, JitCallDestructorInvokeLogged) {
   Cpp::CreateInterpreter({});
   ASSERT_NE(TheTraceInfo, nullptr);
 
-  Cpp::Declare("#include <new>");
   Cpp::Declare("namespace InvDtorNS { struct Baz { ~Baz() {} }; }");
   auto ClassBaz = Cpp::GetScope("Baz", Cpp::GetScope("InvDtorNS"));
   ASSERT_TRUE(ClassBaz);
@@ -1382,7 +1377,6 @@ TEST_F(TracingTest, JitCallReturnedPointerRegistered) {
   Cpp::CreateInterpreter({});
   ASSERT_NE(TheTraceInfo, nullptr);
 
-  Cpp::Declare("#include <new>");
   Cpp::Declare("namespace InvRetNS { struct Foo {}; "
                "Foo* makeFoo() { return new Foo(); } }");
   auto MakeFD = Cpp::GetNamed("makeFoo", Cpp::GetScope("InvRetNS"));
