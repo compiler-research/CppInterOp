@@ -9,6 +9,7 @@
 
 #include "CppInterOp/CppInterOp.h"
 #include "Unwrap.h"
+#include "CppInterOp/Box.h"
 #include "CppInterOp/Error.h"
 
 // Generated at configure time; defines CPPINTEROP_BAKED_INTERPRETER_ARGS
@@ -104,6 +105,7 @@
 #include "llvm/Support/Compiler.h"
 #include "llvm/Support/Debug.h"
 #include "llvm/Support/Error.h"
+#include "llvm/Support/ErrorHandling.h"
 #include "llvm/Support/FileSystem.h"
 #include "llvm/Support/ManagedStatic.h"
 #include "llvm/Support/Path.h"
@@ -6282,15 +6284,33 @@ static Cpp::Box::Kind classifyByQualType(clang::QualType QT) {
   return Cpp::Box::K_PtrOrObj;
 }
 
-Box Evaluate(const char* code) {
-  INTEROP_TRACE(code);
+Box EvaluateWithStatus(const char* code, int* status,
+                       std::string* valueString) {
+  INTEROP_TRACE(code, INTEROP_OUT(status), INTEROP_OUT(valueString));
+  if (valueString)
+    valueString->clear();
+  if (status)
+    *status = 1;
   if (!code)
     return INTEROP_RETURN(Box{});
+
+  clang::DiagnosticErrorTrap Trap(getSema().getDiagnostics());
   compat::Value V;
-  auto res = getInterp().evaluate(code, V);
+  int res = getInterp().evaluate(code, V);
   CPPINTEROP_MSAN_UNPOISON_VALUE(V);
+  if (Trap.hasErrorOccurred())
+    res = 1;
+  if (status)
+    *status = res;
   if (res != 0 || !V.hasValue())
     return INTEROP_RETURN(Box{});
+
+#if !defined(CPPINTEROP_USE_CLING) && CLANG_VERSION_MAJOR >= 23
+  if (valueString) {
+    llvm::raw_string_ostream stream(*valueString);
+    V.print(stream);
+  }
+#endif
 
   clang::QualType QT = V.getType();
   void* qt = QT.getAsOpaquePtr();
@@ -6311,6 +6331,11 @@ Box Evaluate(const char* code) {
     llvm_unreachable("Box::Kind not produced by classifyByQualType");
   }
   llvm_unreachable("classifyByQualType returned an unhandled Kind");
+}
+
+Box Evaluate(const char* code) {
+  INTEROP_TRACE(code);
+  return INTEROP_RETURN(EvaluateWithStatus(code, nullptr));
 }
 
 std::string LookupLibrary(const char* lib_name) {
