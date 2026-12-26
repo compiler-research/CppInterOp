@@ -3823,6 +3823,24 @@ intptr_t GetVariableOffset(compat::Interpreter& I, Decl* D,
 
   auto& C = I.getSema().getASTContext();
 
+  // A member of an anonymous struct or union, as lookup finds it. At
+  // namespace scope the anonymous union is a variable: add the offsets of
+  // the fields that lead to the member to its address. In a class, the walk
+  // below adds the offsets of the anonymous objects that hold the field.
+  if (auto* IFD = llvm::dyn_cast<IndirectFieldDecl>(D)) {
+    if (VarDecl* VD = IFD->getVarDecl()) {
+      intptr_t Addr = GetVariableOffset(I, VD, nullptr);
+      if (!Addr)
+        return 0;
+      for (NamedDecl* ND : llvm::drop_begin(IFD->chain()))
+        Addr +=
+            C.toCharUnitsFromBits(C.getFieldOffset(llvm::cast<FieldDecl>(ND)))
+                .getQuantity();
+      return Addr;
+    }
+    D = IFD->getAnonField();
+  }
+
   if (auto* FD = llvm::dyn_cast<FieldDecl>(D)) {
     compat::SynthesizingCodeRAII RAII(&getInterp());
     clang::RecordDecl* FieldParentRecordDecl = FD->getParent();
@@ -3830,6 +3848,9 @@ intptr_t GetVariableOffset(compat::Interpreter& I, Decl* D,
     while (FieldParentRecordDecl->isAnonymousStructOrUnion()) {
       clang::RecordDecl* anon = FieldParentRecordDecl;
       FieldParentRecordDecl = llvm::dyn_cast<RecordDecl>(anon->getParent());
+      // An anonymous union at namespace scope is a variable, not a field.
+      if (!FieldParentRecordDecl)
+        return 0;
       for (auto F = FieldParentRecordDecl->field_begin();
            F != FieldParentRecordDecl->field_end(); ++F) {
         const auto* RT = F->getType()->getAs<RecordType>();

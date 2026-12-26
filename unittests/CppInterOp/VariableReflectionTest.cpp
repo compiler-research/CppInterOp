@@ -1063,6 +1063,61 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, VariableReflection_VariableOffsetsWithInheritan
             ((intptr_t)&(my_k.s)) - ((intptr_t)&(my_k)));
 }
 
+TYPED_TEST(CPPINTEROP_TEST_MODE,
+           VariableReflection_GetVariableOffsetAnonymous) {
+  TestFixture::CreateInterpreter();
+  Cpp::Declare(R"(
+    struct A {
+      int a;
+      union { int x; union { char y; }; struct { char c; int z; }; };
+    };
+    struct B { int b; };
+    struct D : B, A {};
+    static union { int u1; struct { char c; int u3; }; };
+  )");
+  struct S3 {
+    char c;
+    int z;
+  };
+  struct AH {
+    int a;
+    union {
+      int x;
+      S3 s;
+    };
+  };
+  const auto Off = [](size_t O) { return static_cast<intptr_t>(O); };
+  Cpp::DeclRef ClassA = Cpp::GetNamed("A");
+  Cpp::DeclRef ClassD = Cpp::GetNamed("D");
+  ASSERT_TRUE(ClassA && ClassD);
+  // Lookup finds a member of an anonymous union as an IndirectFieldDecl.
+  Cpp::DeclRef x = Cpp::GetNamed("x", ClassA);
+  Cpp::DeclRef y = Cpp::GetNamed("y", ClassA);
+  Cpp::DeclRef z = Cpp::GetNamed("z", ClassA);
+  ASSERT_TRUE(x && y && z);
+  EXPECT_EQ(Cpp::GetVariableOffset(x), Off(offsetof(AH, x)));
+  EXPECT_EQ(Cpp::GetVariableOffset(y), Off(offsetof(AH, x)));
+  EXPECT_EQ(Cpp::GetVariableOffset(z),
+            Off(offsetof(AH, s)) + Off(offsetof(S3, z)));
+  int64_t AInD = Cpp::GetBaseClassOffset(ClassD, ClassA);
+  EXPECT_NE(AInD, 0);
+  EXPECT_EQ(Cpp::GetVariableOffset(z, ClassD),
+            AInD + Off(offsetof(AH, s)) + Off(offsetof(S3, z)));
+  // At namespace scope the anonymous union is a variable with an address.
+  Cpp::DeclRef u1 = Cpp::GetNamed("u1");
+  intptr_t U1 = Cpp::GetVariableOffset(u1);
+  EXPECT_NE(U1, 0);
+  EXPECT_EQ(Cpp::GetVariableOffset(Cpp::GetNamed("u3")),
+            U1 + Off(offsetof(S3, z)));
+  // Its own fields have no offset in an enclosing class.
+  const auto* IFD = Cpp::unwrap<clang::IndirectFieldDecl>(u1);
+  ASSERT_TRUE(IFD);
+  std::vector<Cpp::DeclRef> Fields;
+  Cpp::GetDatamembers(IFD->getAnonField()->getParent(), Fields);
+  ASSERT_FALSE(Fields.empty());
+  EXPECT_EQ(Cpp::GetVariableOffset(Fields[0]), 0);
+}
+
 TYPED_TEST(CPPINTEROP_TEST_MODE, VariableReflection_IsPublicVariable) {
   std::vector<Decl *> Decls, SubDecls;
   std::string code = R"(
