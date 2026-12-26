@@ -29,7 +29,7 @@
 
 namespace Cpp {
 
-struct InterpreterInfo; // defined in CppInterOp.cpp
+struct InterpreterInfo; // defined in InterpreterInfo.h
 
 /// Owning record for one captured diagnostic. DiagnosticRef::data
 /// points at one of these.
