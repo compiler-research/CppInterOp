@@ -36,8 +36,10 @@ jobs:
         github.event.workflow_run.head_repository.full_name,
         github.event.workflow_run.head_branch) }}
       cancel-in-progress: ${{ github.event_name == 'workflow_run' }}
-    # A full SHA: the job holds a token that can write.
-    uses: compiler-research/ci-workflows/.github/workflows/ci-status.yml@716b12e591fa74aa9fd59674bd486e214bbde6fc
+    # Follows main like the other ci-workflows uses. The job holds a token
+    # that can write: a repository that wants to review each change first
+    # pins a full SHA here instead.
+    uses: compiler-research/ci-workflows/.github/workflows/ci-status.yml@main
     permissions:
       actions: read          # the build's runs and jobs
       checks: read           # the pick job's notice, Codecov's checks
