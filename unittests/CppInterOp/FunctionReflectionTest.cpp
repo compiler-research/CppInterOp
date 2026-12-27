@@ -1026,9 +1026,6 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, FunctionReflection_IsAllocator) {
   const bool has_modulemaps = TestUtils::HasRuntimeModulemaps();
 
   Cpp::DeleteInterpreter();
-#ifdef __EMSCRIPTEN__
-  GTEST_SKIP() << "Test fails for Emscipten builds";
-#endif
   std::string include_flag;
   // APINotes check
 #if defined(CPPINTEROP_USE_CLING) && !defined(__linux__)
@@ -1355,9 +1352,6 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, FunctionReflection_IsDeallocator) {
   }
 
   Cpp::DeleteInterpreter();
-#ifdef __EMSCRIPTEN__
-  GTEST_SKIP() << "Test fails for Emscipten builds";
-#endif
   // APINotes check
 #ifndef CPPINTEROP_USE_CLING
   std::string include_flag =
@@ -2307,12 +2301,8 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, FunctionReflection_GetAllocType) {
     )";
   std::string include_flag =
       "-I" + std::string(CPPINTEROP_SRC_DIR) + "/unittests/CppInterOp/APINotes";
-#ifndef __EMSCRIPTEN__
   TestFixture::CreateInterpreter(
       {"-std=c++17", include_flag.c_str(), "-include", "TestAttributeMerge.h"});
-#else
-  TestFixture::CreateInterpreter({"-std=c++17"});
-#endif
 
   Interp->declare(code);
 #define TESTAC(N, EXP)                                                         \
@@ -2381,9 +2371,7 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, FunctionReflection_GetAllocType) {
   TESTAC(58, OperatorNew);
   TESTAC(59, Malloc);
   TESTAC(70, Unknown);
-#ifndef __EMSCRIPTEN__
   TESTAC(71, Malloc);
-#endif
 #undef TESTAC
 
   Cpp::DeleteInterpreter();
