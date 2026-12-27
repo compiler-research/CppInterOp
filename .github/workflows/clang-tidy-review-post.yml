@@ -1,30 +1,36 @@
 name: Post clang-tidy review comments
 
+# Posts what clang-tidy-review.yml found as a review, and notes it in the
+# CI status comment. Its own job, as a fork's pull request runs the review
+# with a token that cannot write. See compiler-research/ci-workflows
+# docs/clang-tidy-review.md.
+
 on:
   workflow_run:
     workflows: ["clang-tidy-review"]
-    types:
-      - completed
+    types: [completed]
 
-permissions:
-  checks: write
-  pull-requests: write
+permissions: {}
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number }}
+  group: >-
+    ${{ github.workflow }}-${{ github.event.workflow_run.head_repository.full_name }}:${{
+    github.event.workflow_run.head_branch }}
   cancel-in-progress: true
 
 jobs:
-  build:
-    runs-on: ubuntu-22.04
-
+  post:
+    if: >-
+      github.event.workflow_run.event == 'pull_request' &&
+      github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      actions: read          # the artifact
+      pull-requests: write   # the review and the status comment
     steps:
-      - name: Post review comments
-        id: post-review
-        uses: ZedThree/clang-tidy-review/post@v0.21.0
+      # A full SHA: the job holds a token that can write.
+      - uses: compiler-research/ci-workflows/actions/clang-tidy-review/post@716b12e591fa74aa9fd59674bd486e214bbde6fc
         with:
-          max_comments: 10
-
-       # If there are any comments, fail the check
-      - if: steps.post-review.outputs.total_comments > 0
-        run: exit 1
+          max-comments: 10
+          status: true
