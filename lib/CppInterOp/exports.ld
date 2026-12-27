@@ -88,3 +88,9 @@
 -Wl,--export=_ZN5clang11LangOptionsC1Ev
 -Wl,--export=_ZN5clang11ParmVarDecl13getDefaultArgEv
 -Wl,--export=_ZNK5clang4Stmt11printPrettyERN4llvm11raw_ostreamEPNS_13PrinterHelperERKNS_14PrintingPolicyEjNS1_9StringRefEPKNS_10ASTContextE
+-Wl,--export=_ZN11CppInternal21DynamicLibraryManagerD1Ev
+-Wl,--export=_ZN5clang17DiagnosticsEngine9setClientEPNS_18DiagnosticConsumerEb
+-Wl,--export=_ZN5clang18DiagnosticConsumerD2Ev
+-Wl,--export=_ZTVN5clang20IgnoringDiagConsumerE
+-Wl,--export=_ZN5clang18DiagnosticConsumer16HandleDiagnosticENS_17DiagnosticsEngine5LevelERKNS_10DiagnosticE
+-Wl,--export=_ZNK5clang18DiagnosticConsumer25IncludeInDiagnosticCountsEv
