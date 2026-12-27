@@ -771,14 +771,6 @@ TYPED_TEST(CPPINTEROP_TEST_MODE,
 
 TYPED_TEST(CPPINTEROP_TEST_MODE,
            VariableReflection_GetVariableOffset_NoStaleUsedHandle) {
-#ifdef __EMSCRIPTEN__
-  // The stale-handle crash this test pins is native-JIT mechanics (ORC
-  // freeing materialized IR), and a single failed module load poisons
-  // Emscripten's process-global dynamic-linking state for every test that
-  // follows (issue #1071) — not worth the fragility for a native-only
-  // scenario.
-  GTEST_SKIP() << "Stale-used-handle scenario is native-JIT specific";
-#endif
   // Emitting a discardable-ODR variable through the UsedAttr route records
   // the global as a weak handle in codegen's llvm.used list. If the global
   // is later replaced/erased (weak-def discard when a later PTU re-emits
@@ -1012,9 +1004,6 @@ TYPED_TEST(CPPINTEROP_TEST_MODE,
 CODE
 
 TYPED_TEST(CPPINTEROP_TEST_MODE, VariableReflection_VariableOffsetsWithInheritance) {
-#ifdef __EMSCRIPTEN__
-  GTEST_SKIP() << "This test crashes for Emscripten builds of CppInterOp";
-#endif
   std::vector<const char*> interpreter_args = {"-include", "new"};
   TestFixture::CreateInterpreter(interpreter_args);
 
