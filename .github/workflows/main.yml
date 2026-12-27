@@ -188,6 +188,7 @@ jobs:
       uses: compiler-research/ci-workflows/actions/observes-change@main
       with:
         mode: revert
+        platform: ${{ matrix.name }}
         runner: gtest
         test-dirs: unittests
         functional-dirs: lib include
@@ -332,11 +333,18 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
+      contents: read
       pull-requests: read
     env:
       PR_NUMBER: ${{ github.event.pull_request.number }}
       HEAD_SHA: ${{ github.event.pull_request.head.sha }}
     steps:
+      # The merge commit and its parents: with them the check finds the
+      # touched tests itself, and fails when there are some but no row
+      # reported.
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 2
       - uses: actions/download-artifact@v4
         with:
           pattern: observes-change-*
@@ -346,6 +354,11 @@ jobs:
         with:
           mode: verdict
           verdict-dir: verdicts
+          # As in the build rows' revert step.
+          runner: gtest
+          test-dirs: unittests
+          functional-dirs: lib include
+          functional-suffixes: .h .cpp .inc .def .td .in
       # Kept even when the check passes: across pull requests, a test that is
       # never the only one to fail is a candidate for merging. Not named
       # observes-change-*, which a re-run of this job would read as a verdict.
