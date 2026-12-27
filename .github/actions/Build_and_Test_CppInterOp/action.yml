@@ -617,7 +617,8 @@ runs:
         echo "PATH=$env:PATH"
         echo "PATH=$env:PATH" >> $env:GITHUB_ENV
         echo "Running CppInterOpTests in Firefox"
-        python.exe $env:EMSDK/upstream/emscripten/emrun.py --browser="firefox.exe" --kill_exit --timeout 90 --browser-args="--headless"  CppInterOpTests.html
+        # Firefox on Windows takes longer than 90 s for the whole suite.
+        python.exe $env:EMSDK/upstream/emscripten/emrun.py --browser="firefox.exe" --kill_exit --timeout 240 --browser-args="--headless"  CppInterOpTests.html
         echo "Running DynamicLibraryManagerTests in Firefox"
         python.exe $env:EMSDK/upstream/emscripten/emrun.py --browser="firefox.exe" --kill_exit --timeout 90 --browser-args="--headless"  DynamicLibraryManagerTests.html
         echo "Running CppInterOpTests in Chromium"
@@ -674,7 +675,8 @@ runs:
         $EMCC_CORES=4
         cd .\unittests\CppInterOp\
         echo "Running CppInterOpTests in Firefox"
-        python.exe $env:EMSDK/upstream/emscripten/emrun.py --browser="firefox.exe" --kill_exit --timeout 90 --browser-args="--headless"  CppInterOpTests.html
+        # Firefox on Windows takes longer than 90 s for the whole suite.
+        python.exe $env:EMSDK/upstream/emscripten/emrun.py --browser="firefox.exe" --kill_exit --timeout 240 --browser-args="--headless"  CppInterOpTests.html
         echo "Running DynamicLibraryManagerTests in Firefox"
         python.exe $env:EMSDK/upstream/emscripten/emrun.py --browser="firefox.exe" --kill_exit --timeout 90 --browser-args="--headless"  DynamicLibraryManagerTests.html
         echo "Running CppInterOpTests in Chromium"
