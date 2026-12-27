@@ -34,6 +34,19 @@ add_test(NAME result-Tests COMMAND ResultHeaderTests)
 set_tests_properties(result-Tests PROPERTIES
   TIMEOUT "${TIMEOUT_VALUE}")
 
+# Without the checks, a Result<T, Error> made from Error::success() holds the
+# misuse reason of the configuration, for any T.
+add_executable(ResultHeaderMisuse EXCLUDE_FROM_ALL MisuseNoChecks.cpp)
+set_target_properties(ResultHeaderMisuse PROPERTIES
+  CXX_STANDARD 14 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF)
+target_include_directories(ResultHeaderMisuse PRIVATE ${_result_include})
+set_output_directory(ResultHeaderMisuse
+  BINARY_DIR ${_result_bin} LIBRARY_DIR ${_result_bin})
+add_dependencies(CppInterOpUnitTests ResultHeaderMisuse)
+add_test(NAME result-MisuseNoChecks COMMAND ResultHeaderMisuse)
+set_tests_properties(result-MisuseNoChecks PROPERTIES
+  TIMEOUT "${TIMEOUT_VALUE}")
+
 # A list of kinds that breaks a rule of Result.h must fail to compile, with the
 # message of the rule; a good list must compile.
 if(CPPINTEROP_COMPILE_TESTS)

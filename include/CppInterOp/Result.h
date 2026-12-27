@@ -337,8 +337,9 @@ inline const RESULT_H_NAME(error_header) *
   return reinterpret_cast<const RESULT_H_NAME(error_header)*>(e.bits);
 }
 
-/* The number of its kind, 0 for no error; for a reason, whatever its reserved
-   bits, which make it an error that this side does not know. */
+/* The number of its kind: 0 for no error, or for an error of no known kind;
+   for a reason, whatever its reserved bits, which make it an error that this
+   side does not know. */
 inline unsigned RESULT_H_NAME(error_kind)(RESULT_H_NAME(error) e) {
   const RESULT_H_NAME(error_header)* h = RESULT_H_NAME(error_header_of)(e);
   return h ? h->kind : static_cast<unsigned>((e.bits >> 1) & 0x7FU);
@@ -722,7 +723,8 @@ struct IsKindIn<T, Kinds<Ts...>> : Occurs<T, Ts...> {};
 // success. Its bits, as at the top of this file:
 //  - bit 0 set: a reason without a box. Bits 1-7 are the number of its kind,
 //    its place in ErrorsT::Kinds counted from 1; bits 8-15 the reason; the
-//    bits above are reserved and 0.
+//    bits above are reserved: 0, or set in a word that no reason decodes
+//    from, such as MisuseWord's.
 //  - bit 0 clear, not 0: an aligned pointer to the Header of a boxed payload.
 // reasonWord makes the word of a reason, wordOf reads the word out of a
 // Reason, and toWord wraps a word in the C struct, Word.
@@ -749,6 +751,20 @@ Maybe<R> reasonAsOf(uintptr_t Bits) noexcept {
              : Maybe<R>();
   // NOLINTEND(clang-analyzer-optin.core.EnumCastOutOfRange)
 }
+
+/// The word that a Result<T, Error> holds for Error::success(), a misuse:
+/// the reason ErrorsT::Misuse if the configuration names one, else a word
+/// with a reserved bit set, whose text is that of an unknown error. No
+/// reason decodes from it: reasonWord sets bits 0 to 15 only, reasonAsOf
+/// compares every bit but the reason's, and describeWord takes any bit
+/// above 15 for an unknown error.
+template <typename ErrorsT, typename = void> struct MisuseWord {
+  static constexpr uintptr_t value = (uintptr_t{1} << 16) | 1U;
+};
+template <typename ErrorsT>
+struct MisuseWord<ErrorsT, decltype(void(ErrorsT::Misuse))> {
+  static constexpr uintptr_t value = reasonWord<ErrorsT>(ErrorsT::Misuse);
+};
 
 /// The word of the Reason \p R: one word of plain data.
 template <typename ReasonT> uintptr_t wordOf(const ReasonT& R) noexcept {
@@ -886,6 +902,8 @@ template <typename T> uint8_t getReason(const T&, long) { return 0; }
 /// Hands an Error to its word and back, for tests, and the C API that
 /// follows; see Error and Reason.
 struct Access;
+/// Access::adopt(), for a template that is defined before Access is.
+template <typename ErrorT> ErrorT adoptWord(Word W) noexcept;
 } // namespace detail
 
 /// What went wrong, or nothing. One word, the same as <prefix>_error. Copies
@@ -1194,19 +1212,23 @@ public:
       : Value() {}
   Result(T V) noexcept(std::is_nothrow_move_constructible<T>::value)
       : Value(std::move(V)) {}
-  /// An error. Error::success() here is a bug: it aborts with the checks, and
-  /// without them gives no value and an empty error, as a moved-from Result;
-  /// so T needs no default constructor.
+  /// An error. Error::success() here is a misuse, as for any T: it aborts
+  /// with the checks; without them, the Result holds the misuse reason of the
+  /// configuration (see MisuseWord), never a T.
   Result(ErrorT E) noexcept : HasError(true) {
+    if (static_cast<bool>(E)) {
+      new (&Err) ErrorT(std::move(E));
+      return;
+    }
 #if RESULT_H_ENABLE_CHECKS
-    if (!E)
-      detail::abortOnSuccess();
+    detail::abortOnSuccess();
 #endif
-    new (&Err) ErrorT(std::move(E));
+    new (&Err) ErrorT(detail::adoptWord<ErrorT>(
+        detail::toWord(detail::MisuseWord<ErrorsT>::value)));
   }
   template <typename ReasonT, detail::EnableIfReason<ReasonT, ErrorsT> = 0>
   Result(ReasonT R) noexcept : HasError(true), Err(R) {}
-  /// Widens a Reason; success() aborts as for Error::success().
+  /// Widens a Reason; success() is a misuse, as for Error::success().
   Result(Reason<ErrorsT> R) noexcept : Result(ErrorT(R)) {}
   /// Widens a Result<T>.
   Result(Result<T, Reason<ErrorsT>> N) noexcept(
@@ -1479,6 +1501,9 @@ template <typename ErrorsT>
   // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg): as abortOn().
   std::fprintf(stderr, "%s: %s\n", Msg, describeWord<ErrorsT>(Bits).c_str());
   std::abort();
+}
+template <typename ErrorT> ErrorT adoptWord(Word W) noexcept {
+  return Access::adopt<ErrorT>(W);
 }
 
 /// The members of a Result<T, ReasonT>. The implicit assignment assigns them

@@ -350,6 +350,9 @@ struct Errors {
       cppinterop_result::Kinds<LookupError, UsageError, CompileError,
                                SystemError, OverloadError, DeductionError,
                                InstantiationError, LinkError>;
+  /// What a Result<T, Error> made from Error::success() holds without the
+  /// checks, which abort there instead.
+  static constexpr UsageError Misuse = UsageError::InvalidArgument;
 };
 
 /// What went wrong in CppInterOp, or nothing: one of the kinds of Errors.
