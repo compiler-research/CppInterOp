@@ -1050,7 +1050,8 @@ named decl (a class, namespace, variable, or a function).}];
 
 def GetVariableOffset : CppInterOpAPI {
   let Doc = [{Gets the address of the variable, you can use it to get the
-value stored in the variable.}];
+value stored in the variable. Returns 0 if the offset is not fixed by
+\c parent (e.g. a member of a virtual base).}];
 
   let ReturnType = "intptr_t";
   let Args = [
