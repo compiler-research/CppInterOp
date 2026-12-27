@@ -5091,10 +5091,6 @@ TYPED_TEST(CPPINTEROP_TEST_MODE,
 
 TYPED_TEST(CPPINTEROP_TEST_MODE,
            FunctionReflection_FloatingDefaultPrinterCanary) {
-#ifdef __EMSCRIPTEN__
-  GTEST_SKIP() << "The wasm test binary does not link the raw clang printer "
-                  "symbols (printPretty, getDefaultArg) this test needs.";
-#else
   std::vector<Decl*> Decls;
   GetAllTopLevelDecls("void canary(double x = 3.14);", Decls);
 
@@ -5116,7 +5112,6 @@ TYPED_TEST(CPPINTEROP_TEST_MODE,
       << "llvm/llvm-project#218471 did not land in clang 24. Raise the "
          "version in this guard.";
 #endif
-#endif // EMSCRIPTEN
 }
 
 // A count of objects whose size in bytes does not fit in size_t gets no
