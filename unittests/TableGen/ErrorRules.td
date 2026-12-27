@@ -92,19 +92,6 @@ def F : CppInterOpAPI {
 }
 #endif
 
-#ifdef API_OVERLOADS
-def F1 : CppInterOpAPI {
-  let CppName = "F";
-  let ReturnType = "Result<int>";
-  let Errors = [Returns<LookupError, "when the name is not found">];
-}
-def F2 : CppInterOpAPI {
-  let CppName = "F";
-  let ReturnType = "Result<int>";
-  let Errors = [Returns<LookupError, "when it is found twice">];
-}
-#endif
-
 #ifdef EXAMPLE_FORM
 def NoMarker : ErrorKind<1, "an Example without a marker", [], "ErrorTest.cpp">;
 #endif

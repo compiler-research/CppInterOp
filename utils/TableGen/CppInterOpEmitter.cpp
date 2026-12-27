@@ -196,20 +196,6 @@ std::vector<APIRecord> collectAPIs(const RecordKeeper& Records) {
       PrintFatalError(Rec->getLoc(), R.CppName +
                                          " returns a Result<T>, which holds "
                                          "no SystemError");
-    // Overloads share the name that INTEROP_RETURN checks the kinds by
-    // (__func__), and the error reference one entry: the same Errors.
-    auto ErrorsOf = [](const APIRecord& A) {
-      std::vector<std::pair<int64_t, StringRef>> Es;
-      Es.reserve(A.Errors.size());
-      for (const auto& E : A.Errors)
-        Es.emplace_back(E.Number, E.When);
-      llvm::sort(Es);
-      return Es;
-    };
-    for (const auto& Other : APIs)
-      if (Other.CppName == R.CppName && ErrorsOf(Other) != ErrorsOf(R))
-        PrintFatalError(Rec->getLoc(), "the overloads of " + R.CppName +
-                                           " list different Errors");
     APIs.push_back(std::move(R));
   }
   return APIs;
@@ -835,15 +821,25 @@ void EmitCppInterOpErrorChecks(const RecordKeeper& Records, raw_ostream& OS) {
 
 void EmitCppInterOpErrorDocs(const RecordKeeper& Records, raw_ostream& OS) {
   const std::vector<APIRecord> APIs = collectAPIs(Records);
-  // The functions that may return Kind, once each, with when.
+  // The functions that may return Kind, once each, with when: the Whens of
+  // overloads that list it, each once.
   auto ReturnedBy = [&](StringRef Kind) {
-    std::vector<std::pair<StringRef, StringRef>> Uses;
+    std::vector<std::pair<StringRef, std::vector<StringRef>>> Whens;
     for (const auto& R : APIs)
-      for (const auto& E : R.Errors)
-        if (E.Kind == Kind && llvm::none_of(Uses, [&](const auto& U) {
-              return U.first == R.CppName;
-            }))
-          Uses.emplace_back(R.CppName, E.When);
+      for (const auto& E : R.Errors) {
+        if (E.Kind != Kind)
+          continue;
+        auto U = llvm::find_if(
+            Whens, [&](const auto& U) { return U.first == R.CppName; });
+        if (U == Whens.end())
+          U = Whens.insert(Whens.end(), {R.CppName, {}});
+        if (!E.When.empty() && !llvm::is_contained(U->second, E.When))
+          U->second.push_back(E.When);
+      }
+    std::vector<std::pair<StringRef, std::string>> Uses;
+    Uses.reserve(Whens.size());
+    for (const auto& [Fn, Of] : Whens)
+      Uses.emplace_back(Fn, llvm::join(Of, "; "));
     return Uses;
   };
 

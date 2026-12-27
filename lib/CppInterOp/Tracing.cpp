@@ -55,14 +55,16 @@ std::optional<uint64_t> TraceRegion::lookupOutMask(llvm::StringRef Name) {
 #if CPPINTEROP_ENABLE_ABI_BREAKING_CHECKS
 uint64_t TraceRegion::lookupKinds(const char* Func) {
   // Built once from CppInterOpAPI.inc: the kinds each function may return.
-  // Keyed by __func__, so overloads share one entry; the emitter requires
-  // them to list the same Errors.
-  static const llvm::StringMap<uint64_t> Map = {
+  // Keyed by __func__, so overloads share one entry: the kinds of any of
+  // them, each of which lists its own.
+  static const llvm::StringMap<uint64_t> Map = [] {
+    llvm::StringMap<uint64_t> M;
 #define CPPINTEROP_API_FUNC(DN, CN, Ret, DA, CA, RT)
-#define CPPINTEROP_API_ERRORS(CN, KindMask) {#CN, KindMask},
+#define CPPINTEROP_API_ERRORS(CN, KindMask) M[#CN] |= (KindMask);
 #include "CppInterOp/CppInterOpAPI.inc"
 #undef CPPINTEROP_API_ERRORS
-  };
+    return M;
+  }();
   auto It = Map.find(Func ? Func : "");
   // Not a function of the API that returns a Result: not checked.
   if (It == Map.end())

@@ -598,7 +598,8 @@ class TraceRegion {
 public:
   /// The kinds of errors that the API function \p Func may return, a bit per
   /// kind; all of them for a function that is not in the API. Overloads share
-  /// one name. Once per function: INTEROP_TRACE keeps it in a static.
+  /// one name, and so the kinds of all of them. Once per function:
+  /// INTEROP_TRACE keeps it in a static.
   CPPINTEROP_TRACE_API static uint64_t lookupKinds(const char* Func);
 #endif
 

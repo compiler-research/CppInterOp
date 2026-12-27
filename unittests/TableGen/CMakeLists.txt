@@ -43,8 +43,30 @@ add_tblgen_test(ErrorNoSystem api
   "F returns a Result<T, Error>: list SystemError" API API_ERROR_NO_SYSTEM)
 add_tblgen_test(ReasonSystem api
   "F returns a Result<T>, which holds no SystemError" API API_REASON_SYSTEM)
-add_tblgen_test(Overloads api
-  "the overloads of F list different Errors" API API_OVERLOADS)
+# A test that runs the generator on \p td, in this directory, and passes
+# when tblgen accepts it and writes the regular expression \p match
+# (Generates.cmake). A regular expression has no ';', which would make it a
+# list of two.
+function(add_tblgen_output_test name gen td match)
+  add_test(NAME tblgen-${name}
+    COMMAND ${CMAKE_COMMAND} -DTBLGEN=$<TARGET_FILE:cppinterop-tblgen>
+      -DINCLUDE=${CMAKE_CURRENT_SOURCE_DIR}/../../lib/CppInterOp -DGEN=${gen}
+      -DTD=${CMAKE_CURRENT_SOURCE_DIR}/${td} "-DMATCH=${match}"
+      -P ${CMAKE_CURRENT_SOURCE_DIR}/Generates.cmake)
+endfunction()
+
+# Overloads share the name by which INTEROP_TRACE checks the kinds of an
+# error, and each lists its own Errors. The error reference gives the When of
+# each overload, in the order of the records, once, also one that starts
+# the When listed before it.
+add_tblgen_output_test(OverloadsOfAName api Overloads.td
+  "ERRORS\\(ProbeOverload, 0x6ULL\\)")
+add_tblgen_output_test(OverloadsOfAHandle api Overloads.td
+  "ERRORS\\(ProbeOverload, 0x4ULL\\)")
+# The '.' after "handle" stands for the ';' that joins the two Whens.
+add_tblgen_output_test(OverloadsWhen error-docs Overloads.td
+  "- ``ProbeOverload``: InvalidArgument for a null handle. InvalidArgument for a null\n")
+
 add_tblgen_test(ExampleForm error-docs
   "example 'ErrorTest\\.cpp' is not File:marker" EXAMPLE_FORM)
 add_tblgen_test(ExampleFile error-docs
