@@ -210,7 +210,7 @@ MEASURED_TYPED_TEST(CPPINTEROP_TEST_MODE, TypeReflection_GetTypeWithParent) {
   Cpp::DeclRef ns = VALUE_OF(Cpp::GetNamed("NS"));
   ASSERT_TRUE(ns);
 
-  // Builtin fast-path is independent of parent: `int` resolves
+  // Builtin fast-path is independent of a scope parent: `int` resolves
   // identically with and without a scope.
   EXPECT_EQ(VALUE_OF(Cpp::GetType("int")), VALUE_OF(Cpp::GetType("int", ns)));
   EXPECT_EQ(Cpp::GetTypeAsString(VALUE_OF(

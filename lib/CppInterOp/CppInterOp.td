@@ -281,7 +281,7 @@ def IsVisibleName : CppInterOpAPI {
 overload sets and declarations made visible by using-directives. A class
 \c parent is completed first, which instantiates a class template
 specialization; nothing is visible from a class or an enumeration without
-a valid definition.}];
+a valid definition, nor from a \c parent that is not a scope.}];
 
   let ReturnType = "bool";
   let Args = [
@@ -325,7 +325,8 @@ for a typedef, the type it names.}];
   let Errors = [
     Returns<LookupError, "as GetNamed; WrongKind if the name has no type, "
                          "such as that of a namespace">,
-    Returns<UsageError, "as GetNamed, unless name is that of a built-in "
+    Returns<UsageError, "InvalidArgument if parent is not a scope; otherwise "
+                        "as GetNamed, unless name is that of a built-in "
                         "type">];
 
   let ReturnType = "Result<TypeRef>";

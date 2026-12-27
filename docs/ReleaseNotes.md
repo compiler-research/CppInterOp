@@ -201,6 +201,8 @@ changes that a caller sees:
   a class, such as a variable or a null handle, for no subclass.
 - `ExistsFunctionTemplate` looks in the class that a typedef `parent` names,
   and finds nothing in a `parent` that is not a scope.
+- `GetType` refuses a `parent` that is not a scope also for the name of a
+  built-in type.
 
 ## Introspection
 

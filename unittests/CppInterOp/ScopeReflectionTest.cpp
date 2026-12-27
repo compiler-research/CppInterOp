@@ -590,6 +590,16 @@ MEASURED_TYPED_TEST(CPPINTEROP_TEST_MODE, ScopeReflection_SizeOf) {
   EXPECT_EQ(VALUE_OF(Cpp::SizeOf(Decls[7])), sizeof(B));
 }
 
+// A built-in type has no parent that is not a scope, as any other type.
+TYPED_TEST(CPPINTEROP_TEST_MODE, ScopeReflection_GetTypeParentNotAScope) {
+  TestFixture::CreateInterpreter();
+  ASSERT_TRUE(Cpp::Declare("int gv; namespace N {}").ok());
+  Cpp::DeclRef gv = VALUE_OF(Cpp::GetNamed("gv"));
+  EXPECT_TRUE(Cpp::GetType("int", gv).reason() ==
+              Cpp::UsageError::InvalidArgument);
+  EXPECT_TRUE(Cpp::GetType("int", VALUE_OF(Cpp::GetNamed("N"))).ok());
+}
+
 // A specialization that failed to instantiate has no layout.
 TYPED_TEST(CPPINTEROP_TEST_MODE, ScopeReflection_SizeOfInvalid) {
   TestFixture::CreateInterpreter();
@@ -1347,6 +1357,10 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, ScopeReflection_GetNamedEmptyName) {
   EXPECT_TRUE(Cpp::GetNamed("", W).reason() == Cpp::LookupError::NotFound);
   EXPECT_TRUE(Cpp::GetType("", W).reason() == Cpp::LookupError::NotFound);
   EXPECT_FALSE(RD->hasDefinition());
+  // Whatever the parent, also one that is not a scope.
+  Cpp::DeclRef Var = VALUE_OF(Cpp::GetNamed("wp"));
+  EXPECT_TRUE(Cpp::GetNamed("", Var).reason() == Cpp::LookupError::NotFound);
+  EXPECT_TRUE(Cpp::GetType("", Var).reason() == Cpp::LookupError::NotFound);
   EXPECT_FALSE(Cpp::IsVisibleName("", W));
   EXPECT_FALSE(RD->hasDefinition());
   EXPECT_TRUE(Cpp::GetNamed("t", W).ok());

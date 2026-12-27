@@ -5095,11 +5095,19 @@ static std::optional<QualType> GetTypeInternal(const Decl* D) {
 Result<TypeRef> GetType(const std::string& name,
                         ConstDeclRef parent /*= nullptr*/) {
   INTEROP_TRACE(name, parent);
+  // As for GetNamed: an empty name names nothing, whatever the parent.
+  if (name.empty())
+    return INTEROP_RETURN(LookupError::NotFound);
+  // As for GetNamed, also for a built-in name: a parent that is not a scope
+  // has none.
+  clang::DeclContext* Within;
+  if (!LookupScopeOf(parent, Within))
+    return INTEROP_RETURN(UsageError::InvalidArgument);
   QualType builtin = findBuiltinType(name);
   if (!builtin.isNull())
     return INTEROP_RETURN(TypeRef(builtin.getAsOpaquePtr()));
 
-  Result<DeclRef> Named = GetNamedImpl(name, parent);
+  Result<DeclRef> Named = GetNamedIn(name, Within);
   if (!Named)
     return INTEROP_RETURN(Named.error());
   std::optional<QualType> QT = GetTypeInternal(unwrap<Decl>(*Named));
