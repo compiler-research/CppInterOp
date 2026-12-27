@@ -324,7 +324,9 @@ private:
     return std::make_tuple(stdin_fd, stdout_fd, stderr_fd);
   }
 
-  std::unique_ptr<clang::Interpreter> inner;
+  // Null when this wrapper borrows an interpreter that its embedder owns.
+  std::unique_ptr<clang::Interpreter> ownedInner;
+  clang::Interpreter* inner;
   std::unique_ptr<IOContext> io_context;
   mutable std::unique_ptr<DynamicLibraryManager> sDLM;
   mutable std::once_flag sDLMInit;
@@ -367,8 +369,15 @@ public:
   Interpreter(std::unique_ptr<clang::Interpreter> CI,
               std::unique_ptr<IOContext> ctx = nullptr, bool oop = false,
               clang::CompilerInstance* DevCI = nullptr)
-      : inner(std::move(CI)), io_context(std::move(ctx)), outOfProcess(oop),
-        deviceCI(DevCI) {}
+      : ownedInner(std::move(CI)), inner(ownedInner.get()),
+        io_context(std::move(ctx)), outOfProcess(oop), deviceCI(DevCI) {}
+
+  /// Borrows \p External, which its creator keeps owning and must outlive
+  /// this wrapper. None of the setup that create() adds is done: there is no
+  /// IO redirection, no out-of-process executor, no device compiler and no
+  /// glibc shims.
+  explicit Interpreter(clang::Interpreter& External)
+      : inner(&External), outOfProcess(false) {}
 
 public:
   static std::unique_ptr<Interpreter>
@@ -435,7 +444,7 @@ public:
 #ifdef __GLIBC__
     // Run jitted quick-exit handlers while their code is still mapped and
     // drop this interpreter's atfork entries.
-    compat::JitGlibcHandlerRegistry::instance().flushOwner(inner.get());
+    compat::JitGlibcHandlerRegistry::instance().flushOwner(inner);
 #endif
   }
 

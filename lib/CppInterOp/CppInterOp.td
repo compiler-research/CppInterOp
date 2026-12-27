@@ -43,6 +43,7 @@ matter, since the library will function in the same way.
 def DeleteInterpreter : CppInterOpAPI {
   let Doc = [{Deletes an instance of an interpreter.
 \param[in] I - the interpreter to be deleted, if nullptr, deletes the last.
+Also accepts the interpreter given to UseExternalInterpreter.
 \returns false on failure or if \c I is not tracked in the stack.}];
 
   let ReturnType = "bool";
@@ -1212,7 +1213,7 @@ def IsExplicit : CppInterOpAPI {
 
 def ActivateInterpreter : CppInterOpAPI {
   let Doc = [{Activates an instance of an interpreter to DRef subsequent API
-requests.}];
+requests. Also accepts the interpreter given to UseExternalInterpreter.}];
   let ReturnType = "bool";
   let Args = [Arg<"InterpRef", "I">];
 }
@@ -1696,9 +1697,18 @@ by calling dlclose.}];
 
 def UseExternalInterpreter : CppInterOpAPI {
   let Doc = [{Sets the Interpreter instance with an external interpreter,
-meant to be called before any other API calls. Call DeleteInterpreter before
-destroying \c I; it gives \c I's DiagnosticsEngine back the consumer it
-had.}];
+meant to be called before any other API calls. \c I is the interpreter the
+caller created: a \c clang::Interpreter* with clang-repl, a
+\c cling::Interpreter* with cling. The caller keeps owning it and must keep
+it alive while it is registered. While registered, \c I's diagnostics pass
+through CppInterOp's consumer first. Call DeleteInterpreter before destroying
+\c I; it gives \c I's DiagnosticsEngine back the consumer it had, and leaves
+\c I alive. With clang-repl, CppInterOp registers its own handle that
+borrows \c I: ActivateInterpreter and DeleteInterpreter take either, every
+other API only the handle that GetInterpreter() returns. It runs in-process,
+without the setup that CreateInterpreter adds (among others output
+redirection, out-of-process execution, device compilation and the runtime
+declarations).}];
   let ReturnType = "void";
   let Args = [Arg<"InterpRef", "I">];
 }
