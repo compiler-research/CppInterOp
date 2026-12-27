@@ -37,6 +37,7 @@
 -Wl,--export=_ZNK5clang4Type27getUnqualifiedDesugaredTypeEv
 -Wl,--export=_ZNK5clang7TagType7getDeclEv
 -Wl,--export=_ZNK5clang7VarDecl28isThisDeclarationADefinitionERNS_10ASTContextE
+-Wl,--export=_ZNK5clang7VarDecl7hasInitEv
 -Wl,--export=_ZTVN4llvm18raw_string_ostreamE
 -Wl,--export=_ZN4llvm13StringMapImpl11RehashTableEj
 -Wl,--export=_ZN4llvm13StringMapImpl15LookupBucketForENS_9StringRefEj

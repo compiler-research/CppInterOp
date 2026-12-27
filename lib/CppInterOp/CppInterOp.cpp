@@ -6420,8 +6420,13 @@ bool InsertOrReplaceJitSymbol(compat::Interpreter& I,
   using namespace llvm;
   using namespace llvm::orc;
 
+  llvm::orc::LLJIT* JitPtr = compat::getExecutionEngine(I);
+  if (!JitPtr) {
+    errs() << "[InsertOrReplaceJitSymbol] error: the executor has no LLJIT\n";
+    return true;
+  }
+  llvm::orc::LLJIT& Jit = *JitPtr;
   auto Symbol = compat::getSymbolAddress(I, linker_mangled_name);
-  llvm::orc::LLJIT& Jit = *compat::getExecutionEngine(I);
   llvm::orc::ExecutionSession& ES = Jit.getExecutionSession();
   JITDylib& DyLib = *Jit.getProcessSymbolsJITDylib().get();
 
@@ -6443,7 +6448,7 @@ bool InsertOrReplaceJitSymbol(compat::Interpreter& I,
 
   // Let's inject it.
   llvm::orc::SymbolMap InjectedSymbols;
-  auto& DL = compat::getExecutionEngine(I)->getDataLayout();
+  auto& DL = Jit.getDataLayout();
   char GlobalPrefix = DL.getGlobalPrefix();
   std::string tmp(linker_mangled_name);
   if (GlobalPrefix != '\0') {
