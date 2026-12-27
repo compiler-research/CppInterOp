@@ -606,7 +606,7 @@ runs:
         # Windows' own bsdtar, which reads zip: the tar.exe first on PATH
         # is Git's GNU tar, which does not.
         Expand-Archive -Path "$PWD\chrome-win64.zip" -DestinationPath "$PWD"
-        curl.exe -fsSL -o firefox-setup.exe "https://download.mozilla.org/?product=firefox-latest-ssl&os=win64&lang=en-US"
+        curl.exe -fsSL -o firefox-setup.exe "https://ftp.mozilla.org/pub/firefox/releases/162.0/win64/en-GB/firefox-162.0.tar.xz"
         # 7-Zip exits 1 for a warning: it does not know the checksum of the
         # installer. Only 2 and above are errors.
         $PSNativeCommandUseErrorActionPreference = $false
