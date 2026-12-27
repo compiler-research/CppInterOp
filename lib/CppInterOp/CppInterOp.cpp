@@ -3591,6 +3591,28 @@ constexpr int kDeletingDtorSlot = 0;
 constexpr int kDeletingDtorSlot = 1;
 #endif
 
+// True if kDeletingDtorSlot, which on_destroy patches, holds RD's deleting
+// destructor. It holds a user method if the destructor is not virtual, and
+// another entry if a virtual function is declared before the destructor.
+static bool hasDeletingDtorAtFixedSlot(const CXXRecordDecl* RD) {
+  ASTContext& C = getASTContext();
+  ArrayRef<VTableComponent> Slots;
+  if (C.getTargetInfo().getCXXABI().isMicrosoft()) {
+    auto* VTC = llvm::cast<MicrosoftVTableContext>(C.getVTableContext());
+    Slots = VTC->getVFTableLayout(RD, CharUnits::Zero()).vtable_components();
+    // The vftable points past its RTTI entry, which leads the layout.
+    if (!Slots.empty() && Slots.front().isRTTIKind())
+      Slots = Slots.drop_front();
+  } else {
+    auto* VTC = llvm::cast<ItaniumVTableContext>(C.getVTableContext());
+    const VTableLayout& L = VTC->getVTableLayout(RD);
+    Slots = L.vtable_components().drop_front(L.getAddressPointIndices()[0]);
+  }
+  return Slots.size() > kDeletingDtorSlot &&
+         Slots[kDeletingDtorSlot].getKind() ==
+             VTableComponent::CK_DeletingDtorPointer;
+}
+
 VTableOverlay*
 MakeVTableOverlay(void* inst, ConstDeclRef base, const ConstFuncRef* methods,
                   void* const* overlay_fns, std::size_t n_overlays,
@@ -3611,6 +3633,8 @@ MakeVTableOverlay(void* inst, ConstDeclRef base, const ConstFuncRef* methods,
   if (RD)
     RD = RD->getDefinition();
   if (!RD || !RD->isPolymorphic() || hasComplexVTableLayout(RD))
+    return INTEROP_RETURN(nullptr);
+  if (on_destroy && !hasDeletingDtorAtFixedSlot(RD))
     return INTEROP_RETURN(nullptr);
 
   int total_method_slots = vtableMethodSlotCount(base);

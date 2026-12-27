@@ -1754,13 +1754,17 @@ overlay does not touch and is rejected outright -- see \returns.
            callback also must not destroy this overlay (the original dtor
            still has to run after it returns). Stack-only destruction (D1)
            does not trigger the callback. Pass nullptr to skip the dtor
-           hook entirely (zero per-call overhead, slot not patched).
+           hook entirely (zero per-call overhead, slot not patched). A
+           non-null \c on_destroy needs \c base's vtable to start with
+           its virtual destructor: the first virtual function declared in
+           the root of its primary-base chain.
 \param[in] cleanup_data Opaque pointer passed back to \c on_destroy.
 \returns nullptr if \c inst is null, \c methods or \c overlay_fns is
          null while \c n_overlays is not 0, any method is null or not
          virtual, any of \c overlay_fns is null, \c base is not a
-         polymorphic class, or \c base has multiple polymorphic direct
-         bases or any virtual base.}];
+         polymorphic class, \c base has multiple polymorphic direct bases
+         or any virtual base, or \c on_destroy is not null and \c base's
+         vtable does not start with its virtual destructor.}];
   let NoCWrapper = true;
   let ReturnType = "VTableOverlay*";
   let Args = [
