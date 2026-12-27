@@ -5631,7 +5631,8 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, FunctionReflection_UndoTest) {
                   "clone-on-emit; skip until the cling-side fix lands.";
 #endif
 #ifdef __EMSCRIPTEN__
-  GTEST_SKIP() << "Test fails for Emscipten builds";
+  GTEST_SKIP() << "Not supported on Emscripten: the Wasm executor cannot "
+                  "remove modules";
 #else
   TestFixture::CreateInterpreter();
   EXPECT_EQ(Cpp::Process("int a = 5;"), 0);
