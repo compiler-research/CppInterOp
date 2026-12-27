@@ -1623,8 +1623,9 @@ DeclRef GetBaseClass(ConstDeclRef DRef, size_t ibase) {
 
 // FIXME: Consider dropping this interface as it seems the same as
 // IsTypeDerivedFrom.
-bool IsSubclass(ConstDeclRef derived, ConstDeclRef base) {
-  INTEROP_TRACE(derived, base);
+bool IsSubclass(ConstDeclRef derived, ConstDeclRef base,
+                bool check_access /*=false*/) {
+  INTEROP_TRACE(derived, base, check_access);
   if (derived == base)
     return INTEROP_RETURN(true);
 
@@ -1639,6 +1640,33 @@ bool IsSubclass(ConstDeclRef derived, ConstDeclRef base) {
 
   const auto* Derived = cast<CXXRecordDecl>(derived_D);
   const auto* Base = cast<CXXRecordDecl>(base_D);
+  if (check_access) {
+    // Outside the class and its friends a derived-to-base conversion needs a
+    // public path, and one base subobject [conv.ptr]p3. Of several paths to
+    // the base the most accessible counts.
+    auto& S = getSema();
+    // GCC + ASan -Wmaybe-uninitialized false positive, see GetBaseClassOffset.
+#if defined(__GNUC__) && !defined(__clang__) && defined(__SANITIZE_ADDRESS__)
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wmaybe-uninitialized"
+#endif
+    CXXBasePaths Paths(/*FindAmbiguities=*/true, /*RecordPaths=*/true,
+                       /*DetectVirtual=*/false);
+#if defined(__GNUC__) && !defined(__clang__) && defined(__SANITIZE_ADDRESS__)
+#pragma GCC diagnostic pop
+#endif
+    compat::SynthesizingCodeRAII RAII(&getInterp());
+    QualType BaseTy = QualType::getFromOpaquePtr(GetTypeFromScope(Base).data);
+    if (!S.IsDerivedFrom(
+            GetValidSLoc(S),
+            QualType::getFromOpaquePtr(GetTypeFromScope(Derived).data), BaseTy,
+            Paths) ||
+        Paths.isAmbiguous(S.getASTContext().getCanonicalType(BaseTy)))
+      return INTEROP_RETURN(false);
+    return INTEROP_RETURN(llvm::any_of(Paths, [](const CXXBasePath& Path) {
+      return Path.Access == AS_public;
+    }));
+  }
   return INTEROP_RETURN(
       IsTypeDerivedFrom(GetTypeFromScope(Derived), GetTypeFromScope(Base)));
 }

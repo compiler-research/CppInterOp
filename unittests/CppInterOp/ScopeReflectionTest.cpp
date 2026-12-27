@@ -1544,6 +1544,58 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, ScopeReflection_IsSubclass) {
   EXPECT_FALSE(Cpp::IsSubclass(Decls[4], nullptr));
 }
 
+TYPED_TEST(CPPINTEROP_TEST_MODE, ScopeReflection_IsSubclassCheckAccess) {
+  std::vector<Decl*> Decls;
+  std::string code = R"(
+    struct Base {};
+    struct PubDerived : public Base {};
+    struct PrivDerived : private Base {};
+    struct ProtDerived : protected Base {};
+
+    struct V {};
+    struct PrivV : private virtual V {};
+    struct PubV : public virtual V {};
+    struct Diamond : PrivV, PubV {};
+
+    struct L : Base {};
+    struct R : Base {};
+    struct Twice : L, R {};
+
+    template <typename... Ts> struct Tup;
+    template <> struct Tup<> {};
+    template <typename H, typename... Ts>
+    struct Tup<H, Ts...> : private Tup<Ts...> { H head; };
+
+    Tup<double, int> tup2;
+    Tup<int> tup1;
+  )";
+  GetAllTopLevelDecls(code, Decls);
+
+  auto scope_of = [](const char* var) {
+    return Cpp::GetScopeFromType(Cpp::GetVariableType(Cpp::GetNamed(var)));
+  };
+  Cpp::DeclRef Base = Cpp::GetNamed("Base");
+  Cpp::DeclRef PrivDerived = Cpp::GetNamed("PrivDerived");
+  Cpp::DeclRef tup2 = scope_of("tup2");
+  Cpp::DeclRef tup1 = scope_of("tup1");
+
+  EXPECT_TRUE(Cpp::IsSubclass(PrivDerived, Base));
+  EXPECT_TRUE(Cpp::IsSubclass(tup2, tup1));
+
+  EXPECT_TRUE(Cpp::IsSubclass(Cpp::GetNamed("PubDerived"), Base, true));
+  EXPECT_FALSE(Cpp::IsSubclass(PrivDerived, Base, true));
+  EXPECT_FALSE(Cpp::IsSubclass(Cpp::GetNamed("ProtDerived"), Base, true));
+  EXPECT_FALSE(Cpp::IsSubclass(tup2, tup1, true));
+  EXPECT_TRUE(Cpp::IsSubclass(tup2, tup2, true));
+  EXPECT_FALSE(Cpp::IsSubclass(Base, PrivDerived, true));
+  // V is reached privately through PrivV and publicly through PubV.
+  EXPECT_TRUE(
+      Cpp::IsSubclass(Cpp::GetNamed("Diamond"), Cpp::GetNamed("V"), true));
+  // Two Base subobjects: the conversion is ambiguous.
+  EXPECT_TRUE(Cpp::IsSubclass(Cpp::GetNamed("Twice"), Base));
+  EXPECT_FALSE(Cpp::IsSubclass(Cpp::GetNamed("Twice"), Base, true));
+}
+
 TYPED_TEST(CPPINTEROP_TEST_MODE, ScopeReflection_GetBaseClassOffset) {
   std::vector<Decl *> Decls;
 #define Stringify(s) Stringifyx(s)
