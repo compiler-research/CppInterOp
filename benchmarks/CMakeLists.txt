@@ -1,8 +1,8 @@
 add_executable(cppinterop-benchmarks benchmark.cpp)
 
-add_dependencies(cppinterop-benchmarks clangCppInterOp)
+add_dependencies(cppinterop-benchmarks CppInterOp)
 
-target_link_libraries(cppinterop-benchmarks PRIVATE clangCppInterOp)
+target_link_libraries(cppinterop-benchmarks PRIVATE CppInterOp)
 
 set_output_directory(cppinterop-benchmarks
     BINARY_DIR ${CMAKE_CURRENT_BINARY_DIR}
@@ -24,11 +24,7 @@ if (EMSCRIPTEN)
   )
 
   add_custom_command(TARGET cppinterop-benchmarks POST_BUILD
-    COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_FILE:clangCppInterOp> ${CMAKE_CURRENT_BINARY_DIR}
-  )
-
-  add_custom_command(TARGET cppinterop-benchmarks POST_BUILD
-    COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_FILE:clangCppInterOp> ${CMAKE_CURRENT_BINARY_DIR}
+    COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_FILE:CppInterOp> ${CMAKE_CURRENT_BINARY_DIR}
   )
 
   add_custom_target(run-cppinterop-benchmarks
