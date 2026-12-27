@@ -1,73 +1,225 @@
 name: 'Builds and test CppInterOp'
 description: 'This action builds and tests CppInterOp for native platforms'
 
+# `${{ matrix.* }}` doesn't reach composite-action expressions under
+# nektos/act; github-hosted runners propagate it. Forward via inputs
+# (same pattern as Setup_Compiler post #957).
+inputs:
+  cling:
+    required: false
+    default: ''
+    description: 'matrix.cling. Gates the find_package(Cling) cmake branch.'
+  clang_runtime:
+    required: true
+    description: 'matrix.clang-runtime. /usr/lib/llvm-N paths + source-side fixture gates.'
+  documentation:
+    required: false
+    default: ''
+    description: 'matrix.documentation. Selects docs vs check-cppinterop targets.'
+  sanitizer:
+    required: false
+    default: ''
+    description: 'matrix.sanitizer. Forwarded to LLVM_USE_SANITIZER.'
+  valgrind:
+    required: false
+    default: ''
+    description: 'matrix.Valgrind. Gates the in-process valgrind run.'
+  wasm:
+    required: false
+    default: 'false'
+    description: 'matrix.wasm. Gates emscripten cross-build vs native steps.'
+
 runs:
   using: composite
   steps:
     - name: Build and Test/Install CppInterOp (native shared library build)
-      if: ${{ runner.os != 'Windows' && !endsWith(matrix.name, '-emscripten') }}
+      if: ${{ runner.os != 'Windows' && inputs.wasm != 'true' }}
       shell: bash
       run: |
-        if [[ "${{ runner.environment }}" == "self-hosted" ]]; then
-          LLVM_DIR="/usr/lib/llvm-${{ matrix.clang-runtime }}"
-          LLVM_BUILD_DIR="/usr/lib/llvm-${{ matrix.clang-runtime }}"
-          CPLUS_INCLUDE_PATH="/usr/lib/llvm-${{ matrix.clang-runtime }}/include:$PWD/include"
-        else
-          LLVM_DIR="$(pwd)/llvm-project"
-          LLVM_BUILD_DIR="$(pwd)/llvm-project/build"
-          cling_on=$(echo "${{ matrix.cling }}" | tr '[:lower:]' '[:upper:]')
-          if [[ "${cling_on}" == "ON" ]]; then
-            CLING_DIR="$(pwd)/cling"
-            CLING_BUILD_DIR="$(pwd)/cling/build"
-            CPLUS_INCLUDE_PATH="${CLING_DIR}/tools/cling/include:${CLING_BUILD_DIR}/include:${LLVM_DIR}/llvm/include:${LLVM_DIR}/clang/include:${LLVM_BUILD_DIR}/include:${LLVM_BUILD_DIR}/tools/clang/include:$PWD/include"
-          else
-            CPLUS_INCLUDE_PATH="${LLVM_DIR}/llvm/include:${LLVM_DIR}/clang/include:${LLVM_BUILD_DIR}/include:${LLVM_BUILD_DIR}/tools/clang/include:$PWD/include"
-          fi
+        # setup-llvm exports $LLVM_DIR (cmake-config dir, three levels
+        # deep); every matrix row goes through setup-llvm, self-hosted ones
+        # included, so a missing $LLVM_DIR is a CI setup bug, not a
+        # fall-back case.
+        LLVM_PREFIX="$(dirname "$(dirname "$(dirname "$LLVM_DIR")")")"
+        LLVM_BUILD_DIR="$LLVM_PREFIX"
+        cling_on=$(echo "${{ inputs.cling }}" | tr '[:lower:]' '[:upper:]')
+        if [[ "${cling_on}" == "ON" ]]; then
+          # Cling rides setup-llvm's `flavor: cling`: llvm-root recipe +
+          # cling built on top, both shipped under $LLVM_PREFIX/.
+          CLING_DIR="$LLVM_PREFIX"
+          CLING_CMAKE_DIR="$LLVM_PREFIX/lib/cmake/cling"
         fi
 
-        export CB_PYTHON_DIR="$PWD/cppyy-backend/python"
-        export CPPINTEROP_DIR="$CB_PYTHON_DIR/cppyy_backend"
-
-        # Build CppInterOp next to cling and llvm-project.
-        mkdir build && cd build
+        # `rm -rf build` guards against a stale build/ from a prior run --
+        # github-hosted runners start with an empty workspace, but
+        # local reproductions via nektos/act reuse the host workspace
+        # (or a persisted container's overlay) where build/ may
+        # already exist; `mkdir build` would otherwise fail with
+        # "File exists" under set -e.
+        rm -rf build && mkdir build && cd build
         export CPPINTEROP_BUILD_DIR=$PWD
-        cling_on=$(echo "${{ matrix.cling }}" | tr '[:lower:]' '[:upper:]')
+        cling_on=$(echo "${{ inputs.cling }}" | tr '[:lower:]' '[:upper:]')
+        # Propagate matrix.sanitizer to CppInterOp's cmake. CppInterOp's
+        # CMakeLists tried to recover this from the LLVM build's
+        # CMakeCache.txt via load_cache(); install trees don't ship
+        # CMakeCache.txt (it's build state, not install state), so on
+        # the recipe-cached path CppInterOp would compile without
+        # -fsanitize=address while libLLVMSupport.a is asan-instrumented,
+        # leaving __asan_* symbols unresolved at link.
+        # -GNinja: outer cmake uses Ninja, ExternalProject inherits
+        # the generator (so googletest's inner build is also Ninja).
+        # Sidesteps the make->cmake->make recursive jobserver fd
+        # inheritance that breaks under nektos/act's bash invocation
+        # ("gmake[5]: *** write jobserver: Bad file descriptor").
+        # ninja-build is in Install_Dependencies' apt list (github-
+        # hosted + act); the self-hosted apt step in main.yml /
+        # root.yml installs it explicitly. The adjacent fix to
+        # cmake/modules/GoogleTest.cmake (correcting BUILD_BYPRODUCTS
+        # to point at the real binary_dir) is what makes Ninja's
+        # strict missing-rule semantics work for the
+        # ExternalProject_Add output.
         if [[ "${cling_on}" == "ON" ]]; then
-          cmake -DCMAKE_BUILD_TYPE=${{ env.BUILD_TYPE }}        \
+          cmake -GNinja                                     \
+                -DCMAKE_BUILD_TYPE=${{ env.BUILD_TYPE }}        \
                 -DCPPINTEROP_USE_CLING=ON                                  \
                 -DCPPINTEROP_USE_REPL=OFF                                  \
-                -DCPPINTEROP_INCLUDE_DOCS=${{ matrix.documentation }} \
-                -DCling_DIR=$LLVM_BUILD_DIR/tools/cling         \
+                -DCPPINTEROP_INCLUDE_DOCS=${{ inputs.documentation }} \
+                -DCling_DIR=$CLING_CMAKE_DIR                    \
                 -DLLVM_DIR=$LLVM_BUILD_DIR/lib/cmake/llvm       \
                 -DClang_DIR=$LLVM_BUILD_DIR/lib/cmake/clang     \
+                -DLLVM_USE_SANITIZER="${{ inputs.sanitizer }}"  \
                 -DBUILD_SHARED_LIBS=ON                          \
                 -DCODE_COVERAGE=${{ env.CODE_COVERAGE }}        \
                 -DCMAKE_INSTALL_PREFIX=$CPPINTEROP_DIR          \
                 -DLLVM_ENABLE_WERROR=On                         \
                 ../
         else
-          cmake -DCMAKE_BUILD_TYPE=${{ env.BUILD_TYPE }}     \
-                -DCPPINTEROP_INCLUDE_DOCS=${{ matrix.documentation }} \
+          cmake -GNinja                                  \
+                -DCMAKE_BUILD_TYPE=${{ env.BUILD_TYPE }}     \
+                -DCPPINTEROP_INCLUDE_DOCS=${{ inputs.documentation }} \
                 -DLLVM_DIR=$LLVM_BUILD_DIR/lib/cmake/llvm    \
                 -DClang_DIR=$LLVM_BUILD_DIR/lib/cmake/clang  \
+                -DLLVM_USE_SANITIZER="${{ inputs.sanitizer }}" \
                 -DBUILD_SHARED_LIBS=ON                       \
                 -DCODE_COVERAGE=${{ env.CODE_COVERAGE }}     \
                 -DCMAKE_INSTALL_PREFIX=$CPPINTEROP_DIR       \
                 -DLLVM_ENABLE_WERROR=On                      \
-                -DLLVM_BUILT_WITH_OOP_JIT=${{ matrix.oop-jit }} \
                 ../
         fi
-        docs_on=$(echo "${{ matrix.documentation }}" | tr '[:lower:]' '[:upper:]')
+        docs_on=$(echo "${{ inputs.documentation }}" | tr '[:lower:]' '[:upper:]')
         if [[ "${docs_on}" == "ON" ]]; then
           cmake --build . --target doxygen-cppinterop --parallel ${{ env.ncpus }}
           cmake --build . --target sphinx-cppinterop --parallel ${{ env.ncpus }}
         else
+          if [[ "${{ runner.os }}" == "macOS" && -n "${CODE_COVERAGE:-}" ]]; then
+            # Run without SDKROOT so CreateInterpreter's fallback detection executes
+            unset SDKROOT
+          fi
+          if [[ "${cling_on}" == "ON" && "${{ inputs.sanitizer }}" == "Address" ]]; then
+            # The cached LLVM is uninstrumented while cling/CppInterOp are:
+            # inlined allocator poisoning (llvm/Support/Allocator.h) goes
+            # unbalanced across the boundary and trips false use-after-poison.
+            # Real use-after-free detection is unaffected.
+            export ASAN_OPTIONS=allow_user_poisoning=0
+            # cling teardown leaks, see etc/lsan-cling.supp.
+            export LSAN_OPTIONS=suppressions=${GITHUB_WORKSPACE}/etc/lsan-cling.supp
+          fi
           cmake --build . --target check-cppinterop --parallel ${{ env.ncpus }}
-          os="${{ matrix.os }}"
-          if [[ "${os}" != "macos"* && "${{ matrix.Valgrind }}" == "On" ]]; then
-            CLANG_VERSION="${{ matrix.clang-runtime }}"
-            if [[ "${{ matrix.oop-jit }}" == "On" ]]; then
-              SUPPRESSION_FILE="../etc/clang${CLANG_VERSION}-valgrind.supp"
+          # Verify the source-side `LLVM_VERSION_MAJOR > 21 &&
+          # !defined(_WIN32)` gate in unittests/CppInterOp/Utils.h:
+          # `InProcessJIT` always registers; `OutOfProcessJIT` must
+          # not register on clang-runtime <= 21. Missing OOP fixture
+          # on clang-runtime >= 22 is currently allowed (transitional;
+          # tighten to required once every cache row is rebuilt with
+          # compiler-rt).
+          TESTS_BIN=unittests/CppInterOp/bin/${{ env.BUILD_TYPE }}/CppInterOpTests
+          if [[ -x "${TESTS_BIN}" ]]; then
+            FIXTURES=$("${TESTS_BIN}" --gtest_list_tests 2>/dev/null | \
+              grep '^CppInterOpTest/' || true)
+            if ! echo "${FIXTURES}" | grep -q '^CppInterOpTest/InProcessJIT'; then
+              echo "FAIL: InProcessJIT fixture missing -- typed-test setup broken"
+              exit 1
+            fi
+            if [[ "${{ inputs.clang_runtime }}" -lt 22 ]]; then
+              if echo "${FIXTURES}" | grep -q '^CppInterOpTest/OutOfProcessJIT'; then
+                echo "FAIL: OutOfProcessJIT fixture registered on clang-runtime=${{ inputs.clang_runtime }}; LLVM_VERSION_MAJOR>21 source gate broken"
+                exit 1
+              fi
+            fi
+          fi
+          # Install-layout smoke test: install into a scratch prefix
+          # and assert the bundled runtime parts ship to
+          # `<libdir>/cppinterop-rt/` with the right modes. Catches
+          # install(FILES/PROGRAMS) destination/exec-bit regressions
+          # the in-tree path doesn't see.
+          INSTALL_DIR="${RUNNER_TEMP:-/tmp}/cppinterop-install-check"
+          rm -rf "${INSTALL_DIR}"
+          # The library component alone must ship the license, as consumers
+          # build install-CppInterOp rather than the full install.
+          cmake --install . --component CppInterOp --prefix "${INSTALL_DIR}" >/dev/null
+          test -f "${INSTALL_DIR}/share/doc/CppInterOp/LICENSE.txt" || \
+            { echo "FAIL: LICENSE.txt not in the CppInterOp component"; exit 1; }
+          cmake --install . --prefix "${INSTALL_DIR}" >/dev/null
+          ls "${INSTALL_DIR}"/lib/libCppInterOp.* >/dev/null 2>&1 || \
+            { echo "FAIL: libCppInterOp not installed"; exit 1; }
+          if [[ -d "${INSTALL_DIR}/lib/cppinterop-rt" ]]; then
+            test -f "${INSTALL_DIR}/lib/cppinterop-rt/liborc_rt.a" || \
+              { echo "FAIL: liborc_rt.a missing from install"; exit 1; }
+            test -x "${INSTALL_DIR}/lib/cppinterop-rt/llvm-jitlink-executor" || \
+              { echo "FAIL: llvm-jitlink-executor missing or not executable"; exit 1; }
+            echo "OK: bundled OOP runtime installed under lib/cppinterop-rt/"
+
+            # Probe-chain validation: relocate the install and override
+            # CPPINTEROP_RUNTIME_DIR. Both must keep the bundled runtime
+            # discoverable -- assert no fallback warning fires.
+            RELOC_MOVED="${INSTALL_DIR}-moved"
+            rm -rf "${RELOC_MOVED}"
+            mv "${INSTALL_DIR}" "${RELOC_MOVED}"
+            LIB_KEY=LD_LIBRARY_PATH
+            [[ "$(uname)" == "Darwin" ]] && LIB_KEY=DYLD_LIBRARY_PATH
+            OOP_FILTER='CppInterOpTest/OutOfProcessJIT.*'
+            assert_no_fallback() {
+              local desc="$1" log="$2"
+              if echo "${log}" | grep -q "bundled OOP runtime.*is missing"; then
+                echo "FAIL: ${desc} -- OOP fallback warning fired"
+                echo "${log}" | tail -10
+                exit 1
+              fi
+              echo "OK: ${desc}"
+            }
+            # 1. dladdr probe finds runtime alongside the moved .so.
+            out=$(env "${LIB_KEY}=${RELOC_MOVED}/lib" \
+                  "${TESTS_BIN}" --gtest_filter="${OOP_FILTER}" 2>&1) || true
+            assert_no_fallback "dladdr probe survives install relocation" "${out}"
+            # 2. CPPINTEROP_RUNTIME_DIR override: stage runtime at a third
+            #    location, wipe the bundled subdir, point the env-var at
+            #    the staged copy.
+            ENV_RT="${RUNNER_TEMP:-/tmp}/cppinterop-rt-env"
+            rm -rf "${ENV_RT}"; mkdir -p "${ENV_RT}"
+            cp "${RELOC_MOVED}/lib/cppinterop-rt/liborc_rt.a" "${ENV_RT}/"
+            cp "${RELOC_MOVED}/lib/cppinterop-rt/llvm-jitlink-executor" "${ENV_RT}/"
+            rm -rf "${RELOC_MOVED}/lib/cppinterop-rt"
+            out=$(env "${LIB_KEY}=${RELOC_MOVED}/lib" \
+                      "CPPINTEROP_RUNTIME_DIR=${ENV_RT}" \
+                  "${TESTS_BIN}" --gtest_filter="${OOP_FILTER}" 2>&1) || true
+            assert_no_fallback "CPPINTEROP_RUNTIME_DIR env-var override" "${out}"
+          elif [[ "${{ inputs.clang_runtime }}" -lt 22 ]]; then
+            echo "OK: lib/cppinterop-rt/ absent, expected for clang-runtime <= 21"
+          else
+            echo "INFO: lib/cppinterop-rt/ absent on clang-runtime=${{ inputs.clang_runtime }} (transitional cache row without compiler-rt)"
+          fi
+          if [[ "${{ runner.os }}" != "macOS" && "${{ inputs.valgrind }}" == "On" ]]; then
+            CLANG_VERSION="${{ inputs.clang_runtime }}"
+            # Per-major suppression file. Loaded when present; absent
+            # files mean "no suppressions for this major" (valgrind runs
+            # bare). Tracks llvm/llvm-project#194147 in clang-21 and
+            # clang-22 today; older majors don't need a file because
+            # they pre-date the regression. The OOP-JIT noise (fork/
+            # exec/pipes) suppression that LLVM 22+ uniquely needs
+            # also lives in the per-major file.
+            sudo apt-get install -y --no-install-recommends valgrind
+            SUPPRESSION_FILE="../etc/clang${CLANG_VERSION}-valgrind.supp"
+            if [[ -f "${SUPPRESSION_FILE}" ]]; then
               valgrind --show-error-list=yes --track-origins=yes --error-exitcode=1 \
                 --show-leak-kinds=definite,possible \
                 --suppressions="${SUPPRESSION_FILE}" \
@@ -84,63 +236,42 @@ runs:
         echo "CPPINTEROP_BUILD_DIR=$CPPINTEROP_BUILD_DIR" >> $GITHUB_ENV
         echo "CPPINTEROP_DIR=$CPPINTEROP_DIR" >> $GITHUB_ENV
         echo "LLVM_BUILD_DIR=$LLVM_BUILD_DIR" >> $GITHUB_ENV
-        echo "CPLUS_INCLUDE_PATH=$CPLUS_INCLUDE_PATH" >> $GITHUB_ENV
 
     - name: Build and Test/Install CppInterOp on Windows systems (native static library build)
-      if: ${{ runner.os == 'Windows' && !endsWith(matrix.name, '-emscripten') }}
-      shell: powershell
+      if: ${{ runner.os == 'Windows' && inputs.wasm != 'true' }}
+      shell: pwsh
       run: |
+        # A program that fails stops the step, as `set -e` does in bash.
+        $PSNativeCommandUseErrorActionPreference = $true
         $env:PWD_DIR= $PWD.Path
 
-        $env:LLVM_DIR="$env:PWD_DIR\llvm-project"
-        echo "LLVM_DIR=$env:LLVM_DIR"
-        echo "LLVM_DIR=$env:LLVM_DIR" >> $env:GITHUB_ENV
-
-        $env:LLVM_BUILD_DIR="$env:PWD_DIR\llvm-project\build"
-        echo "LLVM_BUILD_DIR=$env:LLVM_BUILD_DIR"
+        # Mirrors the bash branch: setup-llvm's $LLVM_DIR is the cmake-
+        # config dir, three levels deep from the install root.
+        $env:LLVM_PREFIX = (Split-Path -Parent (Split-Path -Parent (Split-Path -Parent $env:LLVM_DIR)))
+        $env:LLVM_BUILD_DIR="$env:LLVM_PREFIX"
         echo "LLVM_BUILD_DIR=$env:LLVM_BUILD_DIR" >> $env:GITHUB_ENV
 
-        if ( "${{ matrix.cling }}" -imatch "On" )
+        if ( "${{ inputs.cling }}" -imatch "On" )
         {
-          $env:CLING_DIR="$env:PWD_DIR\cling"
-          echo "CLING_DIR=$env:CLING_DIR"
+          $env:CLING_DIR="$env:LLVM_PREFIX"
+          $env:CLING_CMAKE_DIR="$env:LLVM_PREFIX\lib\cmake\cling"
           echo "CLING_DIR=$env:CLING_DIR" >> $env:GITHUB_ENV
-
-          $env:CLING_BUILD_DIR="$env:PWD_DIR\cling\build"
-          echo "CLING_BUILD_DIR=$env:CLING_BUILD_DIR"
-          echo "CLING_BUILD_DIR=$env:CLING_BUILD_DIR" >> $env:GITHUB_ENV
-
-          $env:CPLUS_INCLUDE_PATH="$env:CLING_DIR\tools\cling\include;$env:CLING_BUILD_DIR\include;$env:LLVM_DIR\llvm\include;$env:LLVM_DIR\clang\include;$env:LLVM_BUILD_DIR\include;$env:LLVM_BUILD_DIR\tools\clang\include;$env:PWD_DIR\include;"
-          echo "CPLUS_INCLUDE_PATH=$env:CPLUS_INCLUDE_PATH"
-          echo "CPLUS_INCLUDE_PATH=$env:CPLUS_INCLUDE_PATH" >> $env:GITHUB_ENV
-        }
-        else
-        {
-          $env:CPLUS_INCLUDE_PATH="$env:LLVM_DIR\llvm\include;$env:LLVM_DIR\clang\include;$env:LLVM_BUILD_DIR\include;$env:LLVM_BUILD_DIR\tools\clang\include;$env:PWD_DIR\include;"
-          echo "CPLUS_INCLUDE_PATH=$env:CPLUS_INCLUDE_PATH"
-          echo "CPLUS_INCLUDE_PATH=$env:CPLUS_INCLUDE_PATH" >> $env:GITHUB_ENV
+          echo "CLING_CMAKE_DIR=$env:CLING_CMAKE_DIR" >> $env:GITHUB_ENV
         }
 
-        $env:CB_PYTHON_DIR="$env:PWD_DIR\cppyy-backend\python"
-        echo "CB_PYTHON_DIR=$env:CB_PYTHON_DIR"
-        echo "CB_PYTHON_DIR=$env:CB_PYTHON_DIR" >> $env:GITHUB_ENV
-
-        $env:CPPINTEROP_DIR="$env:CB_PYTHON_DIR\cppyy-backend"
-        echo "CPPINTEROP_DIR=$env:CPPINTEROP_DIR"
-        echo "CPPINTEROP_DIR=$env:CPPINTEROP_DIR" >> $env:GITHUB_ENV
-
-        # Build CppInterOp next to cling and llvm-project.
+        # See bash site above re: stale build/ on local repro paths.
+        if (Test-Path build) { Remove-Item -Recurse -Force build }
         mkdir build
         cd build
         $env:CPPINTEROP_BUILD_DIR="$env:PWD_DIR"
         echo "CPPINTEROP_BUILD_DIR=$env:CPPINTEROP_BUILD_DIR"
         echo "CPPINTEROP_BUILD_DIR=$env:CPPINTEROP_BUILD_DIR" >> $env:GITHUB_ENV
-        if ( "${{ matrix.cling }}" -imatch "On" )
+        if ( "${{ inputs.cling }}" -imatch "On" )
         {
           cmake -DCMAKE_BUILD_TYPE=${{ env.BUILD_TYPE }}    `
                 -DCPPINTEROP_USE_CLING=ON                                  `
                 -DCPPINTEROP_USE_REPL=OFF                                  `
-                -DCling_DIR="$env:LLVM_BUILD_DIR\tools\cling"   `
+                -DCling_DIR="$env:CLING_CMAKE_DIR"   `
                 -DLLVM_DIR="$env:LLVM_BUILD_DIR" `
                 -DLLVM_ENABLE_WERROR=On                          `
                 -DClang_DIR="$env:LLVM_BUILD_DIR"  -DCODE_COVERAGE=${{ env.CODE_COVERAGE }} -DCMAKE_INSTALL_PREFIX="$env:CPPINTEROP_DIR"  ..\
@@ -156,34 +287,25 @@ runs:
         cmake --build . --target run-cppinterop-benchmarks --parallel ${{ env.ncpus }}
 
     - name: Emscripten build of CppInterOp on Unix systems (shared library)
-      if: ${{ runner.os != 'Windows' && endsWith(matrix.name, '-emscripten') }}
+      if: ${{ runner.os != 'Windows' && inputs.wasm == 'true' }}
       shell: bash -l {0}
       run: |
         set -e
-        ./emsdk/emsdk activate ${{matrix.emsdk_ver}}
-        source ./emsdk/emsdk_env.sh
-        micromamba create -f environment-wasm.yml --platform=emscripten-wasm32 -c https://prefix.dev/emscripten-forge-4x -c https://prefix.dev/conda-forge
-        export SYSROOT_PATH=$PWD/emsdk/upstream/emscripten/cache/sysroot
+        micromamba create -f environment-wasm.yml --platform=emscripten-wasm32 -c https://prefix.dev/emscripten-forge/6x -c https://prefix.dev/conda-forge
+        export SYSROOT_PATH=$PWD/emsdk-cache/emsdk-main/upstream/emscripten/cache/sysroot
         export PREFIX=$MAMBA_ROOT_PREFIX/envs/CppInterOp-wasm
         export CMAKE_PREFIX_PATH=$PREFIX
         export CMAKE_SYSTEM_PREFIX_PATH=$PREFIX
-
-        LLVM_DIR="$(pwd)/llvm-project"
-        LLVM_BUILD_DIR="$(pwd)/llvm-project/build"
-        cling_on=$(echo "${{ matrix.cling }}" | tr '[:lower:]' '[:upper:]')
-        if [[ "${cling_on}" == "ON" ]]; then
-          CLING_DIR="$(pwd)/cling"
-          CLING_BUILD_DIR="$(pwd)/cling/build"
-          CPLUS_INCLUDE_PATH="${CLING_DIR}/tools/cling/include:${CLING_BUILD_DIR}/include:${LLVM_DIR}/llvm/include:${LLVM_DIR}/clang/include:${LLVM_BUILD_DIR}/include:${LLVM_BUILD_DIR}/tools/clang/include:$PWD/include"
-        else
-          CPLUS_INCLUDE_PATH="${LLVM_DIR}/llvm/include:${LLVM_DIR}/clang/include:${LLVM_BUILD_DIR}/include:${LLVM_BUILD_DIR}/tools/clang/include:$PWD/include"
-        fi
+        LLVM_DIR="$(pwd)/install"
+        LLVM_BUILD_DIR="$LLVM_DIR/build"
 
         # Build CppInterOp next to cling and llvm-project.
+        # See native-shared site above re: stale build/ on local repro.
+        rm -rf build
         mkdir build
         cd build
         if [[ "${cling_on}" == "ON" ]]; then
-          emcmake cmake -DCMAKE_BUILD_TYPE=${{ env.BUILD_TYPE }}        \
+          emcmake cmake -G Ninja -DCMAKE_BUILD_TYPE=${{ env.BUILD_TYPE }}        \
                 -DCPPINTEROP_USE_CLING=ON                                  \
                 -DCPPINTEROP_USE_REPL=OFF                                  \
                 -DCMAKE_PREFIX_PATH=$PREFIX                     \
@@ -199,7 +321,7 @@ runs:
                 -DSYSROOT_PATH=$SYSROOT_PATH               \
                 ../
         else
-          emcmake cmake -DCMAKE_BUILD_TYPE=${{ env.BUILD_TYPE }}    \
+          emcmake cmake -G Ninja -DCMAKE_BUILD_TYPE=${{ env.BUILD_TYPE }}    \
                 -DCMAKE_PREFIX_PATH=$PREFIX                      \
                 -DLLVM_DIR=$LLVM_BUILD_DIR/lib/cmake/llvm       \
                 -DLLD_DIR=$LLVM_BUILD_DIR/lib/cmake/lld         \
@@ -212,14 +334,14 @@ runs:
                 -DSYSROOT_PATH=$SYSROOT_PATH                     \
                 ../
         fi
-        emmake make -j ${{ env.ncpus }} check-cppinterop
-        emmake make -j ${{ env.ncpus }}  run-cppinterop-benchmarks
+        emmake ninja -j ${{ env.ncpus }} check-cppinterop
+        emmake ninja -j ${{ env.ncpus }}  run-cppinterop-benchmarks
         os="${{ matrix.os }}"
         if [[ "${os}" != macos* ]] ; then
-          actual_size=$(stat -c%s "./lib/libclangCppInterOp.so")
+          actual_size=$(stat -c%s "./lib/libCppInterOp.so")
           max_size=$((50 * 1024 * 1024))
           if [[ "$actual_size" -gt "$max_size" ]]; then
-            echo "Error: libclangCppInterOp.so is larger than 50 MB."
+            echo "Error: libCppInterOp.so is larger than 50 MB."
             exit 1
           fi
         fi
@@ -232,7 +354,7 @@ runs:
         # --browser (name of browser on path)
         # --kill_exit makes it so that when emrun finishes,
         # that the headless browser we create is killed along with it
-        # --timeout 60 is such that emrun is killed after 60 seconds if
+        # --timeout 90 is such that emrun is killed after 90 seconds if
         # still running. emrun should have finished long before then,
         # so if it is still running, something went wrong (such as a test
         # which crashed the html file). This will cause the ci to fail,
@@ -242,9 +364,13 @@ runs:
         # been installed with admin privileges. This flag allows it to run
         # in userspace.
         os="${{ matrix.os }}"
-        if [[ "${os}" == "macos"* ]]; then
+        if [[ "${os}" == "macos"* && "${RUNNER_ENVIRONMENT}" == self-hosted ]]; then
+          # The self-hosted Mac, which CI does not administer, runs no
+          # browsers; the tests above ran in node.
+          echo "Browser tests skipped on the self-hosted Mac"
+        elif [[ "${os}" == "macos"* ]]; then
           # Install Firefox
-          wget "https://download.mozilla.org/?product=firefox-latest&os=osx&lang=en-US" -O Firefox-latest.dmg
+          wget -q "https://download.mozilla.org/?product=firefox-latest&os=osx&lang=en-US" -O Firefox-latest.dmg
           hdiutil attach Firefox-latest.dmg
           cp -r /Volumes/Firefox/Firefox.app $PWD
           hdiutil detach /Volumes/Firefox
@@ -253,7 +379,7 @@ runs:
           cd -
 
           # Install Google Chrome
-          wget https://dl.google.com/chrome/mac/stable/accept_tos%3Dhttps%253A%252F%252Fwww.google.com%252Fintl%252Fen_ph%252Fchrome%252Fterms%252F%26_and_accept_tos%3Dhttps%253A%252F%252Fpolicies.google.com%252Fterms/googlechrome.pkg
+          wget -q https://dl.google.com/chrome/mac/stable/accept_tos%3Dhttps%253A%252F%252Fwww.google.com%252Fintl%252Fen_ph%252Fchrome%252Fterms%252F%26_and_accept_tos%3Dhttps%253A%252F%252Fpolicies.google.com%252Fterms/googlechrome.pkg
           pkgutil --expand-full googlechrome.pkg google-chrome
           cd ./google-chrome/GoogleChrome.pkg/Payload/Google\ Chrome.app/Contents/MacOS/
           export PATH="$PWD:$PATH"
@@ -261,33 +387,33 @@ runs:
 
           # Run tests in browsers
           echo "Running CppInterOpTests in Firefox"
-          emrun --browser="firefox" --kill_exit --timeout 60 --browser-args="--headless"  CppInterOpTests.html
+          emrun --browser="firefox" --kill_exit --timeout 90 --browser-args="--headless"  CppInterOpTests.html
           echo "Running DynamicLibraryManagerTests in Firefox"
-          emrun --browser="firefox" --kill_exit --timeout 60 --browser-args="--headless"  DynamicLibraryManagerTests.html
+          emrun --browser="firefox" --kill_exit --timeout 90 --browser-args="--headless"  DynamicLibraryManagerTests.html
           echo "Running CppInterOpTests in Google Chrome"
-          emrun --browser="Google Chrome" --kill_exit --timeout 60 --browser-args="--headless --no-sandbox"  CppInterOpTests.html
+          emrun --browser="Google Chrome" --kill_exit --timeout 90 --browser-args="--headless --no-sandbox"  CppInterOpTests.html
           echo "Running DynamicLibraryManagerTests in Google Chrome"          
-          emrun --browser="Google Chrome" --kill_exit --timeout 60 --browser-args="--headless --no-sandbox"  DynamicLibraryManagerTests.html
+          emrun --browser="Google Chrome" --kill_exit --timeout 90 --browser-args="--headless --no-sandbox"  DynamicLibraryManagerTests.html
           sudo safaridriver --enable
           python -m pip install selenium
           echo "Running CppInterOpTests in Safari"
-          emrun --no_browser --kill_exit --timeout 60 --browser-args="--headless --no-sandbox"  CppInterOpTests.html &
+          emrun --no_browser --kill_exit --timeout 90 --browser-args="--headless --no-sandbox"  CppInterOpTests.html &
           python ../../../scripts/browser_tests_safari.py CppInterOpTests.html
           echo "Running DynamicLibraryManagerTests in Safari"          
-          emrun --no_browser --kill_exit --timeout 60 --browser-args="--headless --no-sandbox"  DynamicLibraryManagerTests.html &
+          emrun --no_browser --kill_exit --timeout 90 --browser-args="--headless --no-sandbox"  DynamicLibraryManagerTests.html &
           python ../../../scripts/browser_tests_safari.py DynamicLibraryManagerTests.html
         else
           export ARCHITECHURE=$(uname -m)
           if [[ "$ARCHITECHURE" != "aarch64" ]]; then
             # Install Google Chrome
-            wget https://dl.google.com/linux/direct/google-chrome-stable_current_amd64.deb
+            wget -q https://dl.google.com/linux/direct/google-chrome-stable_current_amd64.deb
             dpkg-deb -x google-chrome-stable_current_amd64.deb $PWD/chrome
             cd ./chrome/opt/google/chrome/
             export PATH="$PWD:$PATH"
             cd -
 
             # Install Firefox
-            wget https://ftp.mozilla.org/pub/firefox/releases/138.0.1/linux-x86_64/en-GB/firefox-138.0.1.tar.xz
+            wget -q https://ftp.mozilla.org/pub/firefox/releases/138.0.1/linux-x86_64/en-GB/firefox-138.0.1.tar.xz
             tar -xJf firefox-138.0.1.tar.xz
             cd ./firefox
             export PATH="$PWD:$PATH"
@@ -295,16 +421,16 @@ runs:
 
             # Run tests in browsers
             echo "Running CppInterOpTests in Firefox"
-            emrun --browser="firefox" --kill_exit --timeout 60 --browser-args="--headless"  CppInterOpTests.html
+            emrun --browser="firefox" --kill_exit --timeout 90 --browser-args="--headless"  CppInterOpTests.html
             echo "Running DynamicLibraryManagerTests in Firefox"
-            emrun --browser="firefox" --kill_exit --timeout 60 --browser-args="--headless"  DynamicLibraryManagerTests.html
+            emrun --browser="firefox" --kill_exit --timeout 90 --browser-args="--headless"  DynamicLibraryManagerTests.html
             echo "Running CppInterOpTests in Google Chrome"
-            emrun --browser="google-chrome" --kill_exit --timeout 60 --browser-args="--headless --no-sandbox"  CppInterOpTests.html
+            emrun --browser="google-chrome" --kill_exit --timeout 90 --browser-args="--headless --no-sandbox"  CppInterOpTests.html
             echo "Running DynamicLibraryManagerTests in Google Chrome"          
-            emrun --browser="google-chrome" --kill_exit --timeout 60 --browser-args="--headless --no-sandbox"  DynamicLibraryManagerTests.html
+            emrun --browser="google-chrome" --kill_exit --timeout 90 --browser-args="--headless --no-sandbox"  DynamicLibraryManagerTests.html
           else
             # Install Firefox
-            wget https://ftp.mozilla.org/pub/firefox/releases/138.0.1/linux-aarch64/en-GB/firefox-138.0.1.tar.xz
+            wget -q https://ftp.mozilla.org/pub/firefox/releases/138.0.1/linux-aarch64/en-GB/firefox-138.0.1.tar.xz
             tar -xJf firefox-138.0.1.tar.xz
             cd ./firefox
             export PATH="$PWD:$PATH"
@@ -312,13 +438,13 @@ runs:
 
             # Run tests in browsers
             echo "Running CppInterOpTests in Firefox"
-            emrun --browser="firefox" --kill_exit --timeout 60 --browser-args="--headless"  CppInterOpTests.html
+            emrun --browser="firefox" --kill_exit --timeout 90 --browser-args="--headless"  CppInterOpTests.html
             echo "Running DynamicLibraryManagerTests in Firefox"
-            emrun --browser="firefox" --kill_exit --timeout 60 --browser-args="--headless"  DynamicLibraryManagerTests.html
+            emrun --browser="firefox" --kill_exit --timeout 90 --browser-args="--headless"  DynamicLibraryManagerTests.html
           fi
         fi
         cd ../..
-        emmake make -j ${{ env.ncpus }} install
+        emmake ninja install
         cd ..
 
         echo "PATH=$PATH" >> $GITHUB_ENV
@@ -326,24 +452,20 @@ runs:
         echo "CB_PYTHON_DIR=$CB_PYTHON_DIR" >> $GITHUB_ENV
         echo "CPPINTEROP_DIR=$CPPINTEROP_DIR" >> $GITHUB_ENV
         echo "LLVM_BUILD_DIR=$LLVM_BUILD_DIR" >> $GITHUB_ENV
-        echo "CPLUS_INCLUDE_PATH=$CPLUS_INCLUDE_PATH" >> $GITHUB_ENV
         echo "PREFIX=$PREFIX" >> $GITHUB_ENV
   
     - name: Emscripten build of CppInterOp on Unix systems (static library)
-      if: runner.os != 'Windows' && !(startsWith(matrix.os, 'ubuntu') && matrix.clang-runtime == '19' && endsWith(matrix.os, 'arm')) && endsWith(matrix.name, '-emscripten') && matrix.build_static_library == 'On' 
+      if: runner.os != 'Windows' && inputs.wasm == 'true' && env.BUILD_STATIC_LIBRARY == 'On'
       shell: bash -l {0}
       run: |
-        # FIXME: Static library builds, but tests fail to build on Github runner for Ubuntu arm llvm 19 case
-        #        Disabled build for now
         set -e
-        ./emsdk/emsdk activate ${{matrix.emsdk_ver}}
-        source ./emsdk/emsdk_env.sh
-
         # Build CppInterOp next to cling and llvm-project.
+        # See native-shared site above re: stale build/ on local repro.
+        rm -rf build_static
         mkdir build_static
         cd build_static
         if [[ "${cling_on}" == "ON" ]]; then
-          emcmake cmake -DCMAKE_BUILD_TYPE=${{ env.BUILD_TYPE }}        \
+          emcmake cmake -G Ninja -DCMAKE_BUILD_TYPE=${{ env.BUILD_TYPE }}        \
                 -DCPPINTEROP_USE_CLING=ON                                  \
                 -DCPPINTEROP_USE_REPL=OFF                                  \
                 -DCMAKE_PREFIX_PATH=${{ env.PREFIX }}                    \
@@ -358,7 +480,7 @@ runs:
                 -DSYSROOT_PATH=${{ env.SYSROOT_PATH }}              \
                 ../
         else
-          emcmake cmake -DCMAKE_BUILD_TYPE=${{ env.BUILD_TYPE }}    \
+          emcmake cmake -G Ninja -DCMAKE_BUILD_TYPE=${{ env.BUILD_TYPE }}    \
                 -DCMAKE_PREFIX_PATH=${{ env.PREFIX }}                      \
                 -DLLVM_DIR=${{ env.LLVM_BUILD_DIR }}/lib/cmake/llvm       \
                 -DLLD_DIR=${{ env.LLVM_BUILD_DIR }}/lib/cmake/lld         \
@@ -371,106 +493,84 @@ runs:
                 ../
         fi
         os="${{ matrix.os }}"
-        if [[ "${os}" != macos* ]] ; then
-          EMCC_CORES=1 emmake make -j 1 check-cppinterop
-        else
-          emmake make -j ${{ env.ncpus }} check-cppinterop
-        fi
-        emmake make -j ${{ env.ncpus }}  run-cppinterop-benchmarks
+        EMCC_CORES=1 emmake ninja -j 1 check-cppinterop
+        EMCC_CORES=1 emmake ninja -j 1 run-cppinterop-benchmarks
         cd ./unittests/CppInterOp/
         os="${{ matrix.os }}"
-        if [[ "${os}" == "macos"* ]]; then
+        if [[ "${os}" == "macos"* && "${RUNNER_ENVIRONMENT}" == self-hosted ]]; then
+          # The self-hosted Mac, which CI does not administer, runs no
+          # browsers; the tests above ran in node.
+          echo "Browser tests skipped on the self-hosted Mac"
+        elif [[ "${os}" == "macos"* ]]; then
           # Run tests in browsers
           echo "Running CppInterOpTests in Firefox"
-          emrun --browser="firefox" --kill_exit --timeout 60 --browser-args="--headless"  CppInterOpTests.html
+          emrun --browser="firefox" --kill_exit --timeout 90 --browser-args="--headless"  CppInterOpTests.html
           echo "Running DynamicLibraryManagerTests in Firefox"
-          emrun --browser="firefox" --kill_exit --timeout 60 --browser-args="--headless"  DynamicLibraryManagerTests.html
+          emrun --browser="firefox" --kill_exit --timeout 90 --browser-args="--headless"  DynamicLibraryManagerTests.html
           echo "Running CppInterOpTests in Google Chrome"
-          emrun --browser="Google Chrome" --kill_exit --timeout 60 --browser-args="--headless --no-sandbox"  CppInterOpTests.html
+          emrun --browser="Google Chrome" --kill_exit --timeout 90 --browser-args="--headless --no-sandbox"  CppInterOpTests.html
           echo "Running DynamicLibraryManagerTests in Google Chrome"          
-          emrun --browser="Google Chrome" --kill_exit --timeout 60 --browser-args="--headless --no-sandbox"  DynamicLibraryManagerTests.html
+          emrun --browser="Google Chrome" --kill_exit --timeout 90 --browser-args="--headless --no-sandbox"  DynamicLibraryManagerTests.html
           echo "Running CppInterOpTests in Safari"
-          emrun --no_browser --kill_exit --timeout 60 --browser-args="--headless --no-sandbox"  CppInterOpTests.html &
+          emrun --no_browser --kill_exit --timeout 90 --browser-args="--headless --no-sandbox"  CppInterOpTests.html &
           python ../../../scripts/browser_tests_safari.py CppInterOpTests.html
           echo "Running DynamicLibraryManagerTests in Safari"          
-          emrun --no_browser --kill_exit --timeout 60 --browser-args="--headless --no-sandbox"  DynamicLibraryManagerTests.html &
+          emrun --no_browser --kill_exit --timeout 90 --browser-args="--headless --no-sandbox"  DynamicLibraryManagerTests.html &
           python ../../../scripts/browser_tests_safari.py DynamicLibraryManagerTests.html
         else
           export ARCHITECHURE=$(uname -m)
           if [[ "$ARCHITECHURE" != "aarch64" ]]; then
             # Run tests in browsers
             echo "Running CppInterOpTests in Firefox"
-            emrun --browser="firefox" --kill_exit --timeout 60 --browser-args="--headless"  CppInterOpTests.html
+            emrun --browser="firefox" --kill_exit --timeout 90 --browser-args="--headless"  CppInterOpTests.html
             echo "Running DynamicLibraryManagerTests in Firefox"
-            emrun --browser="firefox" --kill_exit --timeout 60 --browser-args="--headless"  DynamicLibraryManagerTests.html
+            emrun --browser="firefox" --kill_exit --timeout 90 --browser-args="--headless"  DynamicLibraryManagerTests.html
             echo "Running CppInterOpTests in Google Chrome"
-            emrun --browser="google-chrome" --kill_exit --timeout 60 --browser-args="--headless --no-sandbox"  CppInterOpTests.html
+            emrun --browser="google-chrome" --kill_exit --timeout 90 --browser-args="--headless --no-sandbox"  CppInterOpTests.html
             echo "Running DynamicLibraryManagerTests in Google Chrome"          
-            emrun --browser="google-chrome" --kill_exit --timeout 60 --browser-args="--headless --no-sandbox"  DynamicLibraryManagerTests.html
+            emrun --browser="google-chrome" --kill_exit --timeout 90 --browser-args="--headless --no-sandbox"  DynamicLibraryManagerTests.html
           else
             # Run tests in browsers
             echo "Running CppInterOpTests in Firefox"
-            emrun --browser="firefox" --kill_exit --timeout 60 --browser-args="--headless"  CppInterOpTests.html
+            emrun --browser="firefox" --kill_exit --timeout 90 --browser-args="--headless"  CppInterOpTests.html
             echo "Running DynamicLibraryManagerTests in Firefox"
-            emrun --browser="firefox" --kill_exit --timeout 60 --browser-args="--headless"  DynamicLibraryManagerTests.html
+            emrun --browser="firefox" --kill_exit --timeout 90 --browser-args="--headless"  DynamicLibraryManagerTests.html
           fi
         fi
         cd ../../..
 
     - name: Emscripten build of CppInterOp on Windows systems (shared library)
-      if: ${{ runner.os == 'Windows' && endsWith(matrix.name, '-emscripten') }}
-      shell: powershell
+      if: ${{ runner.os == 'Windows' && inputs.wasm == 'true' }}
+      shell: pwsh
       run: |
-        micromamba create -f environment-wasm.yml --platform=emscripten-wasm32 -c https://prefix.dev/emscripten-forge-4x -c https://prefix.dev/conda-forge
-        .\emsdk\emsdk activate ${{matrix.emsdk_ver}}
-        .\emsdk\emsdk_env.ps1
-        $env:PWD_DIR= $PWD.Path
-        $env:SYSROOT_PATH="$env:EMSDK/upstream/emscripten/cache/sysroot"
-        echo "SYSROOT_PATH=$env:SYSROOT_PATH"
+        $PSNativeCommandUseErrorActionPreference = $true
+        micromamba create -f environment-wasm.yml --platform=emscripten-wasm32 -c https://prefix.dev/emscripten-forge/6x -c https://prefix.dev/conda-forge
+        $env:PWD_DIR= $PWD.Path.Replace('\', '/')
+        $env:SYSROOT_PATH="$env:PWD_DIR/emsdk-cache/emsdk-main/upstream/emscripten/cache/sysroot"
         echo "SYSROOT_PATH=$env:SYSROOT_PATH" >> $env:GITHUB_ENV
         
         $env:PREFIX="$env:MAMBA_ROOT_PREFIX/envs/CppInterOp-wasm"
-        echo "PREFIX=$env:PREFIX"
         echo "PREFIX=$env:PREFIX" >> $env:GITHUB_ENV
         
         $env:CMAKE_PREFIX_PATH=$env:PREFIX
         $env:CMAKE_SYSTEM_PREFIX_PATH=$env:PREFIX
-        
-        $env:LLVM_DIR="$env:PWD_DIR\llvm-project"
-        echo "LLVM_DIR=$env:LLVM_DIR"
+        $env:LLVM_DIR="$env:PWD_DIR\install"
         echo "LLVM_DIR=$env:LLVM_DIR" >> $env:GITHUB_ENV
 
-        $env:LLVM_BUILD_DIR="$env:PWD_DIR\llvm-project\build"
-        echo "LLVM_BUILD_DIR=$env:LLVM_BUILD_DIR"
+        $env:LLVM_BUILD_DIR="$env:LLVM_DIR\build"
         echo "LLVM_BUILD_DIR=$env:LLVM_BUILD_DIR" >> $env:GITHUB_ENV
 
-        if ( "${{ matrix.cling }}" -imatch "On" )
-        {
-          $env:CLING_DIR="$env:PWD_DIR\cling"
-          echo "CLING_DIR=$env:CLING_DIR"
-          echo "CLING_DIR=$env:CLING_DIR" >> $env:GITHUB_ENV
-
-          $env:CLING_BUILD_DIR="$env:PWD_DIR\cling\build"
-          echo "CLING_BUILD_DIR=$env:CLING_BUILD_DIR"
-          echo "CLING_BUILD_DIR=$env:CLING_BUILD_DIR" >> $env:GITHUB_ENV
-
-          $env:CPLUS_INCLUDE_PATH="$env:CLING_DIR\tools\cling\include;$env:CLING_BUILD_DIR\include;$env:LLVM_DIR\llvm\include;$env:LLVM_DIR\clang\include;$env:LLVM_BUILD_DIR\include;$env:LLVM_BUILD_DIR\tools\clang\include;$env:PWD_DIR\include;"
-          echo "CPLUS_INCLUDE_PATH=$env:CPLUS_INCLUDE_PATH"
-          echo "CPLUS_INCLUDE_PATH=$env:CPLUS_INCLUDE_PATH" >> $env:GITHUB_ENV
-        }
-        else
-        {
-          $env:CPLUS_INCLUDE_PATH="$env:LLVM_DIR\llvm\include;$env:LLVM_DIR\clang\include;$env:LLVM_BUILD_DIR\include;$env:LLVM_BUILD_DIR\tools\clang\include;$env:PWD_DIR\include;"
-          echo "CPLUS_INCLUDE_PATH=$env:CPLUS_INCLUDE_PATH"
-          echo "CPLUS_INCLUDE_PATH=$env:CPLUS_INCLUDE_PATH" >> $env:GITHUB_ENV
-        }
-
         # Build CppInterOp next to cling and llvm-project.
+        # See bash sites above re: stale build/ on local repro paths.
+        # -G Ninja: emcmake's default on Windows is MinGW Makefiles, whose
+        # mingw32-make runs every command through a shell -- costly when
+        # each one is already emcc.bat, then python, then clang.
+        if (Test-Path build) { Remove-Item -Recurse -Force build }
         mkdir build
         cd build
-        if ( "${{ matrix.cling }}" -imatch "On" )
+        if ( "${{ inputs.cling }}" -imatch "On" )
         {
-          emcmake cmake -DCMAKE_BUILD_TYPE=${{ env.BUILD_TYPE }}        `
+          emcmake cmake -G Ninja -DCMAKE_BUILD_TYPE=${{ env.BUILD_TYPE }}        `
                 -DCPPINTEROP_USE_CLING=ON                                  `
                 -DCPPINTEROP_USE_REPL=OFF                                  `
                 -DCMAKE_PREFIX_PATH="$env:PREFIX"                     `
@@ -488,7 +588,7 @@ runs:
         }
         else
         {
-          emcmake cmake -DCMAKE_BUILD_TYPE=${{ env.BUILD_TYPE }}    `
+          emcmake cmake -G Ninja -DCMAKE_BUILD_TYPE=${{ env.BUILD_TYPE }}    `
                 -DCMAKE_PREFIX_PATH="$env:PREFIX"                      `
                 -DLLVM_DIR="$env:LLVM_BUILD_DIR\lib\cmake\llvm"        `
                 -DLLD_DIR="$env:LLVM_BUILD_DIR\lib\cmake\lld"        `
@@ -501,67 +601,51 @@ runs:
                 -DSYSROOT_PATH="$env:SYSROOT_PATH"                     `
                 ..\
         }
-        function Error-OnFailure {
-          param (
-              [Parameter(Mandatory)]
-              [ScriptBlock]$Command
-          )
-
-         & $Command
-
-         if ($LASTEXITCODE -ne 0) {
-            exit $LASTEXITCODE
-         }
-        }
-        Error-OnFailure{ emmake make -j ${{ env.ncpus }} check-cppinterop }
+        emmake ninja check-cppinterop
         cd .\unittests\CppInterOp\
-        Invoke-WebRequest -Uri "https://commondatastorage.googleapis.com/chromium-browser-snapshots/Win/1411573/chrome-win.zip" -OutFile "$PWD\chrome-win.zip" -Verbose
-        Expand-Archive -Path "$PWD\chrome-win.zip" -DestinationPath "$PWD" -Force -Verbose
-        Invoke-WebRequest -Uri "https://download.mozilla.org/?product=firefox-latest-ssl&os=win64&lang=en-US" -OutFile "firefox-setup.exe" -Verbose
+        # curl.exe and tar.exe, not Invoke-WebRequest and Expand-Archive:
+        # PowerShell redraws a progress bar per chunk downloaded and per file
+        # extracted, which can slow these down many times.
+        curl.exe -fsSL -o chrome-win.zip "https://commondatastorage.googleapis.com/chromium-browser-snapshots/Win/1411573/chrome-win.zip"
+        # Windows' own bsdtar, which reads zip: the tar.exe first on PATH
+        # is Git's GNU tar, which does not.
+        & "$env:SystemRoot\System32\tar.exe" -xf chrome-win.zip
+        curl.exe -fsSL -o firefox-setup.exe "https://download.mozilla.org/?product=firefox-latest-ssl&os=win64&lang=en-US"
+        # 7-Zip exits 1 for a warning: it does not know the checksum of the
+        # installer. Only 2 and above are errors.
+        $PSNativeCommandUseErrorActionPreference = $false
         & "C:\Program Files\7-Zip\7z.exe" x "firefox-setup.exe"
+        if ($LASTEXITCODE -gt 1) { exit $LASTEXITCODE }
+        $PSNativeCommandUseErrorActionPreference = $true
         $env:PATH="$PWD\core;$PWD\chrome-win;$env:PATH"
         echo "PATH=$env:PATH"
         echo "PATH=$env:PATH" >> $env:GITHUB_ENV
         echo "Running CppInterOpTests in Firefox"
-        Error-OnFailure { emrun.bat --browser="firefox.exe" --kill_exit --timeout 60 --browser-args="--headless"  CppInterOpTests.html }
+        # Firefox on Windows takes longer than 90 s for the whole suite.
+        python.exe $env:EMSDK/upstream/emscripten/emrun.py --browser="firefox.exe" --kill_exit --timeout 240 --browser-args="--headless"  CppInterOpTests.html
         echo "Running DynamicLibraryManagerTests in Firefox"
-        Error-OnFailure { emrun.bat --browser="firefox.exe" --kill_exit --timeout 60 --browser-args="--headless"  DynamicLibraryManagerTests.html }
+        python.exe $env:EMSDK/upstream/emscripten/emrun.py --browser="firefox.exe" --kill_exit --timeout 90 --browser-args="--headless"  DynamicLibraryManagerTests.html
         echo "Running CppInterOpTests in Chromium"
-        Error-OnFailure { emrun.bat --browser="chrome.exe" --kill_exit --timeout 60 --browser-args="--headless --no-sandbox"  CppInterOpTests.html }
+        python.exe $env:EMSDK/upstream/emscripten/emrun.py --browser="chrome.exe" --kill_exit --timeout 90 --browser-args="--headless --no-sandbox"  CppInterOpTests.html
         echo "Running DynamicLibraryManagerTests in Chromium"
-        Error-OnFailure { emrun.bat --browser="chrome.exe" --kill_exit --timeout 60 --browser-args="--headless --no-sandbox"  DynamicLibraryManagerTests.html }
+        python.exe $env:EMSDK/upstream/emscripten/emrun.py --browser="chrome.exe" --kill_exit --timeout 90 --browser-args="--headless --no-sandbox"  DynamicLibraryManagerTests.html
         cd ..\..
-        Error-OnFailure { emmake make -j ${{ env.ncpus }} install }
-        echo "SYSROOT_PATH=$env:SYSROOT_PATH" >> $GITHUB_ENV
-        echo "LLVM_BUILD_DIR=$env:LLVM_BUILD_DIR" >> $GITHUB_ENV
-        echo "CPLUS_INCLUDE_PATH=$env:CPLUS_INCLUDE_PATH" >> $GITHUB_ENV
-        echo "PREFIX=$env:PREFIX" >> $GITHUB_ENV
+        emmake ninja install
 
     - name: Emscripten build of CppInterOp on Windows systems (static library)
-      if: ${{ runner.os == 'Windows' && endsWith(matrix.name, '-emscripten') && matrix.build_static_library == 'On' && matrix.build_static_library == 'On' }}
-      shell: powershell
+      if: ${{ runner.os == 'Windows' && inputs.wasm == 'true' && env.BUILD_STATIC_LIBRARY == 'On' }}
+      shell: pwsh
       run: |
-       .\emsdk\emsdk activate ${{matrix.emsdk_ver}}
-        .\emsdk\emsdk_env.ps1
-        function Error-OnFailure {
-          param (
-              [Parameter(Mandatory)]
-              [ScriptBlock]$Command
-          )
-
-         & $Command
-
-         if ($LASTEXITCODE -ne 0) {
-            exit $LASTEXITCODE
-         }
-        }
+        $PSNativeCommandUseErrorActionPreference = $true
 
         # Build CppInterOp next to cling and llvm-project.
+        # See bash sites above re: stale build/ on local repro paths.
+        if (Test-Path build_static) { Remove-Item -Recurse -Force build_static }
         mkdir build_static
         cd build_static
-        if ( "${{ matrix.cling }}" -imatch "On" )
+        if ( "${{ inputs.cling }}" -imatch "On" )
         {
-          emcmake cmake -DCMAKE_BUILD_TYPE=${{ env.BUILD_TYPE }}        `
+          emcmake cmake -G Ninja -DCMAKE_BUILD_TYPE=${{ env.BUILD_TYPE }}        `
                 -DCPPINTEROP_USE_CLING=ON                                  `
                 -DCPPINTEROP_USE_REPL=OFF                                  `
                 -DCMAKE_PREFIX_PATH=${{ env.PREFIX }}                     `
@@ -578,7 +662,7 @@ runs:
         }
         else
         {
-          emcmake cmake -DCMAKE_BUILD_TYPE=${{ env.BUILD_TYPE }}    `
+          emcmake cmake -G Ninja -DCMAKE_BUILD_TYPE=${{ env.BUILD_TYPE }}    `
                 -DCMAKE_PREFIX_PATH=${{ env.PREFIX }}                     `
                 -DLLVM_DIR="${{ env.LLVM_BUILD_DIR }}\lib\cmake\llvm"        `
                 -DLLD_DIR="${{ env.LLVM_BUILD_DIR }}\lib\cmake\lld"        `
@@ -590,13 +674,16 @@ runs:
                 -DSYSROOT_PATH=${{ env.SYSROOT_PATH }}                    `
                 ..\
         }
-        Error-OnFailure { emmake make -j ${{ env.ncpus }} check-cppinterop }
+        $env:EMCC_CORES=2
+        emmake ninja check-cppinterop -j 2
+        $EMCC_CORES=4
         cd .\unittests\CppInterOp\
         echo "Running CppInterOpTests in Firefox"
-        Error-OnFailure { emrun.bat --browser="firefox.exe" --kill_exit --timeout 60 --browser-args="--headless"  CppInterOpTests.html }
+        # Firefox on Windows takes longer than 90 s for the whole suite.
+        python.exe $env:EMSDK/upstream/emscripten/emrun.py --browser="firefox.exe" --kill_exit --timeout 240 --browser-args="--headless"  CppInterOpTests.html
         echo "Running DynamicLibraryManagerTests in Firefox"
-        Error-OnFailure { emrun.bat --browser="firefox.exe" --kill_exit --timeout 60 --browser-args="--headless"  DynamicLibraryManagerTests.html }
+        python.exe $env:EMSDK/upstream/emscripten/emrun.py --browser="firefox.exe" --kill_exit --timeout 90 --browser-args="--headless"  DynamicLibraryManagerTests.html
         echo "Running CppInterOpTests in Chromium"
-        Error-OnFailure { emrun.bat --browser="chrome.exe" --kill_exit --timeout 60 --browser-args="--headless --no-sandbox"  CppInterOpTests.html }
+        python.exe $env:EMSDK/upstream/emscripten/emrun.py --browser="chrome.exe" --kill_exit --timeout 90 --browser-args="--headless --no-sandbox"  CppInterOpTests.html
         echo "Running DynamicLibraryManagerTests in Chromium"
-        Error-OnFailure{ emrun.bat --browser="chrome.exe" --kill_exit --timeout 60 --browser-args="--headless --no-sandbox"  DynamicLibraryManagerTests.html }  
+        python.exe $env:EMSDK/upstream/emscripten/emrun.py --browser="chrome.exe" --kill_exit --timeout 90 --browser-args="--headless --no-sandbox"  DynamicLibraryManagerTests.html

@@ -34,11 +34,11 @@ library
  Setup Clang-REPL
 ******************
 
-Clone the 21.x release of the LLVM project repository.
+Clone the 22.x release of the LLVM project repository.
 
 .. code:: bash
 
-   git clone --depth=1 --branch release/21.x https://github.com/llvm/llvm-project.git
+   git clone --depth=1 --branch release/22.x https://github.com/llvm/llvm-project.git
    cd llvm-project
 
 If you want to have out-of-process JIT execution enabled in CppInterOp, then apply this patch on Linux-x86_64 and MacOS arm64 environment.
@@ -292,7 +292,11 @@ commands on Linux and MacOS
 
 .. note::
 
-   Do make sure to pass ``DLLVM_BUILT_WITH_OOP_JIT=ON``, if you want to have out-of-process JIT execution feature enabled.
+   Out-of-process JIT auto-enables when CppInterOp is built against
+   LLVM 22+ with compiler-rt's ORC runtime available
+   (``liborc_rt*.a`` and ``llvm-jitlink-executor``). When detected,
+   the two artifacts are bundled under ``<libdir>/cppinterop-rt/`` so
+   the distribution is self-contained.
 
 and
 

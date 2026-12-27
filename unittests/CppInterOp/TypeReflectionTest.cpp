@@ -1,13 +1,12 @@
 #include "Utils.h"
 
 #include "CppInterOp/CppInterOp.h"
+#include "CppInterOp/CppInterOpTypes.h"
 
 #include "clang/AST/ASTContext.h"
 #include "clang/Basic/Version.h"
 #include "clang/Frontend/CompilerInstance.h"
 #include "clang/Sema/Sema.h"
-
-#include "clang-c/CXCppInterOp.h"
 
 #include "gtest/gtest.h"
 
@@ -85,6 +84,44 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, TypeReflection_GetSizeOfType) {
             sizeof(intptr_t));
 }
 
+TYPED_TEST(CPPINTEROP_TEST_MODE, TypeReflection_GetSizeOfTypeClassArray) {
+  TestFixture::CreateInterpreter();
+  ASSERT_EQ(Cpp::Declare(R"(
+    struct Fwd;
+    extern Fwd fwds[2][3];
+    extern Fwd unk[];
+    struct Empty {};
+    extern Empty empties[3];
+    template <typename T> struct W { T t; };
+    extern W<int> ws[2];
+  )"),
+            0);
+  auto SizeOfVar = [](const char* Name) {
+    return Cpp::GetSizeOfType(Cpp::GetVariableType(Cpp::GetNamed(Name)));
+  };
+  // An array of an incomplete class has no layout to measure.
+  EXPECT_EQ(SizeOfVar("fwds"), 0U);
+  EXPECT_EQ(SizeOfVar("unk"), 0U);
+  EXPECT_EQ(SizeOfVar("empties"), 3U);
+  EXPECT_EQ(SizeOfVar("ws"), 2 * sizeof(int));
+}
+
+TYPED_TEST(CPPINTEROP_TEST_MODE, TypeReflection_GetSizeOfTypeEnum) {
+  TestFixture::CreateInterpreter();
+  ASSERT_EQ(Cpp::Declare(R"(
+    enum E { e };
+    enum E8 : long long { e8 };
+    enum class E1 : char { e1 };
+  )"),
+            0);
+  auto SizeOfEnum = [](const char* Name) {
+    return Cpp::GetSizeOfType(Cpp::GetTypeFromScope(Cpp::GetNamed(Name)));
+  };
+  EXPECT_EQ(SizeOfEnum("E"), sizeof(int));
+  EXPECT_EQ(SizeOfEnum("E8"), sizeof(long long));
+  EXPECT_EQ(SizeOfEnum("E1"), sizeof(char));
+}
+
 TYPED_TEST(CPPINTEROP_TEST_MODE, TypeReflection_GetCanonicalType) {
   std::vector<Decl *> Decls;
   std::string code =  R"(
@@ -131,6 +168,52 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, TypeReflection_GetType) {
   EXPECT_EQ(Cpp::GetTypeAsString(Cpp::GetType("signed long")),"long");
   EXPECT_EQ(Cpp::GetTypeAsString(Cpp::GetType("signed long long")),"long long");
   EXPECT_EQ(Cpp::GetTypeAsString(Cpp::GetType("struct")),"NULL TYPE");
+}
+
+TYPED_TEST(CPPINTEROP_TEST_MODE, TypeReflection_GetTypeWithParent) {
+  TestFixture::CreateInterpreter();
+
+  Interp->declare(R"(
+    namespace NS {
+      struct Test {};
+      using testptr = Test*;       // alias whose target is Test*, not Test
+      using testref = Test&;       // alias whose target is a reference
+      typedef Test testtd;         // classic typedef to a class
+      class Member {};
+    }
+  )");
+
+  Cpp::DeclRef ns = Cpp::GetNamed("NS");
+  ASSERT_TRUE(ns);
+
+  // Builtin fast-path is independent of parent: `int` resolves
+  // identically with and without a scope.
+  EXPECT_EQ(Cpp::GetType("int"), Cpp::GetType("int", ns));
+  EXPECT_EQ(Cpp::GetTypeAsString(Cpp::GetType("int", ns)), "int");
+
+  // Direct-member lookup via parent.
+  EXPECT_EQ(Cpp::GetTypeAsString(Cpp::GetType("Test", ns)), "NS::Test");
+  EXPECT_EQ(Cpp::GetTypeAsString(Cpp::GetType("Member", ns)), "NS::Member");
+
+  // The motivating case: a type alias whose underlying QualType carries
+  // a pointer must round-trip with the pointer intact. GetTypeFromScope
+  // routes TypeAliasDecl through TND->getUnderlyingType(), preserving
+  // pointer / reference / cv qualifiers.
+  EXPECT_EQ(Cpp::GetTypeAsString(Cpp::GetType("testptr", ns)), "NS::Test *");
+  EXPECT_EQ(Cpp::GetTypeAsString(Cpp::GetType("testref", ns)), "NS::Test &");
+  EXPECT_EQ(Cpp::GetTypeAsString(Cpp::GetType("testtd", ns)), "NS::Test");
+
+  // TU-only lookup (no parent) does NOT see members of NS.
+  EXPECT_EQ(Cpp::GetType("testptr"), nullptr)
+      << "GetType(name) without a parent must not reach NS members";
+
+  // Negative: name not declared in the parent scope returns nullptr.
+  EXPECT_EQ(Cpp::GetType("nope", ns), nullptr);
+
+  // parent==nullptr is the historical behavior: TU-scope lookup,
+  // builtins still resolved.
+  EXPECT_EQ(Cpp::GetType("int", nullptr), Cpp::GetType("int"));
+  EXPECT_EQ(Cpp::GetType("testptr", nullptr), nullptr);
 }
 
 TYPED_TEST(CPPINTEROP_TEST_MODE, TypeReflection_IsRecordType) {
@@ -357,26 +440,6 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, TypeReflection_GetComplexType) {
   EXPECT_EQ(get_complex_type_as_string("int"), "_Complex int");
   EXPECT_EQ(get_complex_type_as_string("float"), "_Complex float");
   EXPECT_EQ(get_complex_type_as_string("double"), "_Complex double");
-
-  // C API
-  auto* I = clang_createInterpreterFromRawPtr(Cpp::GetInterpreter());
-  auto C_API_SHIM = [&](const std::string& element_type) {
-    auto ElementQT = Cpp::GetType(element_type);
-    CXQualType EQT = {CXType_Unexposed, {ElementQT, I}};
-    CXQualType ComplexQT = clang_getComplexType(EQT);
-    auto Str = clang_getTypeAsString(ComplexQT);
-    auto Res = std::string(get_c_string(Str));
-    dispose_string(Str);
-    return Res;
-  };
-
-  EXPECT_EQ(C_API_SHIM("int"), "_Complex int");
-  EXPECT_EQ(C_API_SHIM("float"), "_Complex float");
-  EXPECT_EQ(C_API_SHIM("double"), "_Complex double");
-
-  // Clean up resources
-  clang_Interpreter_takeInterpreterAsPtr(I);
-  clang_Interpreter_dispose(I);
 }
 
 TYPED_TEST(CPPINTEROP_TEST_MODE, TypeReflection_GetTypeFromScope) {
@@ -419,11 +482,11 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, TypeReflection_IsTypeDerivedFrom) {
 
   GetAllTopLevelDecls(code, Decls);
 
-  Cpp::TCppType_t type_A = Cpp::GetVariableType(Decls[5]);
-  Cpp::TCppType_t type_B = Cpp::GetVariableType(Decls[6]);
-  Cpp::TCppType_t type_C = Cpp::GetVariableType(Decls[7]);
-  Cpp::TCppType_t type_D = Cpp::GetVariableType(Decls[8]);
-  Cpp::TCppType_t type_E = Cpp::GetVariableType(Decls[9]);
+  Cpp::TypeRef type_A = Cpp::GetVariableType(Decls[5]);
+  Cpp::TypeRef type_B = Cpp::GetVariableType(Decls[6]);
+  Cpp::TypeRef type_C = Cpp::GetVariableType(Decls[7]);
+  Cpp::TypeRef type_D = Cpp::GetVariableType(Decls[8]);
+  Cpp::TypeRef type_E = Cpp::GetVariableType(Decls[9]);
 
   EXPECT_TRUE(Cpp::IsTypeDerivedFrom(type_B, type_A));
   EXPECT_TRUE(Cpp::IsTypeDerivedFrom(type_D, type_B));
@@ -551,16 +614,41 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, TypeReflection_IsPODType) {
   GetAllTopLevelDecls(code, Decls);
   EXPECT_TRUE(Cpp::IsPODType(Cpp::GetVariableType(Decls[2])));
   EXPECT_FALSE(Cpp::IsPODType(Cpp::GetVariableType(Decls[3])));
-  EXPECT_FALSE(Cpp::IsPODType(0));
+  EXPECT_FALSE(Cpp::IsPODType(nullptr));
+}
+
+TYPED_TEST(CPPINTEROP_TEST_MODE, TypeReflection_IsTemplateParmType) {
+  std::vector<Decl*> Decls;
+
+  std::string code = R"(
+    template <typename T> void f(T t, const T& r, int i) {}
+    )";
+
+  GetAllTopLevelDecls(code, Decls);
+
+  EXPECT_TRUE(Cpp::IsTemplateParmType(Cpp::GetFunctionArgType(Decls[0], 0)));
+  EXPECT_FALSE(Cpp::IsTemplateParmType(Cpp::GetFunctionArgType(Decls[0], 1)));
+  EXPECT_FALSE(Cpp::IsTemplateParmType(Cpp::GetFunctionArgType(Decls[0], 2)));
+}
+
+TYPED_TEST(CPPINTEROP_TEST_MODE, TypeReflection_IsPackExpansionType) {
+  std::vector<Decl*> Decls;
+
+  std::string code = R"(
+    template <typename T, typename... Ts> void f(T t, Ts... ts) {}
+    template <typename... Ts> void g(const Ts&... ts) {}
+    )";
+
+  GetAllTopLevelDecls(code, Decls);
+
+  EXPECT_FALSE(Cpp::IsPackExpansionType(Cpp::GetFunctionArgType(Decls[0], 0)));
+  EXPECT_TRUE(Cpp::IsPackExpansionType(Cpp::GetFunctionArgType(Decls[0], 1)));
+  EXPECT_TRUE(Cpp::IsPackExpansionType(Cpp::GetFunctionArgType(Decls[1], 0)));
+  EXPECT_FALSE(Cpp::IsPackExpansionType(Cpp::GetType("int")));
+  EXPECT_FALSE(Cpp::IsPackExpansionType(nullptr));
 }
 
 TYPED_TEST(CPPINTEROP_TEST_MODE, TypeReflection_IsSmartPtrType) {
-#if CLANG_VERSION_MAJOR == 20 && defined(CPPINTEROP_USE_CLING) && defined(_WIN32)
-  GTEST_SKIP() << "Test fails with Cling on Windows";
-#endif
-  if (llvm::sys::RunningOnValgrind())
-    GTEST_SKIP() << "XFAIL due to Valgrind report";
-
   std::vector<const char*> interpreter_args = {"-include", "new"};
   TestFixture::CreateInterpreter(interpreter_args);
 
@@ -586,7 +674,7 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, TypeReflection_IsSmartPtrType) {
   )");
 
   auto get_type_from_varname = [&](const std::string& varname) {
-    return Cpp::GetVariableType(Cpp::GetNamed(varname DFLT_NULLPTR));
+    return Cpp::GetVariableType(Cpp::GetNamed(varname));
   };
 
   //EXPECT_TRUE(Cpp::IsSmartPtrType(get_type_from_varname("smart_ptr1")));
@@ -610,10 +698,37 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, TypeReflection_IsFunctionPointerType) {
     int i = 2;
   )");
 
-  EXPECT_TRUE(Cpp::IsFunctionPointerType(
-      Cpp::GetVariableType(Cpp::GetNamed("f" DFLT_NULLPTR))));
-  EXPECT_FALSE(Cpp::IsFunctionPointerType(
-      Cpp::GetVariableType(Cpp::GetNamed("i" DFLT_NULLPTR))));
+  EXPECT_TRUE(
+      Cpp::IsFunctionPointerType(Cpp::GetVariableType(Cpp::GetNamed("f"))));
+  EXPECT_FALSE(
+      Cpp::IsFunctionPointerType(Cpp::GetVariableType(Cpp::GetNamed("i"))));
+}
+
+TYPED_TEST(CPPINTEROP_TEST_MODE, TypeReflection_IsFunctionConversion) {
+  TestFixture::CreateInterpreter({"-std=c++17"});
+  Cpp::Declare(R"(
+    int (*fp)(int);
+    int (*nfp)(int) noexcept;
+    long (*lfp)(int);
+    int f(int) noexcept;
+    struct S { int m(int) const noexcept; };
+  )");
+
+  Cpp::TypeRef fp = Cpp::GetVariableType(Cpp::GetNamed("fp"));
+  Cpp::TypeRef nfp = Cpp::GetVariableType(Cpp::GetNamed("nfp"));
+  Cpp::TypeRef lfp = Cpp::GetVariableType(Cpp::GetNamed("lfp"));
+  Cpp::TypeRef f = Cpp::GetTypeFromScope(Cpp::GetNamed("f"));
+  Cpp::TypeRef m =
+      Cpp::GetTypeFromScope(Cpp::GetNamed("m", Cpp::GetNamed("S")));
+
+  EXPECT_TRUE(Cpp::IsFunctionConversion(nfp, fp));
+  EXPECT_FALSE(Cpp::IsFunctionConversion(fp, nfp));
+  EXPECT_FALSE(Cpp::IsFunctionConversion(fp, fp));
+  EXPECT_FALSE(Cpp::IsFunctionConversion(lfp, fp));
+
+  EXPECT_TRUE(Cpp::IsFunctionConversion(f, Cpp::GetPointeeType(fp)));
+  EXPECT_FALSE(Cpp::IsFunctionConversion(f, fp));
+  EXPECT_FALSE(Cpp::IsFunctionConversion(m, Cpp::GetPointeeType(fp)));
 }
 
 TYPED_TEST(CPPINTEROP_TEST_MODE, TypeReflection_OperatorSpelling) {
@@ -635,16 +750,16 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, TypeReflection_TypeQualifiers) {
     int *__restrict__ const f = nullptr;
     int *__restrict__ volatile g;
     int *__restrict__ const volatile h = nullptr;
-  )" DFLT_FALSE);
+  )");
 
-  Cpp::TCppType_t a = Cpp::GetVariableType(Cpp::GetNamed("a" DFLT_NULLPTR));
-  Cpp::TCppType_t b = Cpp::GetVariableType(Cpp::GetNamed("b" DFLT_NULLPTR));
-  Cpp::TCppType_t c = Cpp::GetVariableType(Cpp::GetNamed("c" DFLT_NULLPTR));
-  Cpp::TCppType_t d = Cpp::GetVariableType(Cpp::GetNamed("d" DFLT_NULLPTR));
-  Cpp::TCppType_t e = Cpp::GetVariableType(Cpp::GetNamed("e" DFLT_NULLPTR));
-  Cpp::TCppType_t f = Cpp::GetVariableType(Cpp::GetNamed("f" DFLT_NULLPTR));
-  Cpp::TCppType_t g = Cpp::GetVariableType(Cpp::GetNamed("g" DFLT_NULLPTR));
-  Cpp::TCppType_t h = Cpp::GetVariableType(Cpp::GetNamed("h" DFLT_NULLPTR));
+  Cpp::TypeRef a = Cpp::GetVariableType(Cpp::GetNamed("a"));
+  Cpp::TypeRef b = Cpp::GetVariableType(Cpp::GetNamed("b"));
+  Cpp::TypeRef c = Cpp::GetVariableType(Cpp::GetNamed("c"));
+  Cpp::TypeRef d = Cpp::GetVariableType(Cpp::GetNamed("d"));
+  Cpp::TypeRef e = Cpp::GetVariableType(Cpp::GetNamed("e"));
+  Cpp::TypeRef f = Cpp::GetVariableType(Cpp::GetNamed("f"));
+  Cpp::TypeRef g = Cpp::GetVariableType(Cpp::GetNamed("g"));
+  Cpp::TypeRef h = Cpp::GetVariableType(Cpp::GetNamed("h"));
 
   EXPECT_FALSE(Cpp::HasTypeQualifier(nullptr, Cpp::QualKind::Const));
   EXPECT_FALSE(Cpp::RemoveTypeQualifier(nullptr, Cpp::QualKind::Const));
@@ -682,10 +797,168 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, TypeReflection_TypeQualifiers) {
   EXPECT_EQ(b, Cpp::RemoveTypeQualifier(h, Cpp::QualKind::Const |
                                                Cpp::QualKind::Volatile));
 
+  // QualKind::All removes all qualifiers at once
+  EXPECT_EQ(a, Cpp::RemoveTypeQualifier(h, Cpp::QualKind::All));
+  EXPECT_EQ(a, Cpp::RemoveTypeQualifier(e, Cpp::QualKind::All));
+  EXPECT_EQ(a, Cpp::RemoveTypeQualifier(b, Cpp::QualKind::All));
+  // Already unqualified type is unchanged
+  EXPECT_EQ(a, Cpp::RemoveTypeQualifier(a, Cpp::QualKind::All));
+
   EXPECT_EQ(c, Cpp::AddTypeQualifier(a, Cpp::QualKind::Const));
   EXPECT_EQ(d, Cpp::AddTypeQualifier(a, Cpp::QualKind::Volatile));
   EXPECT_EQ(b, Cpp::AddTypeQualifier(a, Cpp::QualKind::Restrict));
   EXPECT_EQ(h, Cpp::AddTypeQualifier(a, Cpp::QualKind::Const |
                                             Cpp::QualKind::Volatile |
                                             Cpp::QualKind::Restrict));
+}
+
+TYPED_TEST(CPPINTEROP_TEST_MODE, TypeReflection_IsIntegerType) {
+  std::vector<Decl*> Decls;
+  std::string code = R"(
+    int a;
+    int *b;
+    double c;
+    enum A { x, y };
+    A evar = x;
+    char k;
+    long int l;
+    unsigned int m;
+    unsigned long n;
+  )";
+
+  GetAllTopLevelDecls(code, Decls);
+
+  Cpp::Signedness sign;
+  EXPECT_TRUE(Cpp::IsIntegerType(Cpp::GetVariableType(Decls[0])));
+  EXPECT_FALSE(Cpp::IsIntegerType(Cpp::GetVariableType(Decls[1])));
+  EXPECT_FALSE(Cpp::IsIntegerType(Cpp::GetVariableType(Decls[2])));
+  EXPECT_TRUE(Cpp::IsIntegerType(Cpp::GetVariableType(Decls[4])));
+  EXPECT_TRUE(Cpp::IsIntegerType(Cpp::GetVariableType(Decls[5])));
+  EXPECT_TRUE(Cpp::IsIntegerType(Cpp::GetVariableType(Decls[6])));
+
+  // Check signedness via out parameter
+  EXPECT_TRUE(Cpp::IsIntegerType(Cpp::GetVariableType(Decls[0]), &sign));
+  EXPECT_EQ(sign, Cpp::Signedness::kSigned); // int
+  EXPECT_TRUE(Cpp::IsIntegerType(Cpp::GetVariableType(Decls[7]), &sign));
+  EXPECT_EQ(sign, Cpp::Signedness::kUnsigned); // unsigned int
+  EXPECT_TRUE(Cpp::IsIntegerType(Cpp::GetVariableType(Decls[8]), &sign));
+  EXPECT_EQ(sign, Cpp::Signedness::kUnsigned); // unsigned long
+}
+
+TYPED_TEST(CPPINTEROP_TEST_MODE, TypeReflection_IsFloatingType) {
+  std::vector<Decl*> Decls;
+  std::string code = R"(
+    float a;
+    double b;
+    long double c;
+    int d;
+    char e;
+  )";
+
+  GetAllTopLevelDecls(code, Decls);
+
+  EXPECT_TRUE(Cpp::IsFloatingType(Cpp::GetVariableType(Decls[0])));
+  EXPECT_TRUE(Cpp::IsFloatingType(Cpp::GetVariableType(Decls[1])));
+  EXPECT_TRUE(Cpp::IsFloatingType(Cpp::GetVariableType(Decls[2])));
+  EXPECT_FALSE(Cpp::IsFloatingType(Cpp::GetVariableType(Decls[3])));
+  EXPECT_FALSE(Cpp::IsFloatingType(Cpp::GetVariableType(Decls[4])));
+  EXPECT_FALSE(Cpp::IsFloatingType(nullptr));
+}
+
+TYPED_TEST(CPPINTEROP_TEST_MODE, TypeReflection_IsVoidPointerType) {
+  std::vector<Decl*> Decls;
+  std::string code = R"(
+    class A {};
+    using VoidPtrType = void*;
+    VoidPtrType a = nullptr;
+    void * b = nullptr;
+    A *pa = nullptr;
+  )";
+
+  GetAllTopLevelDecls(code, Decls);
+
+  EXPECT_EQ(Cpp::GetTypeAsString(Cpp::GetVariableType(Decls[2])),
+            "VoidPtrType");
+  EXPECT_TRUE(Cpp::IsVoidPointerType(Cpp::GetVariableType(Decls[2])));
+  EXPECT_TRUE(Cpp::IsVoidPointerType(Cpp::GetVariableType(Decls[3])));
+  EXPECT_FALSE(Cpp::IsVoidPointerType(Cpp::GetVariableType(Decls[4])));
+}
+
+TYPED_TEST(CPPINTEROP_TEST_MODE, TypeReflection_IsSameType) {
+  std::vector<Decl*> Decls;
+
+  std::string code = R"(
+    #include <cstdarg>
+
+    typedef std::va_list VaListAlias;
+    std::va_list va1;
+    VaListAlias va2;
+    const int ci = 0;
+    int const ic = 0;
+    signed int si1 = 0;
+    int si2 = 0;
+    void *x;
+  )";
+
+  GetAllTopLevelDecls(code, Decls);
+  ASTContext& Ctxt = Interp->getCI()->getASTContext();
+  Decls.assign(Decls.end() - 8, Decls.end());
+
+  EXPECT_TRUE(
+      Cpp::IsSameType(Cpp::GetType("bool"), Ctxt.BoolTy.getAsOpaquePtr()));
+  EXPECT_TRUE(
+      Cpp::IsSameType(Cpp::GetType("float"), Ctxt.FloatTy.getAsOpaquePtr()));
+  EXPECT_TRUE(
+      Cpp::IsSameType(Cpp::GetType("long"), Ctxt.LongTy.getAsOpaquePtr()));
+  EXPECT_TRUE(Cpp::IsSameType(Cpp::GetType("long long"),
+                              Ctxt.LongLongTy.getAsOpaquePtr()));
+  EXPECT_TRUE(
+      Cpp::IsSameType(Cpp::GetType("short"), Ctxt.ShortTy.getAsOpaquePtr()));
+  EXPECT_TRUE(
+      Cpp::IsSameType(Cpp::GetType("char"), Ctxt.CharTy.getAsOpaquePtr()));
+  EXPECT_TRUE(Cpp::IsSameType(Cpp::GetType("unsigned char"),
+                              Ctxt.UnsignedCharTy.getAsOpaquePtr()));
+  EXPECT_TRUE(Cpp::IsSameType(Cpp::GetType("unsigned int"),
+                              Ctxt.UnsignedIntTy.getAsOpaquePtr()));
+
+  EXPECT_TRUE(Cpp::IsSameType(Cpp::GetVariableType(Decls[7]),
+                              Ctxt.VoidPtrTy.getAsOpaquePtr()));
+
+  // Expect the typedef to std::va_list to be the same type
+  EXPECT_TRUE(Cpp::IsSameType(Cpp::GetVariableType(Decls[1]),
+                              Cpp::GetVariableType(Decls[2])));
+  EXPECT_TRUE(Cpp::IsSameType(Cpp::GetVariableType(Decls[3]),
+                              Cpp::GetVariableType(Decls[4])));
+  EXPECT_TRUE(Cpp::IsSameType(Cpp::GetVariableType(Decls[5]),
+                              Cpp::GetVariableType(Decls[6])));
+}
+
+// A null type is of no kind and has no related type.
+TYPED_TEST(CPPINTEROP_TEST_MODE, TypeReflection_NullType) {
+  TestFixture::CreateInterpreter();
+  Cpp::TypeRef Null = nullptr;
+  Cpp::TypeRef Int = Cpp::GetType("int");
+  EXPECT_FALSE(Cpp::IsPointerType(Null));
+  EXPECT_FALSE(Cpp::IsReferenceType(Null));
+  EXPECT_FALSE(Cpp::IsRecordType(Null));
+  EXPECT_FALSE(Cpp::IsEnumType(Null));
+  EXPECT_FALSE(Cpp::IsSmartPtrType(Null));
+  EXPECT_FALSE(Cpp::IsFunctionPointerType(Null));
+  EXPECT_FALSE(Cpp::IsFunctionProtoType(Null));
+  EXPECT_FALSE(Cpp::IsLambdaClass(Null));
+  EXPECT_FALSE(Cpp::IsTemplateParmType(Null));
+  EXPECT_FALSE(Cpp::IsBuiltin(Null));
+  EXPECT_FALSE(Cpp::IsTypeDerivedFrom(Null, Int));
+  EXPECT_FALSE(Cpp::IsTypeDerivedFrom(Int, Null));
+  EXPECT_FALSE(Cpp::IsFunctionConversion(Null, Int));
+  EXPECT_FALSE(Cpp::IsFunctionConversion(Int, Null));
+  EXPECT_EQ(Cpp::GetValueKind(Null), Cpp::ValueKind::None);
+  EXPECT_FALSE(Cpp::GetPointerType(Null));
+  EXPECT_FALSE(Cpp::GetReferencedType(Null));
+  EXPECT_FALSE(Cpp::GetComplexType(Null));
+  EXPECT_FALSE(Cpp::GetScopeFromType(Null));
+  EXPECT_EQ(Cpp::GetSizeOfType(Null), 0U);
+  std::vector<Cpp::TypeRef> sig;
+  Cpp::GetFnTypeSignature(Null, sig);
+  EXPECT_TRUE(sig.empty());
 }

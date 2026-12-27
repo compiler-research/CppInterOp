@@ -1,23 +1,33 @@
 #include "Utils.h"
 
+#include "../../lib/CppInterOp/Unwrap.h"
+
 #include "CppInterOp/CppInterOp.h"
-#include "clang-c/CXCppInterOp.h"
 
 #include "clang/AST/ASTContext.h"
 #include "clang/AST/ASTDumper.h"
 #include "clang/AST/Decl.h"
 #include "clang/AST/DeclBase.h"
+#include "clang/AST/DeclCXX.h"
+#include "clang/AST/ExternalASTSource.h"
 #include "clang/AST/GlobalDecl.h"
 #include "clang/AST/Type.h"
+#include "clang/Basic/Diagnostic.h"
 #include "clang/Basic/Version.h"
 #include "clang/Frontend/CompilerInstance.h"
 #include "clang/Sema/Sema.h"
 
-#include "llvm/Support/Valgrind.h"
+#include "llvm/ADT/IntrusiveRefCntPtr.h"
 
 #include "gtest/gtest.h"
 
+#include <CppInterOp/CppInterOpTypes.h>
+#include <array>
+#include <cstdint>
+#include <map>
+#include <memory>
 #include <string>
+#include <utility>
 
 using namespace TestUtils;
 using namespace llvm;
@@ -34,10 +44,10 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, ScopeReflection_GetTypeOfBuiltins) {
     if (!QT.isNull()) {                                                        \
       std::string name = QT.getAsString(C.getPrintingPolicy());                \
       if (name[0] != '<' && !QT->isPlaceholderType()) {                        \
-        const auto* FoundTy = Cpp::GetType(name);                              \
+        auto FoundTy = Cpp::GetType(name);                                     \
         EXPECT_TRUE(FoundTy) << "Failed to find builtin: '" << name << "'";    \
         if (FoundTy) {                                                         \
-          EXPECT_EQ(FoundTy, QT.getAsOpaquePtr())                              \
+          EXPECT_EQ(FoundTy.data, QT.getAsOpaquePtr())                         \
               << "Type mismatch for '" << name << "'";                         \
           EXPECT_TRUE(Cpp::IsBuiltin(FoundTy));                                \
         }                                                                      \
@@ -48,8 +58,8 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, ScopeReflection_GetTypeOfBuiltins) {
 #undef BUILTIN_TYPE
 
   auto Verify = [&](const char* Name, QualType Expected) {
-    void* Found = Cpp::GetType(Name);
-    EXPECT_EQ(Found, Expected.getAsOpaquePtr()) << "Failed for: " << Name;
+    auto Found = Cpp::GetType(Name);
+    EXPECT_EQ(Found.data, Expected.getAsOpaquePtr()) << "Failed for: " << Name;
   };
 
   // --- Integer Variations ---
@@ -175,9 +185,6 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, ScopeReflection_IsEnumConstant) {
 }
 
 TYPED_TEST(CPPINTEROP_TEST_MODE, ScopeReflection_Demangle) {
-  if (llvm::sys::RunningOnValgrind())
-    GTEST_SKIP() << "XFAIL due to Valgrind report";
-
   std::string code = R"(
     int add(int x, int y) { return x + y; }
     int add(double x, double y) { return x + y; }
@@ -229,6 +236,68 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, ScopeReflection_IsAggregate) {
   EXPECT_FALSE(Cpp::IsAggregate(Decls[4]));
 }
 
+// A class that is only declared is not known to be an aggregate.
+TYPED_TEST(CPPINTEROP_TEST_MODE, ScopeReflection_IsAggregateNoDefinition) {
+  TestFixture::CreateInterpreter();
+  ASSERT_EQ(Cpp::Declare("struct AggFwd;"), 0);
+  Cpp::DeclRef Fwd = Cpp::GetNamed("AggFwd");
+  ASSERT_TRUE(Fwd);
+  EXPECT_FALSE(Cpp::IsAggregate(Fwd));
+}
+
+// A null declaration is of no kind, and a declaration of the wrong kind has
+// none of the properties of a class or a template.
+TYPED_TEST(CPPINTEROP_TEST_MODE, ScopeReflection_NullOrWrongKindDecl) {
+  TestFixture::CreateInterpreter();
+  ASSERT_EQ(Cpp::Declare(R"(
+    int gv = 1;
+    struct S { virtual ~S() {} };
+    template <class T> struct TS {};
+    template <class T> void ft(T) {}
+  )"),
+            0);
+  Cpp::DeclRef Null = nullptr;
+  Cpp::DeclRef gv = Cpp::GetNamed("gv");
+  Cpp::DeclRef S = Cpp::GetNamed("S");
+  Cpp::DeclRef TS = Cpp::GetNamed("TS");
+  std::vector<Cpp::FuncRef> fts;
+  Cpp::GetClassTemplatedMethods("ft", Cpp::GetGlobalScope(), fts);
+  ASSERT_EQ(fts.size(), 1U);
+  Cpp::DeclRef ft = fts[0].data;
+  ASSERT_TRUE(gv && S && TS);
+
+  EXPECT_FALSE(Cpp::IsAggregate(Null));
+  EXPECT_FALSE(Cpp::IsNamespace(Null));
+  EXPECT_FALSE(Cpp::IsClass(Null));
+  EXPECT_FALSE(Cpp::IsFunction(Null));
+  EXPECT_FALSE(Cpp::IsClassPolymorphic(Null));
+  EXPECT_FALSE(Cpp::IsPublicVariable(Null));
+  EXPECT_FALSE(Cpp::IsProtectedVariable(Null));
+  EXPECT_FALSE(Cpp::IsPrivateVariable(Null));
+  EXPECT_FALSE(Cpp::GetParentScope(Null));
+  EXPECT_EQ(Cpp::SizeOf(Null), 0U);
+  EXPECT_EQ(Cpp::GetBaseClassOffset(Null, S), -1);
+  EXPECT_EQ(Cpp::GetBaseClassOffset(S, Null), -1);
+  EXPECT_EQ(Cpp::GetBaseClassOffset(Null, Null), -1);
+  Cpp::DumpScope(Null);
+  testing::internal::CaptureStderr();
+  Cpp::DumpScope(S);
+  EXPECT_FALSE(testing::internal::GetCapturedStderr().empty());
+
+  std::vector<Cpp::TemplateArgInfo> int_arg = {Cpp::GetType("int").data};
+  for (Cpp::DeclRef D : {Null, gv, S}) {
+    std::vector<Cpp::TemplateArgInfo> args;
+    Cpp::GetClassTemplateArgs(D, args);
+    EXPECT_TRUE(args.empty());
+    EXPECT_FALSE(Cpp::InstantiateTemplate(D, int_arg));
+  }
+  for (Cpp::DeclRef D : {Null, gv, TS, ft}) {
+    std::vector<Cpp::FuncRef> funcs;
+    EXPECT_FALSE(Cpp::GetClassTemplatedMethods("ft", D, funcs));
+    EXPECT_TRUE(Cpp::GetFunctionsUsingName(D, "ft").empty());
+  }
+}
+
 // Check that the CharInfo table has been constructed reasonably.
 TYPED_TEST(CPPINTEROP_TEST_MODE, ScopeReflection_IsNamespace) {
   std::vector<Decl*> Decls;
@@ -244,6 +313,18 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, ScopeReflection_IsClass) {
   EXPECT_FALSE(Cpp::IsClass(Decls[0]));
   EXPECT_TRUE(Cpp::IsClass(Decls[1]));
   EXPECT_FALSE(Cpp::IsClass(Decls[2]));
+}
+
+TYPED_TEST(CPPINTEROP_TEST_MODE, ScopeReflection_HasAttribute) {
+  std::vector<Decl*> Decls;
+  GetAllTopLevelDecls("void plain(); [[deprecated]] void old();", Decls);
+  EXPECT_TRUE(Cpp::HasAttribute(Decls[0], Cpp::AttrKind::None));
+  EXPECT_FALSE(Cpp::HasAttribute(Decls[0], Cpp::AttrKind::Any));
+  EXPECT_FALSE(Cpp::HasAttribute(Decls[1], Cpp::AttrKind::None));
+  EXPECT_TRUE(Cpp::HasAttribute(Decls[1], Cpp::AttrKind::Any));
+  EXPECT_FALSE(Cpp::HasAttribute(Decls[1], Cpp::AttrKind::CUDAGlobal));
+  EXPECT_FALSE(Cpp::HasAttribute(nullptr, Cpp::AttrKind::None));
+  EXPECT_FALSE(Cpp::HasAttribute(nullptr, Cpp::AttrKind::Any));
 }
 
 TYPED_TEST(CPPINTEROP_TEST_MODE, ScopeReflection_IsClassPolymorphic) {
@@ -288,9 +369,101 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, ScopeReflection_IsComplete) {
   EXPECT_FALSE(Cpp::IsComplete(Decls[3]));
   EXPECT_FALSE(Cpp::IsComplete(Decls[4]));
   EXPECT_TRUE(Cpp::IsComplete(Decls[5]));
-  Cpp::TCppType_t retTy = Cpp::GetFunctionReturnType(Decls[7]);
+  Cpp::TypeRef retTy = Cpp::GetFunctionReturnType(Decls[7]);
   EXPECT_TRUE(Cpp::IsComplete(Cpp::GetScopeFromType(retTy)));
   EXPECT_FALSE(Cpp::IsComplete(nullptr));
+}
+
+TYPED_TEST(CPPINTEROP_TEST_MODE,
+           ScopeReflection_IsCompleteSilentFailedInstantiation) {
+  // IsComplete() runs isCompleteType(), which attempts implicit
+  // instantiation. A failing attempt must neither print an error nor advance
+  // the engine's trap counters (suppressed diagnostics still increment
+  // TrapNumErrorsOccurred), and it must leave the interpreter usable.
+  TestFixture::CreateInterpreter();
+  // The specializations are only pointed to, so they are declared but not
+  // instantiated yet: the instantiation attempt happens inside IsComplete().
+  ASSERT_EQ(Interp->declare(R"(
+    template <typename T> struct FwdOnly;
+    template <typename T> struct Broken { typename T::missing_type m; };
+    FwdOnly<int>* g_pf;
+    Broken<int>* g_pb;
+  )"),
+            0);
+
+  auto spec_of = [&](const char* var) {
+    Cpp::DeclRef V = Cpp::GetNamed(var);
+    if (!V)
+      return Cpp::DeclRef{};
+    return Cpp::GetScopeFromType(
+        Cpp::GetPointeeType(Cpp::GetVariableType(V)));
+  };
+  Cpp::DeclRef FwdSpec = spec_of("g_pf");
+  Cpp::DeclRef BrokenSpec = spec_of("g_pb");
+  ASSERT_TRUE(FwdSpec);
+  ASSERT_TRUE(BrokenSpec);
+
+  auto& Diags = Interp->getCI()->getSema().getDiagnostics();
+
+  // Declaration-only template: no definition exists.
+  EXPECT_FALSE(Cpp::IsComplete(FwdSpec));
+
+  // A definition exists but its instantiation fails. IsComplete()'s result
+  // follows clang's semantics for invalid specializations; what IsComplete
+  // must guarantee is that the query leaves no trace.
+  clang::DiagnosticErrorTrap Trap(Diags);
+  Cpp::IsComplete(BrokenSpec);
+  EXPECT_FALSE(Trap.hasErrorOccurred());
+
+  // Nothing above left the interpreter in an error state.
+  EXPECT_EQ(Interp->declare("int valid_after_failed_instantiation = 1;"), 0);
+}
+
+TYPED_TEST(CPPINTEROP_TEST_MODE, ScopeReflection_GetOrForceDefinition) {
+  std::vector<Decl*> Decls;
+  std::string code = R"(
+    class Complete { int x; };
+    struct Fwd;
+    enum EnumC : int { A, B };
+    int gVar = 5;
+    void func() {}
+    namespace NS {}
+    template <typename T> struct TS { T y; };
+    TS<int> makeTS() { return {}; }
+    extern int extVar;
+    void fwdFunc();
+    template <typename T> T fnTmpl(T x) { return x; }
+  )";
+  GetAllTopLevelDecls(code, Decls);
+
+  EXPECT_TRUE(Cpp::GetOrForceDefinition(nullptr) == nullptr);
+  EXPECT_TRUE(Cpp::GetOrForceDefinition(Decls[0]) != nullptr);
+  EXPECT_TRUE(Cpp::IsComplete(Cpp::GetOrForceDefinition(Decls[0])));
+  EXPECT_TRUE(Cpp::GetOrForceDefinition(Decls[1]) == nullptr);
+  EXPECT_FALSE(Cpp::IsComplete(Decls[1]));
+  EXPECT_TRUE(Cpp::GetOrForceDefinition(Decls[2]) != nullptr);
+  EXPECT_TRUE(Cpp::GetOrForceDefinition(Decls[3]) != nullptr);
+  EXPECT_TRUE(Cpp::GetOrForceDefinition(Decls[4]) != nullptr);
+  EXPECT_TRUE(Cpp::GetOrForceDefinition(Decls[5]) == nullptr);
+  EXPECT_TRUE(Cpp::GetOrForceDefinition(Decls[8]) == nullptr);
+  EXPECT_TRUE(Cpp::GetOrForceDefinition(Decls[9]) == nullptr);
+
+  // TS<int> reached via makeTS's return type, completed on demand.
+  Cpp::TypeRef retTy = Cpp::GetFunctionReturnType(Decls[7]);
+  auto tsDef = Cpp::GetOrForceDefinition(Cpp::GetScopeFromType(retTy));
+  EXPECT_TRUE(tsDef != nullptr);
+  EXPECT_TRUE(Cpp::IsComplete(tsDef));
+
+  // InstantiateTemplate instantiates the prototype, not the body; the
+  // FunctionDecl branch forces the definition.
+  ASTContext& C = Interp->getCI()->getASTContext();
+  std::vector<Cpp::TemplateArgInfo> fnArgs = {C.IntTy.getAsOpaquePtr()};
+  Cpp::DeclRef fnInst = Cpp::InstantiateTemplate(Decls[10], fnArgs);
+  auto* fnFD = Cpp::unwrap<clang::FunctionDecl>(fnInst);
+  EXPECT_EQ(fnFD->getDefinition(), nullptr);
+  EXPECT_NE(fnFD->getTemplateInstantiationPattern(), nullptr);
+  EXPECT_TRUE(Cpp::GetOrForceDefinition(fnInst) != nullptr);
+  EXPECT_NE(fnFD->getDefinition(), nullptr);
 }
 
 TYPED_TEST(CPPINTEROP_TEST_MODE, ScopeReflection_SizeOf) {
@@ -309,6 +482,23 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, ScopeReflection_SizeOf) {
   EXPECT_EQ(Cpp::SizeOf(Decls[6]), (size_t)4);
   struct B {short a; double b;};
   EXPECT_EQ(Cpp::SizeOf(Decls[7]), sizeof(B));
+}
+
+// A specialization that failed to instantiate has no layout.
+TYPED_TEST(CPPINTEROP_TEST_MODE, ScopeReflection_SizeOfInvalid) {
+  TestFixture::CreateInterpreter();
+  ASSERT_EQ(
+      Cpp::Declare("template <class T> struct Bad { typename T::nope x; };"),
+      0);
+  std::vector<Cpp::TemplateArgInfo> args = {Cpp::GetType("int").data};
+  // Capture the error: on Windows, MSBuild fails the test step for an
+  // error-like line in its output.
+  testing::internal::CaptureStderr();
+  Cpp::DeclRef BadInt = Cpp::InstantiateTemplate(Cpp::GetNamed("Bad"), args);
+  testing::internal::GetCapturedStderr();
+  ASSERT_TRUE(BadInt);
+  EXPECT_EQ(Cpp::SizeOf(BadInt), 0U);
+  EXPECT_EQ(Cpp::GetSizeOfType(Cpp::GetTypeFromScope(BadInt)), 0U);
 }
 
 TYPED_TEST(CPPINTEROP_TEST_MODE, ScopeReflection_IsBuiltin) {
@@ -333,6 +523,8 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, ScopeReflection_IsBuiltin) {
   EXPECT_TRUE(Cpp::IsBuiltin(C.getComplexType(C.LongDoubleTy).getAsOpaquePtr()));
   EXPECT_TRUE(Cpp::IsBuiltin(C.getComplexType(C.Float128Ty).getAsOpaquePtr()));
 
+// FIXME as part of llvm 22 PR. getTypeDeclType was deleted between llvm 21 and 22
+#if CLANG_VERSION_MAJOR < 22
   // std::complex
   Interp->declare("#include <complex>");
   Sema &S = Interp->getCI()->getSema();
@@ -340,6 +532,7 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, ScopeReflection_IsBuiltin) {
   auto *CTD = cast<ClassTemplateDecl>(lookup.front());
   for (ClassTemplateSpecializationDecl *CTSD : CTD->specializations())
     EXPECT_TRUE(Cpp::IsBuiltin(C.getTypeDeclType(CTSD).getAsOpaquePtr()));
+#endif
 
   // User-defined records (even with "complex" in the name) are not builtins.
   Interp->declare("class complex_number {}; class regular_record {};");
@@ -391,6 +584,33 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, ScopeReflection_IsTemplateSpecialization) {
           Cpp::GetScopeFromType(Cpp::GetVariableType(Decls[1]))));
 }
 
+TYPED_TEST(CPPINTEROP_TEST_MODE, ScopeReflection_GetTemplatedDecl) {
+  std::vector<Decl*> Decls;
+  std::string code = R"(
+    template <typename T> struct MyTmpl { T value; };
+    MyTmpl<int> inst_int;
+    MyTmpl<double> inst_double;
+    template <typename T> T func_template(T t) { return t; }
+    )";
+
+  GetAllTopLevelDecls(code, Decls);
+  ASSERT_EQ(Decls.size(), 4U);
+
+  auto Pattern = Cpp::GetTemplatedDecl(Decls[0]);
+  auto GetScopeOfVar = [](Decl* D) {
+    return Cpp::GetScopeFromType(Cpp::GetVariableType(D));
+  };
+
+  EXPECT_EQ(Cpp::GetTemplatedDecl(GetScopeOfVar(Decls[1])), Pattern);
+  EXPECT_EQ(Cpp::GetTemplatedDecl(GetScopeOfVar(Decls[2])), Pattern);
+
+  ASSERT_TRUE(Cpp::GetTemplatedDecl(Decls[3]));
+  ASSERT_TRUE(Cpp::IsFunction((Cpp::GetTemplatedDecl(Decls[3]))));
+  ASSERT_NE(Cpp::GetTemplatedDecl(Decls[3]), Decls[3]);
+
+  EXPECT_FALSE(Cpp::GetTemplatedDecl(nullptr));
+}
+
 TYPED_TEST(CPPINTEROP_TEST_MODE, ScopeReflection_IsTypedefed) {
   std::vector<Decl *> Decls;
   std::string code = R"(
@@ -417,12 +637,31 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, ScopeReflection_IsAbstract) {
     int sum(int a, int b) {
       return a+b;
     }
+
+    class FwdDeclared;
+
+    template <typename T>
+    struct AbsT {
+      virtual void f() = 0;
+    };
+    AbsT<int>* makeAbsT();
   )";
 
   GetAllTopLevelDecls(code, Decls);
   EXPECT_FALSE(Cpp::IsAbstract(Decls[0]));
   EXPECT_TRUE(Cpp::IsAbstract(Decls[1]));
   EXPECT_FALSE(Cpp::IsAbstract(Decls[2]));
+  // A class with no definition anywhere answers false and must not crash.
+  EXPECT_FALSE(Cpp::IsAbstract(Decls[3]));
+
+  // An uninstantiated specialization is completed on demand before answering.
+  // (hasDefinition() is the passive check: IsComplete itself would force.)
+  Cpp::TypeRef PtrTy = Cpp::GetFunctionReturnType(Decls[5]);
+  Cpp::DeclRef Spec = Cpp::GetScopeFromType(Cpp::GetPointeeType(PtrTy));
+  auto* SpecRD = Cpp::unwrap<clang::CXXRecordDecl>(Spec);
+  EXPECT_FALSE(SpecRD->hasDefinition());
+  EXPECT_TRUE(Cpp::IsAbstract(Spec));
+  EXPECT_TRUE(SpecRD->hasDefinition());
 }
 
 TYPED_TEST(CPPINTEROP_TEST_MODE, ScopeReflection_IsVariable) {
@@ -501,15 +740,18 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, ScopeReflection_GetCompleteName) {
   EXPECT_EQ(Cpp::GetCompleteName(Cpp::GetScopeFromType(
                                              Cpp::GetVariableType(
                                                      Decls[9]))), "A<int>");
+#if CLANG_VERSION_MAJOR < 22
   EXPECT_EQ(Cpp::GetCompleteName(Decls[10]), "(unnamed)");
+#else
+  EXPECT_EQ(Cpp::GetCompleteName(Decls[10]), "(unnamed enum)");
+#endif
   EXPECT_EQ(Cpp::GetCompleteName(Decls[11]), "fn");
   EXPECT_EQ(Cpp::GetCompleteName(nullptr), "<unnamed>");
 
   ASTContext& C = Interp->getCI()->getASTContext();
-  Cpp::TemplateArgInfo template_args[2] = {C.IntTy.getAsOpaquePtr(),
-                                           C.DoubleTy.getAsOpaquePtr()};
-  Cpp::TCppScope_t fn =
-      Cpp::InstantiateTemplate(Decls[11], template_args, 2 DFLT_FALSE);
+  std::vector<Cpp::TemplateArgInfo> template_args = {
+      C.IntTy.getAsOpaquePtr(), C.DoubleTy.getAsOpaquePtr()};
+  Cpp::DeclRef fn = Cpp::InstantiateTemplate(Decls[11], template_args);
   EXPECT_TRUE(fn);
   EXPECT_EQ(Cpp::GetCompleteName(fn), "fn<int, double>");
 }
@@ -527,7 +769,7 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, ScopeReflection_GetQualifiedName) {
   GetAllSubDecls(Decls[0], Decls);
   GetAllSubDecls(Decls[1], Decls);
 
-  EXPECT_EQ(Cpp::GetQualifiedName(0), "<unnamed>");
+  EXPECT_EQ(Cpp::GetQualifiedName(nullptr), "<unnamed>");
   EXPECT_EQ(Cpp::GetQualifiedName(Decls[0]), "N");
   EXPECT_EQ(Cpp::GetQualifiedName(Decls[1]), "N::C");
   EXPECT_EQ(Cpp::GetQualifiedName(Decls[3]), "N::C::i");
@@ -550,7 +792,7 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, ScopeReflection_GetQualifiedCompleteName) {
   GetAllSubDecls(Decls[0], Decls);
   GetAllSubDecls(Decls[1], Decls);
 
-  EXPECT_EQ(Cpp::GetQualifiedCompleteName(0), "<unnamed>");
+  EXPECT_EQ(Cpp::GetQualifiedCompleteName(nullptr), "<unnamed>");
   EXPECT_EQ(Cpp::GetQualifiedCompleteName(Decls[0]), "N");
   EXPECT_EQ(Cpp::GetQualifiedCompleteName(Decls[1]), "N::C");
   EXPECT_EQ(Cpp::GetQualifiedCompleteName(Decls[2]), "N::A");
@@ -574,7 +816,7 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, ScopeReflection_GetUsingNamespaces) {
   )";
 
   GetAllTopLevelDecls(code, Decls);
-  std::vector<void *> usingNamespaces;
+  std::vector<Cpp::DeclRef> usingNamespaces;
   usingNamespaces = Cpp::GetUsingNamespaces(
           Decls[0]->getASTContext().getTranslationUnitDecl());
 
@@ -587,12 +829,13 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, ScopeReflection_GetUsingNamespaces) {
   )";
 
   GetAllTopLevelDecls(code1, Decls1);
-  std::vector<void*> usingNamespaces1;
+  std::vector<Cpp::DeclRef> usingNamespaces1;
   usingNamespaces1 = Cpp::GetUsingNamespaces(Decls1[0]);
   EXPECT_EQ(usingNamespaces1.size(), 0);
 }
 
 TYPED_TEST(CPPINTEROP_TEST_MODE, ScopeReflection_GetGlobalScope) {
+  TestFixture::CreateInterpreter();
   EXPECT_EQ(Cpp::GetQualifiedName(Cpp::GetGlobalScope()), "");
   EXPECT_EQ(Cpp::GetName(Cpp::GetGlobalScope()), "");
 }
@@ -629,11 +872,11 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, ScopeReflection_GetScope) {
 
   TestFixture::CreateInterpreter();
   Interp->declare(code);
-  Cpp::TCppScope_t tu = Cpp::GetScope("", 0);
-  Cpp::TCppScope_t ns_N = Cpp::GetScope("N", 0);
-  Cpp::TCppScope_t cl_C = Cpp::GetScope("C", ns_N);
-  Cpp::TCppScope_t td_T = Cpp::GetScope("T", 0);
-  Cpp::TCppScope_t non_existent = Cpp::GetScope("sum", 0);
+  Cpp::DeclRef tu = Cpp::GetScope("", nullptr);
+  Cpp::DeclRef ns_N = Cpp::GetScope("N", nullptr);
+  Cpp::DeclRef cl_C = Cpp::GetScope("C", ns_N);
+  Cpp::DeclRef td_T = Cpp::GetScope("T", nullptr);
+  Cpp::DeclRef non_existent = Cpp::GetScope("sum", nullptr);
 
   EXPECT_EQ(Cpp::GetQualifiedName(tu), "");
   EXPECT_EQ(Cpp::GetQualifiedName(ns_N), "N");
@@ -659,6 +902,14 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, ScopeReflection_GetScopefromCompleteName) {
   EXPECT_EQ(Cpp::GetQualifiedName(Cpp::GetScopeFromCompleteName("N1::N2")), "N1::N2");
   EXPECT_EQ(Cpp::GetQualifiedName(Cpp::GetScopeFromCompleteName("N1::N2::C")), "N1::N2::C");
   EXPECT_EQ(Cpp::GetQualifiedName(Cpp::GetScopeFromCompleteName("N1::N2::C::S")), "N1::N2::C::S");
+  EXPECT_EQ(Cpp::GetScopeFromCompleteName("::N1"), Cpp::GetScope("N1"));
+  EXPECT_EQ(Cpp::GetScopeFromCompleteName("::"), Cpp::GetGlobalScope());
+  EXPECT_EQ(Cpp::GetScopeFromCompleteName(""), Cpp::GetGlobalScope());
+  // Only a leading "::" names the global scope.
+  EXPECT_FALSE(Cpp::GetScopeFromCompleteName("N1::"));
+  EXPECT_FALSE(Cpp::GetScopeFromCompleteName("N1::::N1"));
+  // A missing part does not fall back to a lookup in the global scope.
+  EXPECT_FALSE(Cpp::GetScopeFromCompleteName("N3::N1"));
 }
 
 TYPED_TEST(CPPINTEROP_TEST_MODE, ScopeReflection_GetNamed) {
@@ -678,10 +929,10 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, ScopeReflection_GetNamed) {
   TestFixture::CreateInterpreter(interpreter_args);
 
   Interp->declare(code);
-  Cpp::TCppScope_t ns_N1 = Cpp::GetNamed("N1", nullptr);
-  Cpp::TCppScope_t ns_N2 = Cpp::GetNamed("N2", ns_N1);
-  Cpp::TCppScope_t cl_C = Cpp::GetNamed("C", ns_N2);
-  Cpp::TCppScope_t en_E = Cpp::GetNamed("E", cl_C);
+  Cpp::DeclRef ns_N1 = Cpp::GetNamed("N1", nullptr);
+  Cpp::DeclRef ns_N2 = Cpp::GetNamed("N2", ns_N1);
+  Cpp::DeclRef cl_C = Cpp::GetNamed("C", ns_N2);
+  Cpp::DeclRef en_E = Cpp::GetNamed("E", cl_C);
   EXPECT_EQ(Cpp::GetQualifiedName(ns_N1), "N1");
   EXPECT_EQ(Cpp::GetQualifiedName(ns_N2), "N1::N2");
   EXPECT_EQ(Cpp::GetQualifiedName(cl_C), "N1::N2::C");
@@ -694,12 +945,305 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, ScopeReflection_GetNamed) {
   EXPECT_EQ(Cpp::GetQualifiedName(Cpp::GetNamed("S", cl_C)), "N1::N2::C::S");
 
   Interp->process("#include <string>");
-  Cpp::TCppScope_t std_ns = Cpp::GetNamed("std", nullptr);
-  Cpp::TCppScope_t std_string_class = Cpp::GetNamed("string", std_ns);
-  Cpp::TCppScope_t std_string_npos_var = Cpp::GetNamed("npos", std_string_class);
+  Cpp::DeclRef std_ns = Cpp::GetNamed("std", nullptr);
+  Cpp::DeclRef std_string_class = Cpp::GetNamed("string", std_ns);
+  Cpp::DeclRef std_string_npos_var = Cpp::GetNamed("npos", std_string_class);
   EXPECT_EQ(Cpp::GetQualifiedName(std_ns), "std");
   EXPECT_EQ(Cpp::GetQualifiedName(std_string_class), "std::string");
   EXPECT_EQ(Cpp::GetQualifiedName(std_string_npos_var), "std::basic_string<char>::npos");
+}
+
+// GetNamed on a class scope must find inherited members per [class.qual].
+TYPED_TEST(CPPINTEROP_TEST_MODE, ScopeReflection_GetNamedSearchesBaseClasses) {
+  std::string code = R"(struct GNBase {
+                          typedef int value_type;
+                          int ivalue;
+                        };
+                        struct GNDerived : GNBase {};
+                        struct GNGrandChild : GNDerived {};
+
+                        struct GNLeft  { typedef int T; };
+                        struct GNRight { typedef float T; };
+                        struct GNBoth : GNLeft, GNRight {};
+                        struct GNFwd;
+
+                        template <typename T> struct GNTBase { typedef T type; };
+                        template <typename T> struct GNT : GNTBase<T> {};
+                        GNT<int> gnt_provider();
+                       )";
+
+  std::vector<const char*> interpreter_args = {"-include", "new"};
+  TestFixture::CreateInterpreter(interpreter_args);
+  Interp->declare(code);
+
+  Cpp::DeclRef base = Cpp::GetNamed("GNBase", nullptr);
+  Cpp::DeclRef derived = Cpp::GetNamed("GNDerived", nullptr);
+  ASSERT_TRUE(base);
+  ASSERT_TRUE(derived);
+
+  Cpp::DeclRef vt = Cpp::GetNamed("value_type", derived);
+  ASSERT_TRUE(vt);
+  EXPECT_EQ(Cpp::GetQualifiedName(vt), "GNBase::value_type");
+  EXPECT_EQ(vt, Cpp::GetNamed("value_type", base));
+  EXPECT_EQ(Cpp::GetQualifiedName(Cpp::GetNamed("ivalue", derived)),
+            "GNBase::ivalue");
+
+  EXPECT_EQ(Cpp::GetNamed("value_type", Cpp::GetNamed("GNGrandChild", nullptr)),
+            vt);
+
+  // An ambiguous inherited name stays unresolved.
+  EXPECT_FALSE(Cpp::GetNamed("T", Cpp::GetNamed("GNBoth", nullptr)));
+
+  // A name absent from the class and all of its bases stays unresolved.
+  EXPECT_FALSE(Cpp::GetNamed("no_such_member", derived));
+
+  // A class with no definition reachable anywhere cannot be searched.
+  EXPECT_FALSE(Cpp::GetNamed("value_type", Cpp::GetNamed("GNFwd", nullptr)));
+
+  // A member of an uninstantiated specialization: complete it, then search.
+  Cpp::DeclRef gnt = Cpp::GetScopeFromType(Cpp::GetFunctionReturnType(
+      Cpp::FuncRef{Cpp::GetNamed("gnt_provider").data}));
+  ASSERT_TRUE(gnt);
+  Cpp::DeclRef gnt_type = Cpp::GetNamed("type", gnt);
+  ASSERT_TRUE(gnt_type);
+  EXPECT_EQ(Cpp::GetName(gnt_type), "type");
+}
+
+TYPED_TEST(CPPINTEROP_TEST_MODE, ScopeReflection_GetNamedWithUsing) {
+  // Each subcase covers one form of [namespace.udecl] / [namespace.udir].
+  // GetNamed must look through the alias and return the original decl,
+  // identified by canonical-decl identity.
+  std::string code = R"(
+    namespace N {
+      class C {};
+      int x;
+      void f();
+    }
+    namespace M {
+      using N::C;          // using-declaration: type
+      using N::x;          // using-declaration: variable
+      using N::f;          // using-declaration: function
+    }
+    namespace P {
+      using namespace N;   // using-directive
+    }
+  )";
+
+  TestFixture::CreateInterpreter();
+  Interp->declare(code);
+
+  Cpp::DeclRef ns_N = Cpp::GetNamed("N");
+  Cpp::DeclRef ns_M = Cpp::GetNamed("M");
+  Cpp::DeclRef ns_P = Cpp::GetNamed("P");
+  ASSERT_TRUE(ns_N);
+  ASSERT_TRUE(ns_M);
+  ASSERT_TRUE(ns_P);
+
+  Cpp::DeclRef N_C = Cpp::GetNamed("C", ns_N);
+  Cpp::DeclRef N_x = Cpp::GetNamed("x", ns_N);
+  Cpp::DeclRef N_f = Cpp::GetNamed("f", ns_N);
+  ASSERT_TRUE(N_C);
+  ASSERT_TRUE(N_x);
+  ASSERT_TRUE(N_f);
+
+  // using-declaration: GetNamed inside M should resolve through the
+  // UsingShadowDecl to the original target in N.
+  EXPECT_EQ(Cpp::GetNamed("C", ns_M), N_C)
+      << "using N::C; GetNamed(\"C\", M) should return N::C";
+  EXPECT_EQ(Cpp::GetNamed("x", ns_M), N_x)
+      << "using N::x; GetNamed(\"x\", M) should return N::x";
+  EXPECT_EQ(Cpp::GetNamed("f", ns_M), N_f)
+      << "using N::f; GetNamed(\"f\", M) should return N::f";
+
+  // using-directive: names in N are visible inside P; GetNamed should
+  // surface them as the canonical decls in N.
+  EXPECT_EQ(Cpp::GetNamed("C", ns_P), N_C)
+      << "using namespace N; GetNamed(\"C\", P) should return N::C";
+  EXPECT_EQ(Cpp::GetNamed("x", ns_P), N_x)
+      << "using namespace N; GetNamed(\"x\", P) should return N::x";
+  EXPECT_EQ(Cpp::GetNamed("f", ns_P), N_f)
+      << "using namespace N; GetNamed(\"f\", P) should return N::f";
+
+  // Transitive using-directive ([namespace.qual]): a namespace that does
+  // not declare the name is searched through its using-directives, and
+  // so are the namespaces they nominate, not just the first hop.
+  Interp->declare(R"(
+    namespace P2 { using namespace N; }
+    namespace Q  { using namespace P2; }
+  )");
+  Cpp::DeclRef ns_Q = Cpp::GetNamed("Q");
+  ASSERT_TRUE(ns_Q);
+  EXPECT_EQ(Cpp::GetNamed("C", ns_Q), N_C)
+      << "using namespace P2 (which uses N); GetNamed(\"C\", Q) "
+         "should chase Q -> P2 -> N::C";
+
+  // Ambiguous using-directives: two namespaces define the same name,
+  // both made visible by sibling using-directives. GetNamed must
+  // collapse the ambiguity to nullptr (the qualified lookup finds both
+  // and GetNamed only returns a single result).
+  Interp->declare(R"(
+    namespace N3 { class C {}; }
+    namespace AmbU { using namespace N; using namespace N3; }
+  )");
+  Cpp::DeclRef ns_Amb = Cpp::GetNamed("AmbU");
+  ASSERT_TRUE(ns_Amb);
+  EXPECT_EQ(Cpp::GetNamed("C", ns_Amb), nullptr)
+      << "ambiguous using-directives must return nullptr, not silently "
+         "pick one";
+
+  // Qualified lookup does not search the enclosing scopes
+  // ([namespace.qual]), also not when the namespace or one enclosing it
+  // has a using-directive: neither Encl::enclosing_z nor Encl::Inner::C
+  // is valid C++.
+  Interp->declare(R"(
+    int enclosing_z;
+    namespace Encl {
+      using namespace N;
+      int encl_y;
+      namespace Inner {}
+    }
+  )");
+  Cpp::DeclRef ns_Encl = Cpp::GetNamed("Encl");
+  ASSERT_TRUE(ns_Encl);
+  Cpp::DeclRef ns_Inner = Cpp::GetNamed("Inner", ns_Encl);
+  ASSERT_TRUE(ns_Inner);
+  EXPECT_EQ(Cpp::GetNamed("C", ns_Encl), N_C);
+  EXPECT_FALSE(Cpp::GetNamed("enclosing_z", ns_Encl));
+  EXPECT_FALSE(Cpp::GetNamed("enclosing_z", ns_Inner));
+  EXPECT_FALSE(Cpp::GetNamed("encl_y", ns_Inner));
+  EXPECT_FALSE(Cpp::GetNamed("C", ns_Inner));
+  EXPECT_FALSE(Cpp::GetScope("N", ns_Inner));
+
+  // A hidden friend is not found by qualified lookup, so HF::g names the
+  // one function declared at namespace scope, with or without a
+  // using-directive in the namespace. Two functions declared at
+  // namespace scope are an overload set, which GetNamed does not return.
+  Interp->declare(R"(
+    namespace HF {
+      void g(int);
+      void h(int);
+      void h(double);
+      struct A { friend void g(A); };
+    }
+    namespace HFU {
+      using namespace N;
+      void g(int);
+      struct A { friend void g(A); };
+    }
+  )");
+  for (const char* ns : {"HF", "HFU"}) {
+    Cpp::DeclRef hidden_friend_ns = Cpp::GetNamed(ns);
+    ASSERT_TRUE(hidden_friend_ns) << ns;
+    Cpp::DeclRef g = Cpp::GetNamed("g", hidden_friend_ns);
+    ASSERT_TRUE(g) << ns << "::g should not be hidden by the friend";
+    EXPECT_EQ(Cpp::GetFunctionSignature(Cpp::FuncRef(g.data)),
+              std::string("void ") + ns + "::g(int)");
+  }
+  EXPECT_FALSE(Cpp::GetNamed("h", Cpp::GetNamed("HF")));
+
+  // Anonymous-namespace member visible at TU scope: Within=nullptr
+  // takes the TUScope short-circuit, which runs unqualified lookup.
+  // Pin that the short-circuit still finds the name (the qualified
+  // retry never runs here).
+  Interp->declare("namespace { int hidden_y = 42; }");
+  EXPECT_TRUE(Cpp::GetNamed("hidden_y"))
+      << "anonymous-namespace member should be visible at TU scope";
+}
+
+// A variable is not a scope to look a name up in.
+TYPED_TEST(CPPINTEROP_TEST_MODE, ScopeReflection_GetNamedParentNotAScope) {
+  TestFixture::CreateInterpreter();
+  ASSERT_EQ(Cpp::Declare("int gv = 1; int g2 = 2;"), 0);
+  Cpp::DeclRef gv = Cpp::GetNamed("gv");
+  ASSERT_TRUE(gv);
+  EXPECT_TRUE(Cpp::GetNamed("g2"));
+  EXPECT_FALSE(Cpp::GetNamed("g2", gv));
+  EXPECT_TRUE(Cpp::IsVisibleName("g2"));
+  EXPECT_FALSE(Cpp::IsVisibleName("g2", gv));
+}
+
+TYPED_TEST(CPPINTEROP_TEST_MODE, ScopeReflection_GetNamedEmptyName) {
+  TestFixture::CreateInterpreter();
+  Interp->declare(R"(
+    template <typename T> struct W { T t; };
+    W<int>* wp;
+  )");
+  Cpp::DeclRef W = Cpp::GetScopeFromType(
+      Cpp::GetPointeeType(Cpp::GetVariableType(Cpp::GetNamed("wp"))));
+  const auto* RD = Cpp::unwrap<clang::CXXRecordDecl>(W);
+  ASSERT_TRUE(RD);
+  ASSERT_FALSE(RD->hasDefinition());
+  // Lookup finds nothing by an empty name. Looking it up in W<int> would
+  // instantiate W<int>.
+  EXPECT_FALSE(Cpp::GetNamed("", W));
+  EXPECT_FALSE(Cpp::GetType("", W));
+  EXPECT_FALSE(RD->hasDefinition());
+  EXPECT_FALSE(Cpp::IsVisibleName("", W));
+  EXPECT_FALSE(RD->hasDefinition());
+  EXPECT_TRUE(Cpp::GetNamed("t", W));
+  EXPECT_TRUE(RD->hasDefinition());
+}
+
+TYPED_TEST(CPPINTEROP_TEST_MODE, ScopeReflection_IsVisibleName) {
+  std::string code = R"(
+    namespace N {
+      int x;
+      void f(int);
+      void f(double);
+    }
+    namespace P { using namespace N; }
+    namespace Q { int y; }
+    using namespace P;
+    int z;
+  )";
+
+  TestFixture::CreateInterpreter();
+  Interp->declare(code);
+
+  Cpp::DeclRef ns_N = Cpp::GetNamed("N");
+  Cpp::DeclRef ns_P = Cpp::GetNamed("P");
+  Cpp::DeclRef ns_Q = Cpp::GetNamed("Q");
+  ASSERT_TRUE(ns_N);
+  ASSERT_TRUE(ns_P);
+  ASSERT_TRUE(ns_Q);
+
+  // Direct members, including overload sets.
+  EXPECT_TRUE(Cpp::IsVisibleName("x", ns_N));
+  EXPECT_TRUE(Cpp::IsVisibleName("f", ns_N));
+  // Through a using-directive, also from the global scope, where the
+  // directive is transitive (global -> P -> N).
+  EXPECT_TRUE(Cpp::IsVisibleName("x", ns_P));
+  EXPECT_TRUE(Cpp::IsVisibleName("x"));
+  EXPECT_TRUE(Cpp::IsVisibleName("f", Cpp::GetGlobalScope()));
+  // Enclosing scopes are searched too.
+  EXPECT_TRUE(Cpp::IsVisibleName("z", ns_Q));
+  // Names not reachable by unqualified lookup.
+  EXPECT_FALSE(Cpp::IsVisibleName("y"));
+  EXPECT_FALSE(Cpp::IsVisibleName("y", ns_N));
+  EXPECT_FALSE(Cpp::IsVisibleName("does_not_exist"));
+  EXPECT_FALSE(Cpp::IsVisibleName("does_not_exist", ns_P));
+}
+
+TYPED_TEST(CPPINTEROP_TEST_MODE, ScopeReflection_IsVisibleNameIncomplete) {
+  TestFixture::CreateInterpreter();
+  Interp->declare(R"(
+    int g;
+    template <typename T> struct W { T t; };
+    W<int>* wp;
+    struct Fwd;
+    enum class OpaqueE : int;
+  )");
+  Cpp::DeclRef W = Cpp::GetScopeFromType(
+      Cpp::GetPointeeType(Cpp::GetVariableType(Cpp::GetNamed("wp"))));
+  ASSERT_TRUE(W);
+  ASSERT_FALSE(Cpp::unwrap<clang::CXXRecordDecl>(W)->hasDefinition());
+  // Lookup from within a class template specialization instantiates it.
+  EXPECT_TRUE(Cpp::IsVisibleName("t", W));
+  EXPECT_TRUE(Cpp::unwrap<clang::CXXRecordDecl>(W)->hasDefinition());
+  EXPECT_TRUE(Cpp::IsVisibleName("g", W));
+  // Nothing is visible from a class or enumeration without a definition.
+  EXPECT_FALSE(Cpp::IsVisibleName("g", Cpp::GetNamed("Fwd")));
+  EXPECT_FALSE(Cpp::IsVisibleName("g", Cpp::GetNamed("OpaqueE")));
 }
 
 TYPED_TEST(CPPINTEROP_TEST_MODE, ScopeReflection_GetParentScope) {
@@ -717,13 +1261,13 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, ScopeReflection_GetParentScope) {
   TestFixture::CreateInterpreter();
 
   Interp->declare(code);
-  Cpp::TCppScope_t ns_N1 = Cpp::GetNamed("N1" DFLT_NULLPTR);
-  Cpp::TCppScope_t ns_N2 = Cpp::GetNamed("N2", ns_N1);
-  Cpp::TCppScope_t cl_C = Cpp::GetNamed("C", ns_N2);
-  Cpp::TCppScope_t int_i = Cpp::GetNamed("i", cl_C);
-  Cpp::TCppScope_t en_E = Cpp::GetNamed("E", cl_C);
-  Cpp::TCppScope_t en_A = Cpp::GetNamed("A", cl_C);
-  Cpp::TCppScope_t en_B = Cpp::GetNamed("B", cl_C);
+  Cpp::DeclRef ns_N1 = Cpp::GetNamed("N1");
+  Cpp::DeclRef ns_N2 = Cpp::GetNamed("N2", ns_N1);
+  Cpp::DeclRef cl_C = Cpp::GetNamed("C", ns_N2);
+  Cpp::DeclRef int_i = Cpp::GetNamed("i", cl_C);
+  Cpp::DeclRef en_E = Cpp::GetNamed("E", cl_C);
+  Cpp::DeclRef en_A = Cpp::GetNamed("A", cl_C);
+  Cpp::DeclRef en_B = Cpp::GetNamed("B", cl_C);
 
   EXPECT_EQ(Cpp::GetQualifiedName(Cpp::GetParentScope(ns_N1)), "");
   EXPECT_EQ(Cpp::GetQualifiedName(Cpp::GetParentScope(ns_N2)), "N1");
@@ -732,6 +1276,24 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, ScopeReflection_GetParentScope) {
   EXPECT_EQ(Cpp::GetQualifiedName(Cpp::GetParentScope(en_E)), "N1::N2::C");
   EXPECT_EQ(Cpp::GetQualifiedName(Cpp::GetParentScope(en_A)), "N1::N2::C::E");
   EXPECT_EQ(Cpp::GetQualifiedName(Cpp::GetParentScope(en_B)), "N1::N2::C::E");
+
+  // A linkage spec is a transparent context, not a scope: the parent must be
+  // the enclosing scope. This is the shape of namespace std in the MSVC CRT
+  // headers, whose canonical declaration sits inside `extern "C++" { ... }`.
+  Interp->declare(R"(
+    extern "C++" { namespace NLnk { } }
+    namespace NLnk { class InLnk {}; }
+    extern "C" { namespace NC { class InC {}; } }
+  )");
+  Cpp::DeclRef ns_NLnk = Cpp::GetNamed("NLnk");
+  Cpp::DeclRef cl_InLnk = Cpp::GetNamed("InLnk", ns_NLnk);
+  Cpp::DeclRef ns_NC = Cpp::GetNamed("NC");
+  EXPECT_EQ(Cpp::GetQualifiedName(Cpp::GetParentScope(cl_InLnk)), "NLnk");
+  EXPECT_EQ(Cpp::GetParentScope(ns_NLnk).data,
+            Cpp::GetParentScope(ns_N1).data)
+      << "parent of a namespace declared in a linkage spec should be the TU";
+  EXPECT_EQ(Cpp::GetParentScope(ns_NC).data, Cpp::GetParentScope(ns_N1).data)
+      << "parent of a namespace declared in extern \"C\" should be the TU";
 }
 
 TYPED_TEST(CPPINTEROP_TEST_MODE, ScopeReflection_GetScopeFromType) {
@@ -768,8 +1330,7 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, ScopeReflection_GetScopeFromType) {
           "N::C");
   EXPECT_EQ(Cpp::GetQualifiedName(Cpp::GetScopeFromType(QT2.getAsOpaquePtr())),
           "N::S");
-  EXPECT_EQ(Cpp::GetScopeFromType(QT3.getAsOpaquePtr()),
-          (Cpp::TCppScope_t) 0);
+  EXPECT_FALSE(Cpp::GetScopeFromType(QT3.getAsOpaquePtr()));
   EXPECT_EQ(Cpp::GetQualifiedName(Cpp::GetScopeFromType(QT4.getAsOpaquePtr())),
           "N::C");
   EXPECT_EQ(Cpp::GetQualifiedName(Cpp::GetScopeFromType(QT5.getAsOpaquePtr())),
@@ -845,18 +1406,101 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, ScopeReflection_GetBaseClass) {
   EXPECT_EQ(get_base_class_name(Decls[4], 0), "D");
   EXPECT_EQ(get_base_class_name(Decls[10], 0), "<unnamed>");
 
-  auto* VD = Cpp::GetNamed("var" DFLT_NULLPTR);
-  auto *VT = Cpp::GetVariableType(VD);
-  auto *TC2_A_Decl = Cpp::GetScopeFromType(VT);
-  auto *TC1_A_Decl = Cpp::GetBaseClass(TC2_A_Decl, 0);
+  auto VD = Cpp::GetNamed("var");
+  auto VT = Cpp::GetVariableType(VD);
+  auto TC2_A_Decl = Cpp::GetScopeFromType(VT);
+  auto TC1_A_Decl = Cpp::GetBaseClass(TC2_A_Decl, 0);
   EXPECT_EQ(Cpp::GetCompleteName(TC1_A_Decl), "TC1<A>");
 
-  auto* VD1 = Cpp::GetNamed("var1" DFLT_NULLPTR);
-  auto* VT1 = Cpp::GetVariableType(VD1);
-  auto* TC3_A_Decl = Cpp::GetScopeFromType(VT1);
-  auto* A_class = Cpp::GetBaseClass(TC3_A_Decl, 0);
+  auto VD1 = Cpp::GetNamed("var1");
+  auto VT1 = Cpp::GetVariableType(VD1);
+  auto TC3_A_Decl = Cpp::GetScopeFromType(VT1);
+  auto A_class = Cpp::GetBaseClass(TC3_A_Decl, 0);
   EXPECT_EQ(Cpp::GetCompleteName(A_class), "A");
 }
+
+namespace {
+// Mimics ROOT's runtime-dictionary autoloading: the interpreter knows a
+// class only as a forward declaration (as injected by a non-ACLiC
+// dictionary), and the definition is materialized lazily through the
+// external source when Sema asks to complete the type. Reproduces
+// https://github.com/cms-analysis/HiggsAnalysis-CombinedLimit/issues/1289,
+// where cppjit built the Python proxy from the incomplete declaration and
+// silently dropped the entire base hierarchy.
+class LazyDefinitionSource : public clang::ExternalASTSource {
+public:
+  explicit LazyDefinitionSource(std::map<std::string, std::string> Defs)
+      : Pending(std::move(Defs)) {}
+
+  void CompleteType(clang::TagDecl* Tag) override {
+    auto It = Pending.find(Tag->getName().str());
+    if (It == Pending.end())
+      return;
+    // Erase before declaring: Declare re-enters Sema, which may ask again.
+    std::string Code = std::move(It->second);
+    Pending.erase(It);
+    Cpp::Declare(Code.c_str());
+  }
+
+private:
+  std::map<std::string, std::string> Pending;
+};
+
+TYPED_TEST(CPPINTEROP_TEST_MODE, ScopeReflection_GetBasesOfLazilyDefinedClass) {
+  TestFixture::CreateInterpreter();
+  Cpp::Declare("class LateBoundBase {};"
+               "class LateBoundDerived;"
+               "class LateBoundOther;");
+  Cpp::DeclRef Derived = Cpp::GetNamed("LateBoundDerived");
+  Cpp::DeclRef Other = Cpp::GetNamed("LateBoundOther");
+  ASSERT_TRUE(Derived);
+  ASSERT_TRUE(Other);
+  ASSERT_FALSE(Cpp::IsComplete(Derived));
+  ASSERT_FALSE(Cpp::IsComplete(Other));
+
+  // RequireCompleteTypeImpl consults the ASTContext's external source, not
+  // Sema's; the IntrusiveRefCntPtr hands ownership to the context, which
+  // releases the source at interpreter teardown.
+  ASTContext& Ctx = Interp->getCI()->getASTContext();
+  if (Ctx.getExternalSource())
+    GTEST_SKIP() << "Interpreter already has an external source installed";
+  Ctx.setExternalSource(llvm::IntrusiveRefCntPtr<clang::ExternalASTSource>(
+      new LazyDefinitionSource(
+          {{"LateBoundDerived",
+            "class LateBoundDerived : public LateBoundBase {};"},
+           {"LateBoundOther",
+            "class LateBoundOther : public LateBoundBase {};"}})));
+
+  // Sema only routes a type to the external source when the declaration is
+  // marked as externally stored (as deserialized autoload stubs are). The
+  // AST drops that mark once the external source was asked for the lexical
+  // contents, which may happen while another class is materialized, so
+  // mark each class right before it is first queried.
+  auto MarkAsAutoloadStub = [](Cpp::DeclRef Fwd) {
+    for (auto* RD : Cpp::unwrap<clang::TagDecl>(Fwd)->redecls())
+      RD->setHasExternalLexicalStorage();
+  };
+
+  // Without resolving the definition through Sema, both queries operated
+  // on the forward declaration and saw an empty base list. Each class is
+  // first queried through a different entry point, so that each of them
+  // has to complete the type on its own.
+  MarkAsAutoloadStub(Derived);
+  EXPECT_EQ(Cpp::GetNumBases(Derived), 1U);
+  EXPECT_TRUE(Cpp::IsComplete(Derived));
+  Cpp::DeclRef Base = Cpp::GetBaseClass(Derived, 0);
+  ASSERT_TRUE(Base);
+  EXPECT_EQ(Cpp::GetQualifiedName(Base), "LateBoundBase");
+
+  MarkAsAutoloadStub(Other);
+  Base = Cpp::GetBaseClass(Other, 0);
+  ASSERT_TRUE(Base);
+  EXPECT_EQ(Cpp::GetQualifiedName(Base), "LateBoundBase");
+  EXPECT_TRUE(Cpp::IsComplete(Other));
+  EXPECT_EQ(Cpp::GetNumBases(Other), 1U);
+  EXPECT_FALSE(Cpp::GetBaseClass(Other, 1));
+}
+} // namespace
 
 TYPED_TEST(CPPINTEROP_TEST_MODE, ScopeReflection_IsSubclass) {
   std::vector<Decl *> Decls;
@@ -920,21 +1564,157 @@ CODE;
 #undef Stringify
 #undef CODE
 
-  auto *c = new C();
-  EXPECT_EQ(Cpp::GetBaseClassOffset(Decls[2], Decls[0]), (char *)(A*)c - (char *)c);
-  EXPECT_EQ(Cpp::GetBaseClassOffset(Decls[2], Decls[1]), (char *)(B*)c - (char *)c);
+  std::unique_ptr<C> c(new C());
+  EXPECT_EQ(Cpp::GetBaseClassOffset(Decls[2], Decls[0]),
+            (char*)(A*)c.get() - (char*)c.get());
+  EXPECT_EQ(Cpp::GetBaseClassOffset(Decls[2], Decls[1]),
+            (char*)(B*)c.get() - (char*)c.get());
 
-  auto *d = new D();
-  EXPECT_EQ(Cpp::GetBaseClassOffset(Decls[3], Decls[0]), (char *)(A*)d - (char *)d);
-  EXPECT_EQ(Cpp::GetBaseClassOffset(Decls[3], Decls[1]), (char *)(B*)d - (char *)d);
-  EXPECT_EQ(Cpp::GetBaseClassOffset(Decls[3], Decls[2]), (char *)(C*)d - (char *)d);
+  std::unique_ptr<D> d(new D());
+  EXPECT_EQ(Cpp::GetBaseClassOffset(Decls[3], Decls[0]),
+            (char*)(A*)d.get() - (char*)d.get());
+  EXPECT_EQ(Cpp::GetBaseClassOffset(Decls[3], Decls[1]),
+            (char*)(B*)d.get() - (char*)d.get());
+  EXPECT_EQ(Cpp::GetBaseClassOffset(Decls[3], Decls[2]),
+            (char*)(C*)d.get() - (char*)d.get());
 
-  auto *e = new E();
-  EXPECT_EQ(Cpp::GetBaseClassOffset(Decls[4], Decls[0]), (char *)(A*)e - (char *)e);
-  EXPECT_EQ(Cpp::GetBaseClassOffset(Decls[4], Decls[1]), (char *)(B*)e - (char *)e);
+  std::unique_ptr<E> e(new E());
+  EXPECT_EQ(Cpp::GetBaseClassOffset(Decls[4], Decls[0]),
+            (char*)(A*)e.get() - (char*)e.get());
+  EXPECT_EQ(Cpp::GetBaseClassOffset(Decls[4], Decls[1]),
+            (char*)(B*)e.get() - (char*)e.get());
 
-  auto *g = new G();
-  EXPECT_EQ(Cpp::GetBaseClassOffset(Decls[6], Decls[0]), (char *)(A*)g - (char *)g);
+  std::unique_ptr<G> g(new G());
+  EXPECT_EQ(Cpp::GetBaseClassOffset(Decls[6], Decls[0]),
+            (char*)(A*)g.get() - (char*)g.get());
+}
+
+TYPED_TEST(CPPINTEROP_TEST_MODE, ScopeReflection_GetBaseClassOffsetWithAddress) {
+  std::vector<Decl*> Decls;
+  // Layout fixtures own no resources and do not need custom copy/move members.
+  // NOLINTBEGIN(cppcoreguidelines-special-member-functions)
+#define Stringify(s) Stringifyx(s)
+#define Stringifyx(...) #__VA_ARGS__
+#define CODE                                                                   \
+  struct VB {                                                                  \
+    int m_vb;                                                                  \
+  };                                                                           \
+  struct IC {                                                                  \
+    int m_ic;                                                                  \
+  };                                                                           \
+  struct Pad {                                                                 \
+    std::array<int, 2> padding;                                                \
+  };                                                                           \
+  struct M : Pad, IC {                                                         \
+    int m_m;                                                                   \
+  };                                                                           \
+  struct Lead {                                                                \
+    virtual ~Lead() = default;                                                 \
+    std::array<long, 2> padding;                                               \
+  };                                                                           \
+  struct VD2 : Lead, virtual VB {                                              \
+    int m_vd2;                                                                 \
+  };                                                                           \
+  struct ID3 : Lead, virtual M {                                               \
+    int m_id3;                                                                 \
+  };                                                                           \
+  struct NearlyEmpty {                                                         \
+    virtual ~NearlyEmpty() = default;                                          \
+    virtual int id() const { return 42; }                                      \
+  };                                                                           \
+  struct WithVCalls : virtual NearlyEmpty {                                    \
+    int value;                                                                 \
+    int id() const override { return 7; }                                      \
+  };
+
+  CODE;
+  // NOLINTEND(cppcoreguidelines-special-member-functions)
+  GetAllTopLevelDecls(Stringify(CODE), Decls, false, {"-include", "array"});
+#undef Stringifyx
+#undef Stringify
+#undef CODE
+
+  // These complete types exist only in the host, not in the interpreter.
+  // Other also exists solely for its layout and owns no resources.
+  struct Other { // NOLINT(cppcoreguidelines-special-member-functions)
+    virtual ~Other() = default;
+    std::array<long, 100> padding;
+  };
+  struct Hidden : Other, VD2 {
+    long value;
+  };
+  struct Hidden3 : Other, ID3 {
+    long value;
+  };
+  struct First : virtual NearlyEmpty {};
+  struct HiddenCalls : First, WithVCalls {
+    long value;
+    [[nodiscard]] int id() const override { return WithVCalls::id(); }
+  };
+
+  Hidden hidden;
+  VD2* p = &hidden;
+  int64_t expected = (char*)(VB*)p - (char*)p;
+  ASSERT_NE(Cpp::GetBaseClassOffset(Decls[5], Decls[0]), expected);
+  EXPECT_EQ(Cpp::GetBaseClassOffset(Decls[5], Decls[0], p), expected);
+
+  // The last part of ID3 -> virtual M -> IC has a nonzero non-virtual offset.
+  Hidden3 hidden3;
+  ID3* p3 = &hidden3;
+  int64_t expected_ic = (char*)(IC*)p3 - (char*)p3;
+  ASSERT_NE(Cpp::GetBaseClassOffset(Decls[6], Decls[1]), expected_ic);
+  EXPECT_EQ(Cpp::GetBaseClassOffset(Decls[6], Decls[1], p3), expected_ic);
+
+  // Preserve the static behavior for ordinary bases and the same class.
+  EXPECT_EQ(Cpp::GetBaseClassOffset(Decls[5], Decls[4], p),
+            (char*)(Lead*)p - (char*)p);
+  EXPECT_EQ(Cpp::GetBaseClassOffset(Decls[5], Decls[5], p), 0);
+
+  // A complete VD2 has a nonzero vbptr offset on Microsoft targets.
+  VD2 complete;
+  EXPECT_EQ(Cpp::GetBaseClassOffset(Decls[5], Decls[0], &complete),
+            Cpp::GetBaseClassOffset(Decls[5], Decls[0]));
+  EXPECT_EQ(Cpp::GetBaseClassOffset(Decls[5], Decls[0], &complete),
+            (char*)(VB*)&complete - (char*)&complete);
+
+  // A nearly-empty virtual base introduces vcall slots on Itanium targets.
+  // It can precede the WithVCalls subobject, requiring a signed offset.
+  HiddenCalls hidden_calls;
+  WithVCalls* pc = &hidden_calls;
+  EXPECT_EQ(pc->id(), 7);
+  EXPECT_EQ(Cpp::GetBaseClassOffset(Decls[8], Decls[7], pc),
+            (char*)(NearlyEmpty*)pc - (char*)pc);
+}
+
+// There is no offset of a class that is not a base, or that is a base twice.
+TYPED_TEST(CPPINTEROP_TEST_MODE, ScopeReflection_GetBaseClassOffsetNotABase) {
+  TestFixture::CreateInterpreter();
+  ASSERT_EQ(Cpp::Declare(R"(
+    struct A { int a; };
+    struct U { int u; };
+    struct B : A {};
+    struct C : A {};
+    struct D : B, C {};
+    struct F;
+    struct F {};
+    struct G : F {};
+  )"),
+            0);
+  Cpp::DeclRef A = Cpp::GetNamed("A");
+  Cpp::DeclRef B = Cpp::GetNamed("B");
+  Cpp::DeclRef C = Cpp::GetNamed("C");
+  Cpp::DeclRef D = Cpp::GetNamed("D");
+  // GetNamed answers the first declaration of F, not its definition.
+  Cpp::DeclRef FirstF = Cpp::GetNamed("F");
+  Cpp::DeclRef DefF = Cpp::GetOrForceDefinition(FirstF);
+  ASSERT_NE(FirstF.data, DefF.data);
+  EXPECT_EQ(Cpp::GetBaseClassOffset(FirstF, DefF), 0);
+  EXPECT_EQ(Cpp::GetBaseClassOffset(Cpp::GetNamed("G"), DefF), 0);
+  EXPECT_EQ(Cpp::GetBaseClassOffset(Cpp::GetNamed("U"), A), -1);
+  EXPECT_EQ(Cpp::GetBaseClassOffset(A, B), -1);
+  EXPECT_EQ(Cpp::GetBaseClassOffset(D, A), -1);
+  EXPECT_EQ(Cpp::GetBaseClassOffset(D, B), 0);
+  EXPECT_EQ(Cpp::GetBaseClassOffset(D, C), (int64_t)sizeof(int));
 }
 
 TYPED_TEST(CPPINTEROP_TEST_MODE, ScopeReflection_GetAllCppNames) {
@@ -995,21 +1775,9 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, ScopeReflection_InstantiateNNTPClassTemplate) {
   GetAllTopLevelDecls(code, Decls);
 
   ASTContext &C = Interp->getCI()->getASTContext();
-  Cpp::TCppType_t IntTy = C.IntTy.getAsOpaquePtr();
-  std::vector<Cpp::TemplateArgInfo> args1 = {{IntTy, "5"}};
-  EXPECT_TRUE(Cpp::InstantiateTemplate(Decls[0], args1.data(),
-                                       /*type_size*/ args1.size() DFLT_FALSE));
-
-  // C API
-  auto* I = clang_createInterpreterFromRawPtr(Cpp::GetInterpreter());
-  CXTemplateArgInfo Args1[] = {{IntTy, "5"}};
-  auto C_API_SHIM = [&](auto Decl) {
-    return clang_instantiateTemplate(make_scope(Decl, I), Args1, 1).data[0];
-  };
-  EXPECT_NE(C_API_SHIM(Decls[0]), nullptr);
-  // Clean up resources
-  clang_Interpreter_takeInterpreterAsPtr(I);
-  clang_Interpreter_dispose(I);
+  Cpp::TypeRef IntTy = C.IntTy.getAsOpaquePtr();
+  std::vector<Cpp::TemplateArgInfo> args1 = {{IntTy.data, "5"}};
+  EXPECT_TRUE(Cpp::InstantiateTemplate(Decls[0], args1));
 }
 
 TYPED_TEST(CPPINTEROP_TEST_MODE, ScopeReflection_InstantiateVarTemplate) {
@@ -1022,11 +1790,9 @@ template<class T> constexpr T pi = T(3.1415926535897932385L);
   ASTContext& C = Interp->getCI()->getASTContext();
 
   std::vector<Cpp::TemplateArgInfo> args1 = {C.IntTy.getAsOpaquePtr()};
-  auto* Instance1 =
-      Cpp::InstantiateTemplate(Decls[0], args1.data(),
-                               /*type_size*/ args1.size() DFLT_FALSE);
-  EXPECT_TRUE(isa<VarDecl>((Decl*)Instance1));
-  auto* VD = cast<VarTemplateSpecializationDecl>((Decl*)Instance1);
+  auto Instance1 = Cpp::InstantiateTemplate(Decls[0], args1);
+  EXPECT_TRUE(isa<VarDecl>(Cpp::unwrap<Decl>(Instance1)));
+  auto* VD = cast<VarTemplateSpecializationDecl>(Cpp::unwrap<Decl>(Instance1));
   VarTemplateDecl* VDTD1 = VD->getSpecializedTemplate();
   EXPECT_TRUE(VDTD1->isThisDeclarationADefinition());
   TemplateArgument TA1 = (*VD->getTemplateArgsAsWritten())[0].getArgument();
@@ -1043,11 +1809,9 @@ template<typename T> T TrivialFnTemplate() { return T(); }
   ASTContext& C = Interp->getCI()->getASTContext();
 
   std::vector<Cpp::TemplateArgInfo> args1 = {C.IntTy.getAsOpaquePtr()};
-  auto* Instance1 =
-      Cpp::InstantiateTemplate(Decls[0], args1.data(),
-                               /*type_size*/ args1.size() DFLT_FALSE);
-  EXPECT_TRUE(isa<FunctionDecl>((Decl*)Instance1));
-  FunctionDecl* FD = cast<FunctionDecl>((Decl*)Instance1);
+  auto Instance1 = Cpp::InstantiateTemplate(Decls[0], args1);
+  EXPECT_TRUE(isa<FunctionDecl>(Cpp::unwrap<Decl>(Instance1)));
+  FunctionDecl* FD = cast<FunctionDecl>(Cpp::unwrap<Decl>(Instance1));
   FunctionDecl* FnTD1 = FD->getTemplateInstantiationPattern();
   EXPECT_TRUE(FnTD1->isThisDeclarationADefinition());
   TemplateArgument TA1 = FD->getTemplateSpecializationArgs()->get(0);
@@ -1056,14 +1820,13 @@ template<typename T> T TrivialFnTemplate() { return T(); }
 
 TYPED_TEST(CPPINTEROP_TEST_MODE,
            ScopeReflection_InstantiateTemplateFunctionFromString) {
-  if (llvm::sys::RunningOnValgrind())
-    GTEST_SKIP() << "XFAIL due to Valgrind report";
   std::vector<const char*> interpreter_args = {"-include", "new"};
   TestFixture::CreateInterpreter(interpreter_args);
   std::string code = R"(#include <memory>)";
   Interp->process(code);
   const char* str = "std::make_unique<int,int>";
-  auto* Instance1 = (Decl*)Cpp::InstantiateTemplateFunctionFromString(str);
+  auto* Instance1 =
+      Cpp::unwrap<Decl>(Cpp::InstantiateTemplateFunctionFromString(str));
   EXPECT_TRUE(Instance1);
 }
 
@@ -1111,54 +1874,103 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, ScopeReflection_InstantiateTemplate) {
   ASTContext &C = Interp->getCI()->getASTContext();
 
   std::vector<Cpp::TemplateArgInfo> args1 = {C.IntTy.getAsOpaquePtr()};
-  auto* Instance1 =
-      Cpp::InstantiateTemplate(Decls[0], args1.data(),
-                               /*type_size*/ args1.size() DFLT_FALSE);
-  EXPECT_TRUE(isa<ClassTemplateSpecializationDecl>((Decl*)Instance1));
-  auto *CTSD1 = static_cast<ClassTemplateSpecializationDecl*>(Instance1);
+  auto Instance1 = Cpp::InstantiateTemplate(Decls[0], args1);
+  EXPECT_TRUE(
+      isa<ClassTemplateSpecializationDecl>(Cpp::unwrap<Decl>(Instance1)));
+  auto* CTSD1 =
+      cast<ClassTemplateSpecializationDecl>(Cpp::unwrap<Decl>(Instance1));
   EXPECT_TRUE(CTSD1->hasDefinition());
   TemplateArgument TA1 = CTSD1->getTemplateArgs().get(0);
   EXPECT_TRUE(TA1.getAsType()->isIntegerType());
   EXPECT_TRUE(CTSD1->hasDefinition());
 
-  auto Instance2 = Cpp::InstantiateTemplate(Decls[1], nullptr,
-                                            /*type_size*/ 0 DFLT_FALSE);
-  EXPECT_TRUE(isa<ClassTemplateSpecializationDecl>((Decl*)Instance2));
-  auto *CTSD2 = static_cast<ClassTemplateSpecializationDecl*>(Instance2);
+  auto Instance2 = Cpp::InstantiateTemplate(Decls[1], {});
+  EXPECT_TRUE(
+      isa<ClassTemplateSpecializationDecl>(Cpp::unwrap<Decl>(Instance2)));
+  auto* CTSD2 =
+      cast<ClassTemplateSpecializationDecl>(Cpp::unwrap<Decl>(Instance2));
   EXPECT_TRUE(CTSD2->hasDefinition());
   TemplateArgument TA2 = CTSD2->getTemplateArgs().get(0);
   EXPECT_TRUE(TA2.getAsType()->isIntegerType());
 
   std::vector<Cpp::TemplateArgInfo> args3 = {C.IntTy.getAsOpaquePtr()};
-  auto* Instance3 =
-      Cpp::InstantiateTemplate(Decls[2], args3.data(),
-                               /*type_size*/ args3.size() DFLT_FALSE);
-  EXPECT_TRUE(isa<ClassTemplateSpecializationDecl>((Decl*)Instance3));
-  auto *CTSD3 = static_cast<ClassTemplateSpecializationDecl*>(Instance3);
+  auto Instance3 = Cpp::InstantiateTemplate(Decls[2], args3);
+  EXPECT_TRUE(
+      isa<ClassTemplateSpecializationDecl>(Cpp::unwrap<Decl>(Instance3)));
+  auto* CTSD3 =
+      cast<ClassTemplateSpecializationDecl>(Cpp::unwrap<Decl>(Instance3));
   EXPECT_TRUE(CTSD3->hasDefinition());
   TemplateArgument TA3_0 = CTSD3->getTemplateArgs().get(0);
   TemplateArgument TA3_1 = CTSD3->getTemplateArgs().get(1);
   EXPECT_TRUE(TA3_0.getAsType()->isIntegerType());
   EXPECT_TRUE(Cpp::IsRecordType(TA3_1.getAsType().getAsOpaquePtr()));
 
-  std::vector<Cpp::TCppFunction_t> Inst3_methods;
+  std::vector<Cpp::FuncRef> Inst3_methods;
   Cpp::GetClassMethods(Instance3, Inst3_methods);
   EXPECT_EQ(Cpp::GetFunctionSignature(Inst3_methods[0]),
             "C1<int>::C1(const C0<int> &val)");
 
   std::vector<Cpp::TemplateArgInfo> args4 = {C.IntTy.getAsOpaquePtr(),
                                                {C.IntTy.getAsOpaquePtr(), "3"}};
-  auto* Instance4 =
-      Cpp::InstantiateTemplate(Decls[3], args4.data(),
-                               /*type_size*/ args4.size() DFLT_FALSE);
+  auto Instance4 = Cpp::InstantiateTemplate(Decls[3], args4);
 
-  EXPECT_TRUE(isa<ClassTemplateSpecializationDecl>((Decl*)Instance4));
-  auto *CTSD4 = static_cast<ClassTemplateSpecializationDecl*>(Instance4);
+  EXPECT_TRUE(
+      isa<ClassTemplateSpecializationDecl>(Cpp::unwrap<Decl>(Instance4)));
+  auto* CTSD4 =
+      cast<ClassTemplateSpecializationDecl>(Cpp::unwrap<Decl>(Instance4));
   EXPECT_TRUE(CTSD4->hasDefinition());
   TemplateArgument TA4_0 = CTSD4->getTemplateArgs().get(0);
   TemplateArgument TA4_1 = CTSD4->getTemplateArgs().get(1);
   EXPECT_TRUE(TA4_0.getAsType()->isIntegerType());
   EXPECT_TRUE(TA4_1.getAsIntegral() == 3);
+}
+
+// A class template that does not instantiate must not fail the next input.
+TYPED_TEST(CPPINTEROP_TEST_MODE,
+           ScopeReflection_InstantiateTemplate_ErrorDoesNotStick) {
+  TestFixture::CreateInterpreter();
+  ASSERT_EQ(
+      Cpp::Declare("template <class T> struct Bad { typename T::nope x; };"),
+      0);
+  std::vector<Cpp::TemplateArgInfo> args = {Cpp::GetType("int").data};
+  // Capture the error: on Windows, MSBuild fails the test step for an
+  // error-like line in its output.
+  testing::internal::CaptureStderr();
+  Cpp::InstantiateTemplate(Cpp::GetNamed("Bad"), args);
+  std::string err = testing::internal::GetCapturedStderr();
+  EXPECT_NE(err.find("Bad<int>"), std::string::npos);
+  EXPECT_EQ(Cpp::Declare("int after_bad = 1;"), 0);
+}
+
+TYPED_TEST(CPPINTEROP_TEST_MODE, ScopeReflection_GetClassTemplateArgs) {
+  std::vector<Decl*> Decls;
+  std::string code = R"(
+        template<typename _Signature>
+        class function;
+
+        template<typename _Res, typename... _ArgTypes>
+        class function<_Res(_ArgTypes...)> {};
+
+        function<int(int)> f;
+    )";
+
+  GetAllTopLevelDecls(code, Decls);
+
+  Cpp::DeclRef f = Cpp::GetScopeFromType(Cpp::GetVariableType(Decls.back()));
+  EXPECT_TRUE(f);
+
+  std::vector<Cpp::TemplateArgInfo> tmpl_args;
+  Cpp::GetClassTemplateArgs(f, tmpl_args);
+  EXPECT_EQ(tmpl_args.size(), 1);
+
+  EXPECT_EQ(Cpp::GetTypeAsString(tmpl_args[0].m_Type), "int (int)");
+
+  tmpl_args.clear();
+  Cpp::GetClassTemplateInstantiationArgs(f, tmpl_args);
+  EXPECT_EQ(tmpl_args.size(), 2);
+
+  EXPECT_EQ(Cpp::GetTypeAsString(tmpl_args[0].m_Type), "int");
+  EXPECT_EQ(Cpp::GetTypeAsString(tmpl_args[1].m_Type), "int");
 }
 
 TYPED_TEST(CPPINTEROP_TEST_MODE,
@@ -1173,14 +1985,14 @@ TYPED_TEST(CPPINTEROP_TEST_MODE,
 
   GetAllTopLevelDecls(code, Decls);
 
-  auto* v1 = Cpp::GetNamed("v1" DFLT_NULLPTR);
-  auto* v2 = Cpp::GetNamed("v2" DFLT_NULLPTR);
-  auto* v3 = Cpp::GetNamed("v3" DFLT_NULLPTR);
+  auto v1 = Cpp::GetNamed("v1");
+  auto v2 = Cpp::GetNamed("v2");
+  auto v3 = Cpp::GetNamed("v3");
   EXPECT_TRUE(v1 && v2 && v3);
 
-  auto *v1_class = Cpp::GetScopeFromType(Cpp::GetVariableType(v1));
-  auto *v2_class = Cpp::GetScopeFromType(Cpp::GetVariableType(v2));
-  auto *v3_class = Cpp::GetScopeFromType(Cpp::GetVariableType(v3));
+  auto v1_class = Cpp::GetScopeFromType(Cpp::GetVariableType(v1));
+  auto v2_class = Cpp::GetScopeFromType(Cpp::GetVariableType(v2));
+  auto v3_class = Cpp::GetScopeFromType(Cpp::GetVariableType(v3));
   EXPECT_TRUE(v1_class && v2_class && v3_class);
 
   std::vector<Cpp::TemplateArgInfo> instance_types;
@@ -1197,11 +2009,17 @@ TYPED_TEST(CPPINTEROP_TEST_MODE,
 
   Cpp::GetClassTemplateInstantiationArgs(v3_class, instance_types);
   EXPECT_TRUE(instance_types.size() == 0);
+
+  // Null or non-specialization decls must degrade to "no args", not crash
+  // (a silently-failed trampoline instantiation reaches here with null).
+  instance_types.clear();
+  Cpp::GetClassTemplateInstantiationArgs(nullptr, instance_types);
+  EXPECT_TRUE(instance_types.empty());
+  Cpp::GetClassTemplateInstantiationArgs(v1, instance_types); // a VarDecl
+  EXPECT_TRUE(instance_types.empty());
 }
 
 TYPED_TEST(CPPINTEROP_TEST_MODE, ScopeReflection_IncludeVector) {
-  if (llvm::sys::RunningOnValgrind())
-      GTEST_SKIP() << "XFAIL due to Valgrind report";
   std::string code = R"(
     #include <vector>
     #include <iostream>
@@ -1212,8 +2030,6 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, ScopeReflection_IncludeVector) {
 }
 
 TYPED_TEST(CPPINTEROP_TEST_MODE, ScopeReflection_GetOperator) {
-  if (llvm::sys::RunningOnValgrind())
-    GTEST_SKIP() << "XFAIL due to Valgrind report";
 
   TestFixture::CreateInterpreter();
 
@@ -1249,44 +2065,39 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, ScopeReflection_GetOperator) {
     }
   )";
 
-  Cpp::Declare(code.c_str() DFLT_FALSE);
+  Cpp::Declare(code.c_str());
 
-  std::vector<Cpp::TCppFunction_t> ops;
+  std::vector<Cpp::FuncRef> ops;
 
-  Cpp::GetOperator(Cpp::GetGlobalScope(), Cpp::Operator::OP_Plus,
-                   ops DFLT_OP_ARITY);
+  Cpp::GetOperator(Cpp::GetGlobalScope(), Cpp::Operator::OP_Plus, ops);
   EXPECT_EQ(ops.size(), 1);
   ops.clear();
 
-  Cpp::GetOperator(Cpp::GetGlobalScope(), Cpp::Operator::OP_Minus,
-                   ops DFLT_OP_ARITY);
+  Cpp::GetOperator(Cpp::GetGlobalScope(), Cpp::Operator::OP_Minus, ops);
   EXPECT_EQ(ops.size(), 1);
   ops.clear();
 
-  Cpp::GetOperator(Cpp::GetGlobalScope(), Cpp::Operator::OP_Star,
-                   ops DFLT_OP_ARITY);
+  Cpp::GetOperator(Cpp::GetGlobalScope(), Cpp::Operator::OP_Star, ops);
   EXPECT_EQ(ops.size(), 0);
   ops.clear();
 
   // operators defined within a namespace
-  Cpp::GetOperator(Cpp::GetScope("extra_ops" DFLT_0), Cpp::Operator::OP_Plus,
-                   ops DFLT_OP_ARITY);
+  Cpp::GetOperator(Cpp::GetScope("extra_ops"), Cpp::Operator::OP_Plus, ops);
   EXPECT_EQ(ops.size(), 2);
   ops.clear();
 
   // unary operator
-  Cpp::GetOperator(Cpp::GetScope("extra_ops" DFLT_0), Cpp::Operator::OP_Tilde,
-                   ops DFLT_OP_ARITY);
+  Cpp::GetOperator(Cpp::GetScope("extra_ops"), Cpp::Operator::OP_Tilde, ops);
   EXPECT_EQ(ops.size(), 1);
   ops.clear();
 
-  Cpp::GetOperator(Cpp::GetScope("extra_ops" DFLT_0), Cpp::Operator::OP_Tilde,
-                   ops, Cpp::OperatorArity::kUnary);
+  Cpp::GetOperator(Cpp::GetScope("extra_ops"), Cpp::Operator::OP_Tilde, ops,
+                   Cpp::OperatorArity::kUnary);
   EXPECT_EQ(ops.size(), 1);
   ops.clear();
 
-  Cpp::GetOperator(Cpp::GetScope("extra_ops" DFLT_0), Cpp::Operator::OP_Tilde,
-                   ops, Cpp::OperatorArity::kBinary);
+  Cpp::GetOperator(Cpp::GetScope("extra_ops"), Cpp::Operator::OP_Tilde, ops,
+                   Cpp::OperatorArity::kBinary);
   EXPECT_EQ(ops.size(), 0);
 
   std::string inheritance_code = R"(
@@ -1305,15 +2116,13 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, ScopeReflection_GetOperator) {
     }
   };
   )";
-  Cpp::Declare(inheritance_code.c_str() DFLT_FALSE);
+  Cpp::Declare(inheritance_code.c_str());
 
   ops.clear();
-  Cpp::GetOperator(Cpp::GetScope("Child" DFLT_0), Cpp::Operator::OP_Plus,
-                   ops DFLT_OP_ARITY);
+  Cpp::GetOperator(Cpp::GetScope("Child"), Cpp::Operator::OP_Plus, ops);
   EXPECT_EQ(ops.size(), 1);
 
   ops.clear();
-  Cpp::GetOperator(Cpp::GetScope("Child" DFLT_0), Cpp::Operator::OP_Minus,
-                   ops DFLT_OP_ARITY);
+  Cpp::GetOperator(Cpp::GetScope("Child"), Cpp::Operator::OP_Minus, ops);
   EXPECT_EQ(ops.size(), 1);
 }

@@ -13,8 +13,29 @@ option(CPPINTEROP_USE_CLING "Use Cling as backend" OFF)
 option(CPPINTEROP_USE_REPL "Use clang-repl as backend" ON)
 option(CPPINTEROP_ENABLE_TESTING "Enable the CppInterOp testing infrastructure." ON)
 option(CPPINTEROP_ENABLE_BENCHMARKS "Enable the CppInterOp benchmark infrastructure." ON)
+
+#=Set OFF to suppress install() rules and route CppInterOp through
+# add_llvm_library(... BUILDTREE_ONLY)
+option(CPPINTEROP_INSTALL "Generate install rules for CppInterOp" ON)
+
+# OFF to ship the shared library as a single unversioned file, matching
+# the Darwin layout: archives that cannot carry symlinks (Python wheels)
+# would otherwise materialize the SOVERSION namelink as a second full copy.
+option(CPPINTEROP_SHARED_LIBRARY_VERSIONING
+  "Attach CppInterOp's SOVERSION (major.minor) and namelink on ELF" ON)
+
+set(CPPINTEROP_BAKED_INTERPRETER_ARGS "" CACHE STRING
+  "Space-separated arguments passed at interpreter creation (no quoting: arguments containing spaces are not supported)")
 if(EMSCRIPTEN)
-  set(CPPINTEROP_EXTRA_WASM_FLAGS "-fwasm-exceptions" CACHE STRING "Extra flags for wasm")
+  set(CPPINTEROP_LIBRARY_WASM_FLAGS "-Oz" CACHE STRING "Extra flags for build of CppInterOp library")
+  set(CPPINTEROP_EXTRA_WASM_FLAGS "-fwasm-exceptions -flto" CACHE STRING "Extra flags for wasm (all targets)")
+endif()
+
+# Clad plugin options
+option(CPPINTEROP_ENABLE_CLAD "Enable the Clad automatic differentiation plugin." OFF)
+set(CLAD_BUILD_TYPE "Release" CACHE STRING "Build type for clad plugins")
+if(EMSCRIPTEN AND CPPINTEROP_ENABLE_CLAD)
+  message(FATAL_ERROR "CPPINTEROP_ENABLE_CLAD is not supported for Emscripten builds yet.")
 endif()
 
 if (CPPINTEROP_USE_CLING AND CPPINTEROP_USE_REPL)
@@ -78,15 +99,15 @@ if( CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR )
 include(GNUInstallDirs)
   ## Define supported version of clang and llvm
 
-  set(CLANG_MIN_SUPPORTED 19.0)
-  set(CLANG_MAX_SUPPORTED "21.1.x")
-  set(CLANG_VERSION_UPPER_BOUND 22.0.0)
-  set(LLD_MIN_SUPPORTED 19.0)
-  set(LLD_MAX_SUPPORTED "21.1.x")
-  set(LLD_VERSION_UPPER_BOUND 22.0.0)
-  set(LLVM_MIN_SUPPORTED 19.0)
-  set(LLVM_MAX_SUPPORTED "21.1.x")
-  set(LLVM_VERSION_UPPER_BOUND 22.0.0)
+  set(CLANG_MIN_SUPPORTED 21.0)
+  set(CLANG_MAX_SUPPORTED "23.1.x")
+  set(CLANG_VERSION_UPPER_BOUND 24.0.0)
+  set(LLD_MIN_SUPPORTED 21.0)
+  set(LLD_MAX_SUPPORTED "23.1.x")
+  set(LLD_VERSION_UPPER_BOUND 24.0.0)
+  set(LLVM_MIN_SUPPORTED 21.0)
+  set(LLVM_MAX_SUPPORTED "23.1.x")
+  set(LLVM_VERSION_UPPER_BOUND 24.0.0)
 
   ## Set Cmake packages search order
 
@@ -246,7 +267,7 @@ endif()
     set (CMAKE_CXX_STANDARD 17)
   endif()
   if (CMAKE_CXX_STANDARD LESS 17)
-    message(fatal "LLVM/CppInterOp requires c++17 or later")
+    message(FATAL_ERROR  "LLVM/CppInterOp requires c++17 or later")
   endif()
 
   ## Find supported Cling
@@ -286,11 +307,32 @@ endif()
 
   set( CPPINTEROP_BUILT_STANDALONE 1 )
 
+  # LLVM_USE_SANITIZER is not exported via LLVMConfig.cmake. When building
+  # against an LLVM build tree (not an installed package), import the setting
+  # so that HandleLLVMOptions applies matching -fsanitize= flags.
+  if (NOT DEFINED LLVM_USE_SANITIZER
+      AND EXISTS "${LLVM_BINARY_DIR}/CMakeCache.txt")
+    load_cache("${LLVM_BINARY_DIR}" READ_WITH_PREFIX _LLVM_
+               LLVM_USE_SANITIZER)
+    if (_LLVM_LLVM_USE_SANITIZER)
+      set(LLVM_USE_SANITIZER "${_LLVM_LLVM_USE_SANITIZER}")
+      message(STATUS "Matching LLVM sanitizer: LLVM_USE_SANITIZER=${LLVM_USE_SANITIZER}")
+    endif ()
+  endif ()
+
   include(AddLLVM)
   include(HandleLLVMOptions)
+  include(TableGen)
 endif()
 
 set(CMAKE_INCLUDE_CURRENT_DIR ON)
+
+# Generated .inc files from cppinterop-tblgen live under our own build
+# subtree. Use CMAKE_CURRENT_BINARY_DIR so consumers embedding CppInterOP
+# via add_subdirectory() (e.g. ROOT) don't write CppInterOp artifacts into
+# top-level build/include
+set(CPPINTEROP_GEN_DIR ${CMAKE_CURRENT_BINARY_DIR}/include/CppInterOp)
+include_directories(${CMAKE_CURRENT_BINARY_DIR}/include)
 
 # In rare cases we might want to have clang installed in a different place
 # than llvm and the header files should be found first (even though the
@@ -309,16 +351,53 @@ include_directories(SYSTEM ${LLVM_INCLUDE_DIRS})
 separate_arguments(LLVM_DEFINITIONS_LIST NATIVE_COMMAND ${LLVM_DEFINITIONS})
 add_definitions(${LLVM_DEFINITIONS_LIST})
 
-string(REGEX REPLACE "/lib/cmake/llvm$" "" LLVM_BINARY_LIB_DIR "${LLVM_DIR}")
-add_definitions(-DLLVM_BINARY_LIB_DIR="${LLVM_BINARY_LIB_DIR}")
+# Bundle the ORC runtime + executor inside CppInterOp's distribution
+# so the OOP-JIT path is self-contained: no extra package to install,
+# no resource-dir scan in the host's clang tree at runtime. Paths are
+# baked at build time (CPPINTEROP_RUNTIME_{BUILD,INSTALL}_DIR in
+# Compatibility.h) and probed via fs::exists.
+set(CPPINTEROP_RUNTIME_SUBDIR "cppinterop-rt")
+set(CPPINTEROP_RUNTIME_BUILDTREE_DIR
+    "${CMAKE_BINARY_DIR}/lib/${CPPINTEROP_RUNTIME_SUBDIR}")
 
-if(LLVM_BUILT_WITH_OOP_JIT)
-  if((CMAKE_SYSTEM_NAME STREQUAL "Darwin" AND CMAKE_SYSTEM_PROCESSOR MATCHES "arm64") OR
-     (CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64"))
-    add_definitions(-DLLVM_BUILT_WITH_OOP_JIT)
-  else()
-    message(FATAL_ERROR "LLVM_BUILT_WITH_OOP_JIT is only supported on MacOS arm64 or Linux x86_64. Build aborted.")
+if(LLVM_VERSION_MAJOR GREATER 21)
+  find_package(LLVMOrcRuntime QUIET MODULE)
+endif()
+
+if(LLVMOrcRuntime_FOUND)
+  message(STATUS "CppInterOp OOP-JIT runtime:")
+  message(STATUS "  orc_rt:   ${LLVMOrcRuntime_LIBRARY}")
+  message(STATUS "  executor: ${LLVMOrcRuntime_EXECUTOR}")
+
+  file(MAKE_DIRECTORY "${CPPINTEROP_RUNTIME_BUILDTREE_DIR}")
+  configure_file("${LLVMOrcRuntime_LIBRARY}"
+                 "${CPPINTEROP_RUNTIME_BUILDTREE_DIR}/liborc_rt.a"
+                 COPYONLY)
+  configure_file("${LLVMOrcRuntime_EXECUTOR}"
+                 "${CPPINTEROP_RUNTIME_BUILDTREE_DIR}/llvm-jitlink-executor"
+                 COPYONLY)
+  if(CPPINTEROP_INSTALL)
+    install(FILES "${LLVMOrcRuntime_LIBRARY}"
+            DESTINATION "${CMAKE_INSTALL_LIBDIR}/${CPPINTEROP_RUNTIME_SUBDIR}"
+            RENAME liborc_rt.a)
+    install(PROGRAMS "${LLVMOrcRuntime_EXECUTOR}"
+            DESTINATION "${CMAKE_INSTALL_LIBDIR}/${CPPINTEROP_RUNTIME_SUBDIR}"
+            RENAME llvm-jitlink-executor)
   endif()
+
+  # Bake build-tree and install-tree runtime locations into the library
+  # so it can locate the bundled parts at runtime without dladdr or any
+  # platform-specific self-DSO discovery.
+  add_definitions(
+    "-DCPPINTEROP_RUNTIME_BUILD_DIR=\"${CPPINTEROP_RUNTIME_BUILDTREE_DIR}\""
+    "-DCPPINTEROP_RUNTIME_INSTALL_DIR=\"${CMAKE_INSTALL_FULL_LIBDIR}/${CPPINTEROP_RUNTIME_SUBDIR}\"")
+elseif(LLVM_VERSION_MAJOR GREATER 21)
+  message(STATUS
+    "CppInterOp: OOP-JIT runtime (liborc_rt + llvm-jitlink-executor) "
+    "not found in ${LLVM_LIBRARY_DIR}. Out-of-process JIT support will "
+    "be unavailable. To enable it, build LLVM with compiler-rt and "
+    "ninja the llvm-jitlink-executor + orc_rt* targets, or install a "
+    "compiler-rt package that ships them.")
 endif()
 
 # If the llvm sources are present add them with higher priority.
@@ -354,7 +433,7 @@ if(CODE_COVERAGE AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
   set(GCC_COVERAGE_LINK_FLAGS    "--coverage")
   set(CMAKE_CXX_FLAGS            "${CMAKE_CXX_FLAGS} ${GCC_COVERAGE_COMPILE_FLAGS}")
   set(CMAKE_EXE_LINKER_FLAGS     "${CMAKE_EXE_LINKER_FLAGS} ${GCC_COVERAGE_LINK_FLAGS}")
-  set(CMAKE_SHARED_LINKER_FLAGS  "${CMAKE_SHAREDLINKER_FLAGS} ${GCC_COVERAGE_LINK_FLAGS}")
+  set(CMAKE_SHARED_LINKER_FLAGS  "${CMAKE_SHARED_LINKER_FLAGS} ${GCC_COVERAGE_LINK_FLAGS}")
   set(CMAKE_SHARED_LIBRARY_CREATE_CXX_FLAGS "${CMAKE_SHARED_LIBRARY_CREATE_CXX_FLAGS} ${GCC_COVERAGE_COMPILE_FLAGS}")
 endif()
 
@@ -411,42 +490,45 @@ list(GET VERSION_LIST 0 CPPINTEROP_VERSION_MAJOR)
 list(GET VERSION_LIST 1 CPPINTEROP_VERSION_MINOR)
 list(GET VERSION_LIST 2 CPPINTEROP_VERSION_PATCH)
 
-configure_file(
-  ${CMAKE_CURRENT_SOURCE_DIR}/cmake/CppInterOp/CppInterOpConfig.cmake.in
-  ${CMAKE_CURRENT_BINARY_DIR}/lib/cmake/CppInterOp/CppInterOpConfig.cmake
-  @ONLY)
-configure_file(
-  ${CMAKE_CURRENT_SOURCE_DIR}/cmake/CppInterOp/CppInterOpConfigVersion.cmake.in
-  ${CMAKE_CURRENT_BINARY_DIR}/lib/cmake/CppInterOp/CppInterOpConfigVersion.cmake
-  @ONLY)
-install(DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/lib/cmake/CppInterOp/
-  DESTINATION lib/cmake/CppInterOp
-  FILES_MATCHING
-  PATTERN "*.cmake"
+if(CPPINTEROP_INSTALL)
+  install(DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/lib/cmake/CppInterOp/
+    DESTINATION lib/cmake/CppInterOp
+    FILES_MATCHING
+    PATTERN "*.cmake"
+    )
+
+  install(DIRECTORY include/
+    DESTINATION include
+    COMPONENT cppinterop-headers
+    FILES_MATCHING
+    PATTERN "*.def"
+    PATTERN "*.h"
+    PATTERN "*.inc"
+    PATTERN ".svn" EXCLUDE
+    )
+
+  install(DIRECTORY tools/
+    DESTINATION include/CppInterOp/tools
+    COMPONENT cppinterop-headers
+    FILES_MATCHING
+    PATTERN "*.h"
   )
 
+  install(DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/include/
+    DESTINATION include
+    COMPONENT cppinterop-headers
+    FILES_MATCHING
+    PATTERN "CMakeFiles" EXCLUDE
+    PATTERN "*.inc"
+    )
 
-install(DIRECTORY include/
-  DESTINATION include
-  FILES_MATCHING
-  PATTERN "*.def"
-  PATTERN "*.h"
-  PATTERN ".svn" EXCLUDE
-  )
-
-install(DIRECTORY tools/
-  DESTINATION include/CppInterOp/tools
-  FILES_MATCHING
-  PATTERN "*.h"
-)
-
-install(DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/include/
-  DESTINATION include
-  FILES_MATCHING
-  PATTERN "CMakeFiles" EXCLUDE
-  PATTERN "*.inc"
-  )
-
+  # Part of the library component, so that install-CppInterOp ships the
+  # notices of the LLVM code linked into the library.
+  install(FILES LICENSE.txt
+    DESTINATION ${CMAKE_INSTALL_DATAROOTDIR}/doc/CppInterOp
+    COMPONENT CppInterOp
+    )
+endif()
 add_definitions( -D_GNU_SOURCE )
 
 # Add deps if we build together with clang.
@@ -536,12 +618,39 @@ if (CPPINTEROP_INCLUDE_DOCS)
   add_subdirectory(docs)
 endif()
 
+if(NOT CPPINTEROP_TABLEGEN_EXE)
+  add_subdirectory(utils/TableGen)
+endif()
+if(CPPINTEROP_ENABLE_CLAD)
+  message(STATUS "CPPINTEROP_ENABLE_CLAD is ON: Building CppInterOp Clad plugin.")
+  message(STATUS "Clad build type: ${CLAD_BUILD_TYPE}")
+  add_subdirectory(plugins/clad)
+endif()
 add_subdirectory(lib)
 
 if (CPPINTEROP_ENABLE_BENCHMARKS)
   add_subdirectory(benchmarks)
 endif(CPPINTEROP_ENABLE_BENCHMARKS)
 
+configure_file(
+  ${CMAKE_CURRENT_SOURCE_DIR}/cmake/CppInterOp/CppInterOpConfig.cmake.in
+  ${CMAKE_CURRENT_BINARY_DIR}/lib/cmake/CppInterOp/CppInterOpConfig.cmake
+  @ONLY)
+configure_file(
+  ${CMAKE_CURRENT_SOURCE_DIR}/cmake/CppInterOp/CppInterOpConfigVersion.cmake.in
+  ${CMAKE_CURRENT_BINARY_DIR}/lib/cmake/CppInterOp/CppInterOpConfigVersion.cmake
+  @ONLY)
+
+if(CPPINTEROP_INSTALL)
+  # Installing the headers needs to depend on generating the tablegen'd
+  # public headers.
+  add_custom_target(cppinterop-headers DEPENDS CppInterOpTableGen)
+  if(NOT LLVM_ENABLE_IDE)
+    add_llvm_install_targets(install-cppinterop-headers
+                             DEPENDS cppinterop-headers
+                             COMPONENT cppinterop-headers)
+  endif()
+endif()
 if (CPPINTEROP_ENABLE_TESTING)
   add_subdirectory(unittests)
 endif(CPPINTEROP_ENABLE_TESTING)

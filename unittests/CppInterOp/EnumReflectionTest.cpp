@@ -208,7 +208,7 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, EnumReflection_GetEnumConstantType) {
 
   GetAllTopLevelDecls(code, Decls);
 
-  auto get_enum_constant_type_as_str = [](Cpp::TCppScope_t enum_constant) {
+  auto get_enum_constant_type_as_str = [](Cpp::DeclRef enum_constant) {
     return Cpp::GetTypeAsString(Cpp::GetEnumConstantType(enum_constant));
   };
 
@@ -237,6 +237,10 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, EnumReflection_GetEnumConstantValue) {
       MinusTen = -10,
       MinusNine
     };
+    enum Huge : unsigned long long {
+      Big = ((unsigned long long)1) << 63,
+      Max = 0xFFFFFFFFFFFFFFFFULL
+    };
     int a = 10;
   )";
 
@@ -250,7 +254,12 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, EnumReflection_GetEnumConstantValue) {
   EXPECT_EQ(Cpp::GetEnumConstantValue(EnumConstants[4]), 54);
   EXPECT_EQ(Cpp::GetEnumConstantValue(EnumConstants[5]), -10);
   EXPECT_EQ(Cpp::GetEnumConstantValue(EnumConstants[6]), -9);
-  EXPECT_EQ(Cpp::GetEnumConstantValue(Decls[1]), 0); // Checking value of non enum constant
+  EXPECT_EQ(Cpp::GetEnumConstantValue(Decls[2]), 0); // Checking value of non enum constant
+
+  auto HugeConstants = Cpp::GetEnumConstants(Decls[1]);
+  EXPECT_EQ(Cpp::GetEnumConstantValue(HugeConstants[0]),
+            (int64_t)((uint64_t)1 << 63));
+  EXPECT_EQ(Cpp::GetEnumConstantValue(HugeConstants[1]), (int64_t)-1);
 }
 
 TYPED_TEST(CPPINTEROP_TEST_MODE, EnumReflection_GetEnums) {
@@ -297,10 +306,10 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, EnumReflection_GetEnums) {
   TestFixture::CreateInterpreter();
   Interp->declare(code);
   std::vector<std::string> enumNames1, enumNames2, enumNames3, enumNames4;
-  Cpp::TCppScope_t globalscope = Cpp::GetScope("", 0);
-  Cpp::TCppScope_t Animals_scope = Cpp::GetScope("Animals", 0);
-  Cpp::TCppScope_t myClass_scope = Cpp::GetScope("myClass", 0);
-  Cpp::TCppScope_t unsupported_scope = Cpp::GetScope("myVariable", 0);
+  Cpp::DeclRef globalscope = Cpp::GetScope("", nullptr);
+  Cpp::DeclRef Animals_scope = Cpp::GetScope("Animals", nullptr);
+  Cpp::DeclRef myClass_scope = Cpp::GetScope("myClass", nullptr);
+  Cpp::DeclRef unsupported_scope = Cpp::GetScope("myVariable", nullptr);
 
   Cpp::GetEnums(globalscope, enumNames1);
   Cpp::GetEnums(Animals_scope, enumNames2);

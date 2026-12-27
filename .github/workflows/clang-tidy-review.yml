@@ -1,52 +1,42 @@
 name: clang-tidy-review
 
+# clang-tidy on the lines a pull request changes, with the .clang-tidy
+# nearest each file. clang-tidy-review-post.yml posts the result. See
+# compiler-research/ci-workflows docs/clang-tidy-review.md.
+
 on:
   pull_request:
-    paths:
-      - '**.h'
-      - '**.cpp'
+    paths: ['**.c', '**.cc', '**.cpp', '**.cxx', '**.h', '**.hh', '**.hpp',
+            '**.hxx', '**.cu', '**.cuh', '**/.clang-tidy']
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number }}
   cancel-in-progress: true
 
+permissions:
+  contents: read
+
 jobs:
   review:
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
     steps:
-      - name: Checkout PR branch
-        uses: actions/checkout@v6
-
-      - name: Setup Python
-        uses: actions/setup-python@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
-          python-version: "3.11"
+          # The head, not the merge commit: comments go on its lines.
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0     # the merge base with the base branch
+          persist-credentials: false
 
-      - name: Install LLVM and Clang
-        uses: KyleMayes/install-llvm-action@v2.0.7
+      - uses: compiler-research/ci-workflows/actions/setup-clang-tidy@716b12e591fa74aa9fd59674bd486e214bbde6fc
         with:
-          version: "20.1.4"
+          version: '22'
+          os: ubuntu-24.04
+          cmake-args: -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=ON
+          # The headers the sources include that the build makes: the
+          # tablegen'd API and those of googletest and Google Benchmark.
+          build-targets: CppInterOpTableGen googletest googlebenchmark
+          # The recipes of the same ci-workflows commit.
+          ref: 716b12e591fa74aa9fd59674bd486e214bbde6fc
 
-      - name: install lit
-        run: pip install lit
-
-      - name: Run clang-tidy
-        uses: ZedThree/clang-tidy-review@v0.21.0
-        id: review
-        with:
-          build_dir: build
-          apt_packages: cmake,libxml2,libxml2-dev,libtinfo-dev,zlib1g-dev,libzstd-dev
-          split_workflow: true
-          config_file: .clang-tidy
-          cmake_command: >
-            cmake . -B build -DCMAKE_BUILD_TYPE="Release"
-            -DCMAKE_C_COMPILER="$GITHUB_WORKSPACE/llvm/bin/clang"
-            -DCMAKE_CXX_COMPILER="$GITHUB_WORKSPACE/llvm/bin/clang++"
-            -DLLVM_DIR="$GITHUB_WORKSPACE/llvm"
-            -DBUILD_SHARED_LIBS=ON
-            -DCMAKE_EXPORT_COMPILE_COMMANDS=ON &&
-            cd build &&
-            cmake --build . --target googletest --parallel $(nproc --all)
-
-      - name: Upload artifacts
-        uses: ZedThree/clang-tidy-review/upload@v0.21.0
+      - uses: compiler-research/ci-workflows/actions/clang-tidy-review@716b12e591fa74aa9fd59674bd486e214bbde6fc

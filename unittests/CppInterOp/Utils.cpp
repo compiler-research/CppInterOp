@@ -8,7 +8,11 @@
 #include "clang/Sema/Lookup.h"
 #include "clang/Sema/Sema.h"
 
+#include "llvm/Config/llvm-config.h"
+#include "llvm/Support/FileSystem.h"
 #include "llvm/TargetParser/Triple.h"
+
+#include "gtest/gtest.h"
 
 #include <algorithm>
 #include <cstdlib>
@@ -17,32 +21,6 @@
 
 using namespace clang;
 using namespace llvm;
-
-#if defined(ENABLE_DISPATCH_TESTS)
-#define DISPATCH_API(name, type) CppAPIType::name Cpp::name = nullptr;
-CPPINTEROP_API_TABLE
-#undef DISPATCH_API
-namespace {
-struct DispatchInitializer {
-  DispatchInitializer() {
-    if (!Cpp::LoadDispatchAPI(CPPINTEROP_LIB_PATH)) {
-      std::abort();
-    }
-  }
-  ~DispatchInitializer() = default;
-  DispatchInitializer(const DispatchInitializer&) = delete;
-  DispatchInitializer& operator=(const DispatchInitializer&) = delete;
-  DispatchInitializer(DispatchInitializer&&) noexcept = default;
-  DispatchInitializer& operator=(DispatchInitializer&&) noexcept = default;
-};
-// Thread-safe initialization using function-local static
-DispatchInitializer& GetDispatchInitializer() {
-  static DispatchInitializer instance;
-  return instance;
-}
-const DispatchInitializer& g_dispatch_init = GetDispatchInitializer();
-} // namespace
-#endif
 
 namespace TestUtils {
 TestConfig current_config;
@@ -54,7 +32,59 @@ std::vector<const char*> GetInterpreterArgs(
   }
   return args;
 }
+
+bool HasRuntimeModulemaps() {
+#ifdef CPPINTEROP_USE_CLING
+  std::vector<std::string> include_paths;
+  Cpp::GetIncludePaths(include_paths, /*withSystem=*/true);
+  for (const std::string& dir : include_paths)
+    if (llvm::sys::fs::exists(dir + "/cling/Interpreter/RuntimeUniverse.h"))
+      return llvm::sys::fs::exists(dir + "/cling/std.modulemap");
+  return false;
+#else
+  return true;
+#endif
 }
+
+bool HasOutOfProcessRuntime() {
+#if LLVM_VERSION_MAJOR > 21 && !defined(_WIN32) &&                             \
+    !defined(CPPINTEROP_OOP_DISABLED)
+  static const bool Found = [] {
+    clang::IncrementalExecutorBuilder B;
+    return compat::configureBundledOOPRuntime(B);
+  }();
+  return Found;
+#else
+  return false;
+#endif
+}
+}
+
+namespace {
+// Interpreters do not outlive the test that created them: kept alive, they
+// pile up for the whole run and exhaust a 32-bit address space.
+// A listener instead of a fixture TearDown(): interpreters are also created
+// by plain TEST()s and by fixtures other than the typed one, and a listener
+// covers every test, including ones added later.
+// Not under ASan: once interpreters are freed, ORC's InProcessMemoryManager
+// can place one module's blocks out of range of a Delta32 fixup
+// (https://github.com/llvm/llvm-project/issues/135401).
+#ifndef CPPINTEROP_ASAN_BUILD
+class DeleteInterpretersOnTestEnd : public ::testing::EmptyTestEventListener {
+  void OnTestEnd(const ::testing::TestInfo& /*info*/) override {
+    while (Cpp::DeleteInterpreter())
+      ;
+  }
+};
+[[maybe_unused]] const bool kDeleteInterpretersOnTestEnd = [] {
+  // The listener list takes ownership.
+  // NOLINTNEXTLINE(cppcoreguidelines-owning-memory)
+  auto* Listener = new DeleteInterpretersOnTestEnd;
+  ::testing::UnitTest::GetInstance()->listeners().Append(Listener);
+  return true;
+}();
+#endif
+} // namespace
 
 void TestUtils::GetAllTopLevelDecls(
     const std::string& code, std::vector<Decl*>& Decls,
@@ -104,17 +134,4 @@ bool IsTargetX86() {
   llvm::Triple triple(Interp->getCI()->getTargetOpts().Triple);
 #endif
   return triple.isX86();
-}
-
-const char* get_c_string(CXString string) {
-  return static_cast<const char*>(string.data);
-}
-
-void dispose_string(CXString string) {
-  if (string.private_flags == 1 && string.data)
-    free(const_cast<void*>(string.data));
-}
-
-CXScope make_scope(const clang::Decl* D, const CXInterpreter I) {
-  return {CXCursor_UnexposedDecl, 0, {D, nullptr, I}};
 }

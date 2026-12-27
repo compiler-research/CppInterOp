@@ -13,6 +13,11 @@ permissions:
   pages: write
   id-token: write
 
+env:
+  EM_VERSION: 6.0.8
+  EM_CACHE_FOLDER: 'emsdk-cache'
+  BUILD_STATIC_LIBRARY: Off
+
 jobs:
   build:
     runs-on: ${{ matrix.os }}
@@ -20,13 +25,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
+        # arch + wasm shape mirror emscripten.yml's matrix (see comment there).
         include:
-          - name: osx26-arm-clang-repl-21-emscripten
-            os: macos-26
-            clang-runtime: '21'
-            micromamba_shell_init: bash
-            emsdk_ver: "4.0.9"
-            build_static_library: Off
+          - { name: ubu24-arm-emscr-llvm23, os: ubuntu-24.04-arm, arch: arm64, clang-runtime: '23', wasm: 'true' }
 
     steps:
     - uses: actions/checkout@v6
@@ -46,49 +47,54 @@ jobs:
       uses: mamba-org/setup-micromamba@main
       with:
         init-shell: >-
-          ${{ matrix.micromamba_shell_init }}
+          ${{ runner.os == 'Windows' && 'powershell' || 'bash' }}
 
-    - name: Setup emsdk
-      shell: bash -l {0}
-      run: |
-          git clone --depth=1 https://github.com/emscripten-core/emsdk.git
-          cd emsdk
-          ./emsdk install  ${{ matrix.emsdk_ver }}
-
-    - name: Restore cached LLVM-${{ matrix.clang-runtime }} and ${{ matrix.cling == 'On' && 'Cling' || 'Clang-REPL' }} build
-      uses: actions/cache/restore@v4
-      id: cache
+    - name: Setup cache
+      id: cache-system-libraries
+      uses: actions/cache@v6
       with:
-        path: |
-          llvm-project
-          ${{ matrix.cling=='On' && 'cling' || '' }}
-        key: ${{ env.CLING_HASH }}-${{ runner.os }}-${{ matrix.os }}-clang-${{ matrix.clang-runtime }}.x-emscripten
+        path: ${{env.EM_CACHE_FOLDER}}
+        key: ${{env.EM_VERSION}}-${{ matrix.os }}
+
+    - uses: emscripten-core/setup-emsdk@v16
+      with:
+        version: ${{env.EM_VERSION}}
+        actions-cache-folder: ${{env.EM_CACHE_FOLDER}}
+        cache-key: ${{env.EM_VERSION}}-${{ matrix.os }}
+
+    # Same wasm-cell consumer step as emscripten.yml.
+    - name: Setup llvm-wasm cell
+      uses: compiler-research/ci-workflows/actions/setup-recipe@main
+      with:
+        recipe: llvm-wasm
+        version: ${{ matrix.clang-runtime }}-emsdk${{env.EM_VERSION}}
+        os: ${{ matrix.os }}
+        arch: ${{ matrix.arch }}
 
     - name: Build and test CppInterOp
       uses: ./.github/actions/Build_and_Test_CppInterOp
+      with:
+        clang_runtime: ${{ matrix.clang-runtime }}
+        wasm: ${{ matrix.wasm }}
 
     - name: Build xeus-cpp
       shell: bash -l {0}
       run: |
-        ./emsdk/emsdk activate ${{matrix.emsdk_ver}}
-        source ./emsdk/emsdk_env.sh
         micromamba activate CppInterOp-wasm
         git clone --depth=1 https://github.com/compiler-research/xeus-cpp.git
         cd ./xeus-cpp
         mkdir build
-        pushd build
-        export CMAKE_PREFIX_PATH=${{ env.PREFIX }}
+        cd build
         export CMAKE_SYSTEM_PREFIX_PATH=${{ env.PREFIX }}
-        emcmake cmake \
+        emcmake cmake -G Ninja \
           -DCMAKE_BUILD_TYPE=${{ env.BUILD_TYPE }}          \
           -DCMAKE_PREFIX_PATH=${{ env.PREFIX }}             \
           -DCMAKE_INSTALL_PREFIX=${{ env.PREFIX }}          \
-          -DXEUS_CPP_EMSCRIPTEN_WASM_BUILD=ON               \
           -DCMAKE_FIND_ROOT_PATH_MODE_PACKAGE=ON            \
           -DXEUS_CPP_RESOURCE_DIR=${{ env.LLVM_BUILD_DIR }}/lib/clang/${{ matrix.clang-runtime }} \
           -DSYSROOT_PATH=${{ env.SYSROOT_PATH }}                     \
           ..
-        EMCC_CFLAGS="-sSUPPORT_LONGJMP=wasm -fwasm-exceptions" emmake make -j ${{ env.ncpus }} install
+        emmake ninja install
 
     - name: Test xeus-cpp C++ Emscripten
       shell: bash -l {0}

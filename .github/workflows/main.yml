@@ -1,4 +1,4 @@
-name: Native Builds
+name: CI
 
 on:
   pull_request:
@@ -14,362 +14,228 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: true
 
+env:
+  # The LLVM major the cling rows build against, tracking what ROOT and
+  # root-project/llvm-project are on. The rows below alias it and the
+  # setup-llvm step derives cling-llvm<N> / ROOT-llvm<N> from it, so
+  # moving to the next major is this line alone.
+  CLING_LLVM_MAJOR: &cling_llvm_major '22'
+
 jobs:
-  prepare-dell:
-    name: Activate self-host infrastructure
-    runs-on: [self-hosted, spotter]
-    steps:
-      - name: Send Magic Packet
-        env:
-          TARGET_IP: 192.168.100.30
-          MAC_ADDR: a4:bb:6d:51:d5:d2
-          # The container has no ping, emulate it.
-        run: |
-          # Mask the IP and potential broadcast to keep logs clean
-          echo "::add-mask::$MAC_ADDR"
-          echo "::add-mask::$BROADCAST"
-          echo "::add-mask::$TARGET_IP"
-          BROADCAST=$(echo $TARGET_IP | sed 's/\.[0-9]*$/ .255/' | tr -d ' ')
-          PING="timeout 1 bash -c 'cat < /dev/null > /dev/tcp/$TARGET_IP/22' 2>/dev/null"
-
-          # Install tool silently
-          sudo apt-get update -qq && sudo apt-get install -y -qq wakeonlan > /dev/null
-
-          # Check if already awake (using the Bash TCP PING variable)
-          if eval "$PING"; then
-            echo "Target machine is already awake. Exiting."
-            exit 0
-          fi
-
-          # If offline, send WoL
-          echo "Machine is offline. Sending WoL..."
-          wakeonlan -i $BROADCAST $MAC_ADDR > /dev/null
-
-          # Wait & Verify Loop (checks every 10s for 4 minutes)
-          echo "Waiting for response (checking Port 22)..."
-          for i in {1..24}; do
-            if eval "$PING"; then
-              echo "Machine is online and SSH is ready."
-              exit 0
-            fi
-            sleep 10
-          done
-
-          echo "Error: Target hardware did not respond within the timeout period."
-          exit 1
-
   build:
-    needs: prepare-dell
     name: ${{ matrix.name }}
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
+        # Rows omit fields that match these defaults:
+        #   python-version:       '3.14'
+        #   flavor:               '' (default — pull llvm-release from
+        #                            ci-workflows' Releases cache)
+        # arch is derived from the os slug inside setup-llvm; pass an
+        # explicit `flavor-arch` only on hosts whose os name doesn't
+        # carry the architecture (none of GHA's runner images today).
+        # `flavor` selects the LLVM source per row:
+        #   ''       latest LLVM (cells.yaml carries the cell)
+        #   system   apt-llvm.org / brew llvm@N — for older majors
+        #            the package manager already ships
+        #   asan     llvm-asan recipe
+        #   msan     llvm-msan recipe (Linux x86_64 only)
+        #   cling    llvm-root recipe + cling built on top
+        # `cling-patches` picks the patch set on
+        # root-project/llvm-project for a cling row: `cling` is
+        # cling's patches alone, `ROOT` adds ROOT's extra clang
+        # patches. The setup step pairs it with clang-runtime.
         include:
-          # Ubuntu Arm Jobs
-          - name: ubu24-arm-gcc12-clang-repl-21-cppyy
-            os: ubuntu-24.04-arm
+          # Ubuntu Arm
+          - { name: ubu24-arm-gcc12-llvm23-vg, os: ubuntu-24.04-arm, compiler: gcc-12, clang-runtime: '23', Valgrind: On, observes: false }
+          # Ubuntu X86
+          - { name: ubu24-x86-gcc12-llvm23, os: ubuntu-24.04, compiler: gcc-12, clang-runtime: '23' }
+          - { name: ubu24-x86-gcc12-llvm22, os: ubuntu-24.04, compiler: gcc-12, clang-runtime: '22' }
+          # The oldest LLVM we support. No cell carries it, and Homebrew
+          # no longer has prebuilt packages for Intel macOS, where this
+          # row was: apt.llvm.org has it.
+          - { name: ubu24-x86-gcc12-llvm21, os: ubuntu-24.04, compiler: gcc-12, clang-runtime: '21', flavor: system }
+          - { name: ubu24-x86-clang23-llvm23-asan-ubsan, os: ubuntu-24.04, compiler: clang-23, clang-runtime: '23', sanitizer: "Address;Undefined", flavor: asan }
+          - { name: ubu24-x86-clang23-llvm23-msan, os: ubuntu-24.04, compiler: clang-23, clang-runtime: '23', sanitizer: "Memory", flavor: msan }
+          - { name: ubu24-x86-gcc12-llvm23-vg, os: ubuntu-24.04, compiler: gcc-12, clang-runtime: '23', Valgrind: On, observes: false }
+          - { name: ubu24-x86-gcc14-cling-asan, os: ubuntu-24.04, compiler: gcc-14, clang-runtime: *cling_llvm_major, cling: 'On', sanitizer: "Address", flavor: cling, cling-patches: cling }
+          # selfh-ubu22-x86-gcc12-llvm22-cuda lives in `build-selfhost`
+          # below; it's the only row that needs the dell awake.
+          - name: ubu24-x86-gcc12-llvm22-vg
+            os: ubuntu-24.04
             compiler: gcc-12
-            clang-runtime: '21'
-            cppyy: On
-            llvm_enable_projects: "clang"
-            llvm_targets_to_build: "host;NVPTX"
+            clang-runtime: '22'
             Valgrind: On
-            python-version: '3.14'
-          - name: ubu24-arm-gcc12-clang-repl-20-cppyy
-            os: ubuntu-24.04-arm
-            compiler: gcc-12
-            clang-runtime: '20'
-            cppyy: On
-            llvm_enable_projects: "clang"
-            llvm_targets_to_build: "host;NVPTX"
-            python-version: '3.13'
-          - name: ubu24-arm-gcc12-clang-repl-19-cppyy
-            os: ubuntu-24.04-arm
-            compiler: gcc-12
-            clang-runtime: '19'
-            cppyy: On
-            llvm_enable_projects: "clang"
-            llvm_targets_to_build: "host;NVPTX"
-            python-version: '3.12'
-          - name: ubu24-arm-gcc14-clang20-cling-cppyy
-            os: ubuntu-24.04-arm
-            compiler: gcc-14
-            clang-runtime: '20'
-            cling: On
-            cppyy: On
-            cling-version: '1.3'
-            root-llvm-tag: 'cling-llvm20-20260119-01'
-            llvm_enable_projects: "clang"
-            llvm_targets_to_build: "host;NVPTX"
-            python-version: '3.14'
-          # Ubuntu X86 Jobs
-          - name: selfh-ubu22-x86-gcc12-clang-repl-21-cuda
-            os: [self-hosted, cuda, heavy]
-            compiler: gcc-12
-            clang-runtime: '21'
-            llvm_enable_projects: "clang"
-            llvm_targets_to_build: "host;NVPTX"
-            python-version: '3.14'
-            coverage: true
-          - name: ubu24-x86-gcc12-clang-repl-21-cppyy
-            os: ubuntu-24.04
-            compiler: gcc-12
-            clang-runtime: '21'
-            cppyy: On
-            llvm_enable_projects: "clang"
-            llvm_targets_to_build: "host;NVPTX"
-            Valgrind: On
-            python-version: '3.14'
-          - name: ubu24-x86-gcc12-clang-repl-20-cppyy
-            os: ubuntu-24.04
-            compiler: gcc-12
-            clang-runtime: '20'
-            cppyy: On
-            llvm_enable_projects: "clang"
-            llvm_targets_to_build: "host;NVPTX"
-            python-version: '3.13'
-          - name: ubu24-x86-gcc12-clang-repl-20-out-of-process
-            os: ubuntu-24.04
-            compiler: gcc-12
-            clang-runtime: '20'
-            llvm_enable_projects: "clang;compiler-rt"
-            llvm_targets_to_build: "host;NVPTX"
-            oop-jit: On
-            Valgrind: On
-            python-version: '3.13'
-          - name: ubu24-x86-gcc12-clang-repl-19-cppyy
-            os: ubuntu-24.04
-            compiler: gcc-12
-            clang-runtime: '19'
-            cppyy: On
-            llvm_enable_projects: "clang"
-            llvm_targets_to_build: "host;NVPTX"
-            python-version: '3.12'
-          - name: ubu24-x86-gcc14-clang20-cling-cppyy
-            os: ubuntu-24.04
-            compiler: gcc-14
-            clang-runtime: '20'
-            cling: On
-            cppyy: On
-            cling-version: '1.3'
-            root-llvm-tag: 'cling-llvm20-20260119-01'
-            llvm_enable_projects: "clang"
-            llvm_targets_to_build: "host;NVPTX"
-            python-version: '3.14'
-          # MacOS Arm Jobs
-          - name: osx26-arm-clang-clang-repl-21-cppyy
-            os: macos-26
-            compiler: clang
-            clang-runtime: '21'
-            cppyy: On
-            llvm_enable_projects: "clang"
-            llvm_targets_to_build: "host"
-            python-version: '3.14'
-          - name: osx26-arm-clang-clang-repl-20-out-of-process
-            os: macos-26
-            compiler: clang
-            clang-runtime: '20'
-            llvm_enable_projects: "clang;compiler-rt"
-            llvm_targets_to_build: "host"
-            oop-jit: On
-            python-version: '3.13'
-          - name: osx26-arm-clang-clang-repl-20-cppyy
-            os: macos-26
-            compiler: clang
-            clang-runtime: '20'
-            cppyy: On
-            llvm_enable_projects: "clang"
-            llvm_targets_to_build: "host"
-            python-version: '3.13'
-          - name: osx26-arm-clang-clang-repl-19-cppyy
-            os: macos-26
-            compiler: clang
-            clang-runtime: '19'
-            cppyy: On
-            llvm_enable_projects: "clang"
-            llvm_targets_to_build: "host"
-            python-version: '3.12'
-          - name: osx26-arm-clang-clang20-cling-cppyy
-            os: macos-26
-            compiler: clang
-            clang-runtime: '20'
-            cling: On
-            cppyy: On
-            cling-version: '1.3'
-            root-llvm-tag: 'cling-llvm20-20260119-01'
-            llvm_enable_projects: "clang"
-            llvm_targets_to_build: "host;NVPTX"
-            python-version: '3.14'
-          # MacOS X86 Jobs
-          - name: osx15-x86-clang-clang-repl-21-cppyy
-            os: macos-15-intel
-            compiler: clang
-            clang-runtime: '21'
-            cppyy: On
-            llvm_enable_projects: "clang"
-            llvm_targets_to_build: "host"
-            python-version: '3.14'
-          - name: osx15-x86-clang-clang-repl-20-cppyy
-            os: macos-15-intel
-            compiler: clang
-            clang-runtime: '20'
-            cppyy: On
-            llvm_enable_projects: "clang"
-            llvm_targets_to_build: "host"
-            python-version: '3.13'
-          - name: osx15-x86-clang-clang-repl-19-cppyy
-            os: macos-15-intel
-            compiler: clang
-            clang-runtime: '19'
-            cppyy: On
-            llvm_enable_projects: "clang"
-            llvm_targets_to_build: "host"
-            python-version: '3.12'
-          - name: osx15-x86-clang-clang20-cling-cppyy
-            os: macos-15-intel
-            compiler: clang
-            clang-runtime: '20'
-            cling: On
-            cppyy: On
-            cling-version: '1.3'
-            root-llvm-tag: 'cling-llvm20-20260119-01'
-            llvm_enable_projects: "clang"
-            llvm_targets_to_build: "host;NVPTX"
-            python-version: '3.14'
-          # Windows Arm Jobs
-          - name: win11-msvc-clang-repl-21
-            os: windows-11-arm
-            compiler: msvc
-            clang-runtime: '21'
-            llvm_enable_projects: "clang"
-            llvm_targets_to_build: "host;NVPTX"
-            python-version: '3.14'
-          - name: win11-msvc-clang20-cling
-            os: windows-11-arm
-            compiler: msvc
-            clang-runtime: '20'
-            cling: On
-            cling-version: '1.3'
-            root-llvm-tag: 'cling-llvm20-20260119-01'
-            llvm_enable_projects: "clang"
-            llvm_targets_to_build: "host;NVPTX"
-            python-version: '3.14'
-          # Windows X86 Jobs
-          - name: win2025-msvc-clang-repl-21
-            os: windows-2025
-            compiler: msvc
-            clang-runtime: '21'
-            llvm_enable_projects: "clang"
-            llvm_targets_to_build: "host;NVPTX"
-            python-version: '3.14'
-          - name: win2025-msvc-clang20-cling
-            os: windows-2025
-            compiler: msvc
-            clang-runtime: '20'
-            cling: On
-            cling-version: '1.3'
-            root-llvm-tag: 'cling-llvm20-20260119-01'
-            llvm_enable_projects: "clang"
-            llvm_targets_to_build: "host;NVPTX"
-            python-version: '3.14'
+            observes: false
+          # The macOS rows live in `build-macos` below, which waits for
+          # the runner to be picked.
+          # Windows
+          # No windows-11-arm row: x86 (win2025-msvc-llvm22) covers the
+          # same MSVC+LLVM22 surface, and the arm runner ships an x64
+          # MSVC environment by default. ci-workflows can publish arm64
+          # .libs once `arch: arm64` lands in install-build-deps and the
+          # poisoned arm64 cache entry is purged; restore the row then.
+          - { name: win2025-msvc-llvm22, os: windows-2025, compiler: msvc, clang-runtime: '22', observes: false }
+          - { name: win2025-msvc-cling, os: windows-2025, compiler: msvc, clang-runtime: *cling_llvm_major, cling: 'On', flavor: cling, cling-patches: cling, observes: false }
 
-    steps:
+    steps: &build_steps
     - uses: actions/checkout@v6
+      with:
+        # A pull request is checked out as its merge commit, whose parents
+        # the baseline check below compares.
+        fetch-depth: ${{ github.event_name == 'pull_request' && 2 || 1 }}
 
     - name: Set up Python
       uses: actions/setup-python@v6
       with:
-        python-version: ${{ matrix.python-version }}
-
-    - name: Save PR Info
-      uses: ./.github/actions/Miscellaneous/Save_PR_Info
-
-    - name: Restore cached LLVM-${{ matrix.clang-runtime }} and ${{ matrix.cling == 'On' && 'Cling' || 'Clang-REPL' }} build
-      if: ${{ runner.environment != 'self-hosted' }}
-      uses: actions/cache/restore@v4
-      id: cache
-      with:
-        path: |
-          llvm-project
-          ${{ matrix.cling=='On' && 'cling' || '' }}
-        key: ${{ env.CLING_HASH }}-${{ runner.os }}-${{ matrix.os }}-${{ matrix.compiler }}-clang-${{ matrix.clang-runtime }}-${{ matrix.root-llvm-tag || 'none' }}.x-patch-${{ hashFiles(format('patches/llvm/clang{0}-*.patch', matrix.clang-runtime)) || 'none' }}${{ matrix.oop-jit == 'On' && '-oop' || '' }}
+        python-version: ${{ matrix.python-version || '3.14' }}
 
     - name: Setup default Build Type
       uses: ./.github/actions/Miscellaneous/Select_Default_Build_Type
 
     - name: Setup compiler
       uses: ./.github/actions/Miscellaneous/Setup_Compiler
+      with:
+        compiler: ${{ matrix.compiler }}
 
-    - name: Install dependencies
-      uses: ./.github/actions/Miscellaneous/Install_Dependencies
-    
-    - name: Install LLVM-${{ matrix.clang-runtime }} dependencies on self-hosted
-      if: ${{ runner.environment == 'self-hosted' }}
-      shell: bash
+    - name: Install libedit for cling asan job
+      if: ${{ runner.os == 'Linux' && matrix.sanitizer == 'Address' && matrix.cling == 'On' }}
       run: |
-        wget -qO- https://apt.llvm.org/llvm-snapshot.gpg.key | sudo tee /etc/apt/trusted.gpg.d/apt.llvm.org.asc
-        codename="$(. /etc/os-release && echo $UBUNTU_CODENAME)"
-        echo "deb http://apt.llvm.org/${codename}/ llvm-toolchain-${codename}-${{ matrix.clang-runtime }} main" | sudo tee /etc/apt/sources.list.d/llvm.list
-        sudo apt-get update
-        sudo apt-get install -y llvm-${{ matrix.clang-runtime }}-dev libclang-${{ matrix.clang-runtime }}-dev clang-${{ matrix.clang-runtime }} libpolly-${{ matrix.clang-runtime }}-dev libzstd-dev
+        sudo apt-get install -y --no-install-recommends libedit-dev
 
-    - name: Build LLVM-${{ matrix.clang-runtime }} and ${{ matrix.cling == 'On' && 'Cling' || 'Clang-REPL' }}
-      if: ${{ runner.environment != 'self-hosted' }}
-      uses: ./.github/actions/Build_LLVM
+    # One step replaces the old Restore-cache + Build_LLVM +
+    # Setup-recipe + cling-on-top + Save-cache trio. flavor selects
+    # the source: '' = llvm-release recipe (latest LLVM from
+    # compiler-research/ci-workflows' Releases cache); 'system' =
+    # apt-llvm.org or brew llvm@N for older majors the package
+    # manager already ships; 'asan' = llvm-asan recipe; 'msan' =
+    # llvm-msan recipe (Linux x86_64 only, bundled libc++); 'cling' =
+    # llvm-root recipe + cling built on top inside the action.
+    # `os:` reads matrix.self-hosted-os first so the self-hosted CUDA
+    # row (whose matrix.os is the runs-on label array
+    # `[self-hosted, cuda, heavy]`) can supply a string slug for
+    # setup-llvm's string-typed input. Hosted-runner rows leave
+    # self-hosted-os unset and fall through to matrix.os, which is
+    # already a string for them.
+    - name: Setup LLVM ${{ matrix.clang-runtime }}${{ matrix.flavor && format(' [{0}]', matrix.flavor) || '' }}
+      uses: compiler-research/ci-workflows/actions/setup-llvm@main
       with:
-        cache-hit: ${{ steps.cache.outputs.cache-hit }}
-
-    - name: Cache LLVM-${{ matrix.clang-runtime }} and ${{ matrix.cling == 'On' && 'Cling' || 'Clang-REPL' }} build
-      uses: actions/cache/save@v4
-      if: ${{ runner.environment != 'self-hosted' && steps.cache.outputs.cache-hit != 'true' }}
-      with:
-        path: |
-          llvm-project
-          ${{ matrix.cling=='On' && 'cling' || '' }}
-        key: ${{ steps.cache.outputs.cache-primary-key }}
+        version:         ${{ matrix.clang-runtime }}
+        os:              ${{ matrix.self-hosted-os || matrix.os }}
+        flavor:          ${{ matrix.flavor }}
+        flavor-version:  ${{ matrix.cling-patches && format('{0}-llvm{1}', matrix.cling-patches, matrix.clang-runtime) || matrix.flavor-version }}
+        cling-sanitizer: ${{ matrix.sanitizer }}
 
     - name: Setup code coverage
       if: ${{ success() && (matrix.coverage == true) }}
       run: |
-        sudo apt-get install -y lcov
+        if [[ "$RUNNER_OS" == "macOS" ]]; then
+          brew install lcov
+        else
+          sudo apt-get install -y lcov
+        fi
         echo "CODE_COVERAGE=1" >> $GITHUB_ENV
         echo "BUILD_TYPE=Debug" >> $GITHUB_ENV
 
     - name: Build and test CppInterOp
       uses: ./.github/actions/Build_and_Test_CppInterOp
+      with:
+        cling: ${{ matrix.cling }}
+        clang_runtime: ${{ matrix.clang-runtime }}
+        documentation: ${{ matrix.documentation }}
+        sanitizer: ${{ matrix.sanitizer }}
+        valgrind: ${{ matrix.Valgrind }}
 
     - name: Prepare code coverage report
       if: ${{ success() && (matrix.coverage == true) }}
       run: |
         # Create lcov report
         # capture coverage info
-        vers="${CC#*-}"
-        lcov --directory build/ --capture --output-file coverage.info --gcov-tool /usr/bin/gcov-${vers}
-        lcov --remove coverage.info '/usr/*' ${{ github.workspace }}'/llvm-project/*' --ignore-errors unused --output-file coverage.info
-        lcov --remove coverage.info '${{ github.workspace }}/unittests/*' --ignore-errors unused --output-file coverage.info
-        lcov --remove coverage.info  '${{ github.workspace }}/build/*' --ignore-errors unused --output-file coverage.info
+        if [[ "$RUNNER_OS" == "macOS" ]]; then
+          LCOV_ARGS=(--gcov-tool "${CC%/*}/llvm-cov" --gcov-tool gcov
+                     --ignore-errors inconsistent,format,unsupported)
+        else
+          LCOV_ARGS=(--gcov-tool "/usr/bin/gcov-${CC#*-}")
+        fi
+        lcov --directory build/ --capture --output-file coverage.info "${LCOV_ARGS[@]}"
+        lcov --remove coverage.info '/usr/*' '/opt/homebrew/*' ${{ github.workspace }}'/install/*' --ignore-errors unused "${LCOV_ARGS[@]}" --output-file coverage.info
+        lcov --remove coverage.info '${{ github.workspace }}/unittests/*' --ignore-errors unused "${LCOV_ARGS[@]}" --output-file coverage.info
+        lcov --remove coverage.info  '${{ github.workspace }}/build/*' --ignore-errors unused "${LCOV_ARGS[@]}" --output-file coverage.info
         # output coverage data for debugging (optional)
-        lcov --list coverage.info
-        rm -rf ./build/
+        lcov --list coverage.info "${LCOV_ARGS[@]}"
 
     - name: Upload to codecov.io
       if: ${{ success() && (matrix.coverage == true) }}
       uses: codecov/codecov-action@v5
       with:
         files: ./coverage.info
+        # Only the report above: build/ stays for the observes check, where
+        # the uploader's search and gcov plugin would find more to send.
+        disable_search: true
+        plugins: noop
         fail_ci_if_error: true
         verbose: true
         token: ${{ secrets.CODECOV_TOKEN }}
 
-    - name: Build and test cppyy
-      uses: ./.github/actions/Build_and_Test_cppyy        
+    # The tests a pull request adds or edits must fail without its change, on
+    # some row. Once this row has built and tested the change: revert all but
+    # the tests, rebuild, run the touched tests, restore and rebuild. A row
+    # opts out with observes: false: the Valgrind rows are slow, and the
+    # Windows build cannot be rebuilt in place.
+    - name: Revert functional hunks for the baseline
+      if: ${{ github.event_name == 'pull_request' && toJSON(matrix.observes) != 'false' }}
+      uses: compiler-research/ci-workflows/actions/observes-change@main
+      with:
+        mode: revert
+        platform: ${{ matrix.name }}
+        runner: gtest
+        test-dirs: unittests
+        functional-dirs: lib include
+        functional-suffixes: .h .cpp .inc .def .td .in
+
+    - name: Check the touched tests against the baseline
+      if: ${{ !cancelled() && env.observes_check == '1' }}
+      uses: compiler-research/ci-workflows/actions/observes-change@main
+      env:
+        ASAN_OPTIONS: ${{ matrix.cling == 'On' && matrix.sanitizer == 'Address' && 'allow_user_poisoning=0' || '' }}
+        LSAN_OPTIONS: ${{ matrix.cling == 'On' && matrix.sanitizer == 'Address' && format('suppressions={0}/etc/lsan-cling.supp', github.workspace) || '' }}
+      with:
+        mode: check
+        platform: ${{ matrix.name }}
+        build-dir: build
+        rebuild-command: cmake --build build --target CppInterOpUnitTests --parallel ${{ env.ncpus }} -- -k 0
+
+    - name: Upload the baseline verdict
+      if: ${{ !cancelled() && env.observes_check == '1' }}
+      uses: actions/upload-artifact@v4
+      with:
+        name: observes-change-${{ matrix.name }}
+        path: observes/
+        overwrite: true
 
     - name: Show debug info
       if: ${{ failure() }}
+      shell: bash
+      env:
+        REPO: ${{ github.repository }}
+        REPO_NAME: ${{ github.event.repository.name }}
+        SHA: ${{ github.sha }}
+        ROW: ${{ matrix.name }}
       run: |
+        echo "::group::Reproduce this failure locally (requires Docker + nektos/act)"
+        cat <<EOF
+            git clone https://github.com/compiler-research/ci-workflows.git
+            git clone https://github.com/$REPO.git
+            cd $REPO_NAME
+            git checkout $SHA
+            ../ci-workflows/bin/repro $ROW
+        EOF
+        echo "::endgroup::"
+        echo "::group::Environment"
         export
-        echo $GITHUB_ENV
+        echo "$GITHUB_ENV"
+        echo "::endgroup::"
 
     - name: Setup tmate session
       if: ${{ failure() && runner.debug }}
@@ -377,6 +243,144 @@ jobs:
       # When debugging increase to a suitable value!
       timeout-minutes: 30
 
+    # The coverage rows keep build/ for the observes check; the self-hosted
+    # one is short of disk, so it goes once nothing else needs it. always(),
+    # not !cancelled(): a newer push cancels the run, and that is when the
+    # build would otherwise stay.
+    - name: Remove the coverage build
+      if: ${{ always() && matrix.coverage == true }}
+      run: rm -rf build
 
+  # GitHub cancels a hosted macOS job it cannot place after 15 to 42
+  # minutes, which fails the run. While it does, the macOS rows go to the
+  # organization's self-hosted Mac instead, if it is up and free.
+  # See https://github.com/compiler-research/ci-workflows/blob/main/docs/pick-macos-runner.md
+  pick-macos:
+    uses: compiler-research/ci-workflows/.github/workflows/pick-macos.yml@main
+    permissions:
+      actions: read
 
+  build-macos:
+    needs: pick-macos
+    name: ${{ matrix.name }}
+    runs-on: ${{ fromJSON(needs.pick-macos.outputs.runner) }}
+    # A macOS job that hangs holds back every other one, here and in the
+    # other repositories, for the six hours GitHub allows. These rows take up
+    # to 11 minutes. Waiting for a runner does not count.
+    timeout-minutes: 60
+    # The Mac keeps what brew does: no update, no upgrade of what is there.
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: 1
+      HOMEBREW_NO_INSTALL_UPGRADE: 1
+    strategy:
+      fail-fast: false
+      matrix:
+        # os stays the hosted image on the self-hosted Mac too: setup-llvm
+        # picks the prebuilt LLVM by it, which runs on the Mac's newer macOS.
+        include:
+          - { name: osx26-arm-clang-llvm23-cov, os: macos-26, compiler: clang, clang-runtime: '23', coverage: true }
+          - { name: osx26-arm-clang-llvm22, os: macos-26, compiler: clang, clang-runtime: '22', flavor: system }
+          - { name: osx26-arm-clang-cling, os: macos-26, compiler: clang, clang-runtime: *cling_llvm_major, cling: 'On', flavor: cling, cling-patches: cling }
+          # No Intel macOS rows: Homebrew no longer has prebuilt packages
+          # for it, so installing the compiler there takes hours, and
+          # Apple and GitHub are retiring it.
+    steps: *build_steps
 
+  # The dell sleeps between runs; wake it before build-selfhost
+  # dispatches to it.
+  prepare-dell:
+    runs-on: [self-hosted, spotter]
+    steps:
+      - uses: compiler-research/ci-workflows/actions/wake-on-lan@main
+        with:
+          mac: a4:bb:6d:51:d5:d2
+          target-host: 192.168.100.30
+
+  build-selfhost:
+    needs: prepare-dell
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Self-hosted runs ubuntu-22.04 (jammy); no llvm-release cell
+          # for that runner image. flavor: system pulls from
+          # apt-llvm.org, which mirrors what the old in-line
+          # `Install LLVM-N dependencies on self-hosted` block did.
+          # self-hosted-os is the string slug setup-llvm needs for
+          # downstream cache-key purposes; matrix.os here is an array
+          # (the runs-on label set), and arrays can't flow into
+          # string-typed action inputs.
+          - name: selfh-ubu22-x86-gcc12-llvm22-cuda
+            os: [self-hosted, cuda, heavy]
+            self-hosted-os: ubuntu-22.04
+            compiler: gcc-12
+            clang-runtime: '22'
+            flavor: system
+            coverage: true
+    steps: *build_steps
+
+  # A touched test that passes without the change on every row that ran it
+  # fails this, unless the pull request is labelled no-baseline-check. It
+  # waits for the self-hosted row, the only one with a GPU, so a CUDA test is
+  # measured too; when the dell never wakes, that row reports nothing. See
+  # https://github.com/compiler-research/ci-workflows/blob/main/docs/observes-change.md
+  observes-change:
+    name: Tests observe the change
+    if: ${{ !cancelled() && github.event_name == 'pull_request' }}
+    needs: [build, build-macos, build-selfhost]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    env:
+      PR_NUMBER: ${{ github.event.pull_request.number }}
+      HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+    steps:
+      # The merge commit and its parents: with them the check finds the
+      # touched tests itself, and fails when there are some but no row
+      # reported.
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 2
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: observes-change-*
+          path: verdicts
+        continue-on-error: true
+      - uses: compiler-research/ci-workflows/actions/observes-change@main
+        with:
+          mode: verdict
+          verdict-dir: verdicts
+          # As in the build rows' revert step.
+          runner: gtest
+          test-dirs: unittests
+          functional-dirs: lib include
+          functional-suffixes: .h .cpp .inc .def .td .in
+      # Kept even when the check passes: across pull requests, a test that is
+      # never the only one to fail is a candidate for merging. Not named
+      # observes-change-*, which a re-run of this job would read as a verdict.
+      - name: Upload the summary record
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: observes-summary
+          path: observes-change-summary.json
+          if-no-files-found: ignore
+          overwrite: true
+
+  # The check of this workflow to require, for example for auto-merge. Not
+  # `!cancelled()`: a skipped required check counts as passed. After a cancel
+  # it only reports the cancellation.
+  all-passed:
+    name: CI passed
+    if: always()
+    needs: [build, pick-macos, build-macos, prepare-dell, build-selfhost, observes-change]
+    permissions:
+      actions: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: compiler-research/ci-workflows/actions/all-passed@main
