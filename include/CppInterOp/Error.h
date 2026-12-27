@@ -409,6 +409,14 @@ public:
   }
 };
 
+/// Request a checked address lookup without changing the existing C and
+/// C++ entry points. The result carries the executor or lookup diagnostic.
+struct WithErrors {};
+CPPINTEROP_API Result<void*> GetFunctionAddress(WithErrors, const char* name);
+CPPINTEROP_API Result<void*> GetFunctionAddress(WithErrors, FuncRef method);
+CPPINTEROP_API Result<intptr_t>
+GetVariableOffset(WithErrors, ConstDeclRef var, ConstDeclRef parent = nullptr);
+
 } // namespace Cpp
 
 #endif // __cplusplus

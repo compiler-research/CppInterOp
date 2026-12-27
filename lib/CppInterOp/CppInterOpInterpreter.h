@@ -514,21 +514,11 @@ public:
 
   llvm::Error Undo(unsigned N = 1) { return compat::Undo(*inner, N); }
 
-  void makeEngineOnce() const {
-    static bool make_engine_once = true;
-    if (make_engine_once) {
-      if (auto Err = inner->ParseAndExecute(""))
-        llvm::logAllUnhandledErrors(std::move(Err), llvm::errs(), "Error:");
-      make_engine_once = false;
-    }
-  }
-
   /// \returns the \c ExecutorAddr of a \c GlobalDecl. This interface uses
   /// the CodeGenModule's internal mangling cache to avoid recomputing the
   /// mangled name.
   llvm::Expected<llvm::orc::ExecutorAddr>
   getSymbolAddress(clang::GlobalDecl GD) const {
-    makeEngineOnce();
     auto AddrOrErr = compat::getSymbolAddress(*inner, GD);
     if (llvm::Error Err = AddrOrErr.takeError())
       return std::move(Err);
@@ -538,7 +528,6 @@ public:
   /// \returns the \c ExecutorAddr of a given name as written in the IR.
   llvm::Expected<llvm::orc::ExecutorAddr>
   getSymbolAddress(llvm::StringRef IRName) const {
-    makeEngineOnce();
     auto AddrOrErr = compat::getSymbolAddress(*inner, IRName);
     if (llvm::Error Err = AddrOrErr.takeError())
       return std::move(Err);
