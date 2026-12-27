@@ -52,3 +52,6 @@ jobs:
       # others first, as the job listings are capped.
       runner-repos: >-
         compiler-research/cppjit,vgvassilev/clad,compiler-research/CppInterOp
+      # Link the /ci commands, keep the Settings line from the labels and
+      # record label changes made by hand (ci-bot.yml).
+      bot-commands: true
