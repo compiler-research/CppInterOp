@@ -75,9 +75,6 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, Jit_StreamRedirect) {
 }
 
 TYPED_TEST(CPPINTEROP_TEST_MODE, Jit_StreamRedirectJIT) {
-#ifdef __EMSCRIPTEN__
-  GTEST_SKIP() << "Test fails for Emscipten builds";
-#endif
 #ifdef _WIN32
   GTEST_SKIP() << "Disabled on Windows. Needs fixing.";
 #endif

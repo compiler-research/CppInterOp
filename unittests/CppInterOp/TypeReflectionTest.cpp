@@ -84,6 +84,28 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, TypeReflection_GetSizeOfType) {
             sizeof(intptr_t));
 }
 
+TYPED_TEST(CPPINTEROP_TEST_MODE, TypeReflection_GetSizeOfTypeClassArray) {
+  TestFixture::CreateInterpreter();
+  ASSERT_EQ(Cpp::Declare(R"(
+    struct Fwd;
+    extern Fwd fwds[2][3];
+    extern Fwd unk[];
+    struct Empty {};
+    extern Empty empties[3];
+    template <typename T> struct W { T t; };
+    extern W<int> ws[2];
+  )"),
+            0);
+  auto SizeOfVar = [](const char* Name) {
+    return Cpp::GetSizeOfType(Cpp::GetVariableType(Cpp::GetNamed(Name)));
+  };
+  // An array of an incomplete class has no layout to measure.
+  EXPECT_EQ(SizeOfVar("fwds"), 0U);
+  EXPECT_EQ(SizeOfVar("unk"), 0U);
+  EXPECT_EQ(SizeOfVar("empties"), 3U);
+  EXPECT_EQ(SizeOfVar("ws"), 2 * sizeof(int));
+}
+
 TYPED_TEST(CPPINTEROP_TEST_MODE, TypeReflection_GetSizeOfTypeEnum) {
   TestFixture::CreateInterpreter();
   ASSERT_EQ(Cpp::Declare(R"(
@@ -682,6 +704,33 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, TypeReflection_IsFunctionPointerType) {
       Cpp::IsFunctionPointerType(Cpp::GetVariableType(Cpp::GetNamed("i"))));
 }
 
+TYPED_TEST(CPPINTEROP_TEST_MODE, TypeReflection_IsFunctionConversion) {
+  TestFixture::CreateInterpreter({"-std=c++17"});
+  Cpp::Declare(R"(
+    int (*fp)(int);
+    int (*nfp)(int) noexcept;
+    long (*lfp)(int);
+    int f(int) noexcept;
+    struct S { int m(int) const noexcept; };
+  )");
+
+  Cpp::TypeRef fp = Cpp::GetVariableType(Cpp::GetNamed("fp"));
+  Cpp::TypeRef nfp = Cpp::GetVariableType(Cpp::GetNamed("nfp"));
+  Cpp::TypeRef lfp = Cpp::GetVariableType(Cpp::GetNamed("lfp"));
+  Cpp::TypeRef f = Cpp::GetTypeFromScope(Cpp::GetNamed("f"));
+  Cpp::TypeRef m =
+      Cpp::GetTypeFromScope(Cpp::GetNamed("m", Cpp::GetNamed("S")));
+
+  EXPECT_TRUE(Cpp::IsFunctionConversion(nfp, fp));
+  EXPECT_FALSE(Cpp::IsFunctionConversion(fp, nfp));
+  EXPECT_FALSE(Cpp::IsFunctionConversion(fp, fp));
+  EXPECT_FALSE(Cpp::IsFunctionConversion(lfp, fp));
+
+  EXPECT_TRUE(Cpp::IsFunctionConversion(f, Cpp::GetPointeeType(fp)));
+  EXPECT_FALSE(Cpp::IsFunctionConversion(f, fp));
+  EXPECT_FALSE(Cpp::IsFunctionConversion(m, Cpp::GetPointeeType(fp)));
+}
+
 TYPED_TEST(CPPINTEROP_TEST_MODE, TypeReflection_OperatorSpelling) {
   EXPECT_EQ(Cpp::GetSpellingFromOperator(Cpp::OP_Less), "<");
   EXPECT_EQ(Cpp::GetSpellingFromOperator(Cpp::OP_Plus), "+");
@@ -901,6 +950,8 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, TypeReflection_NullType) {
   EXPECT_FALSE(Cpp::IsBuiltin(Null));
   EXPECT_FALSE(Cpp::IsTypeDerivedFrom(Null, Int));
   EXPECT_FALSE(Cpp::IsTypeDerivedFrom(Int, Null));
+  EXPECT_FALSE(Cpp::IsFunctionConversion(Null, Int));
+  EXPECT_FALSE(Cpp::IsFunctionConversion(Int, Null));
   EXPECT_EQ(Cpp::GetValueKind(Null), Cpp::ValueKind::None);
   EXPECT_FALSE(Cpp::GetPointerType(Null));
   EXPECT_FALSE(Cpp::GetReferencedType(Null));

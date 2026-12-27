@@ -36,14 +36,11 @@ runs:
       if: ${{ runner.os != 'Windows' && inputs.wasm != 'true' }}
       shell: bash
       run: |
-        if [[ "${{ runner.environment }}" == "self-hosted" ]]; then
-          LLVM_PREFIX="/usr/lib/llvm-${{ inputs.clang_runtime }}"
-        else
-          # setup-llvm exports $LLVM_DIR (cmake-config dir, three levels
-          # deep); every matrix row goes through setup-llvm so a missing
-          # $LLVM_DIR is a CI setup bug, not a fall-back case.
-          LLVM_PREFIX="$(dirname "$(dirname "$(dirname "$LLVM_DIR")")")"
-        fi
+        # setup-llvm exports $LLVM_DIR (cmake-config dir, three levels
+        # deep); every matrix row goes through setup-llvm, self-hosted ones
+        # included, so a missing $LLVM_DIR is a CI setup bug, not a
+        # fall-back case.
+        LLVM_PREFIX="$(dirname "$(dirname "$(dirname "$LLVM_DIR")")")"
         LLVM_BUILD_DIR="$LLVM_PREFIX"
         cling_on=$(echo "${{ inputs.cling }}" | tr '[:lower:]' '[:upper:]')
         if [[ "${cling_on}" == "ON" ]]; then
@@ -157,6 +154,11 @@ runs:
           # the in-tree path doesn't see.
           INSTALL_DIR="${RUNNER_TEMP:-/tmp}/cppinterop-install-check"
           rm -rf "${INSTALL_DIR}"
+          # The library component alone must ship the license, as consumers
+          # build install-CppInterOp rather than the full install.
+          cmake --install . --component CppInterOp --prefix "${INSTALL_DIR}" >/dev/null
+          test -f "${INSTALL_DIR}/share/doc/CppInterOp/LICENSE.txt" || \
+            { echo "FAIL: LICENSE.txt not in the CppInterOp component"; exit 1; }
           cmake --install . --prefix "${INSTALL_DIR}" >/dev/null
           ls "${INSTALL_DIR}"/lib/libCppInterOp.* >/dev/null 2>&1 || \
             { echo "FAIL: libCppInterOp not installed"; exit 1; }
@@ -359,7 +361,11 @@ runs:
         # been installed with admin privileges. This flag allows it to run
         # in userspace.
         os="${{ matrix.os }}"
-        if [[ "${os}" == "macos"* ]]; then
+        if [[ "${os}" == "macos"* && "${RUNNER_ENVIRONMENT}" == self-hosted ]]; then
+          # The self-hosted Mac, which CI does not administer, runs no
+          # browsers; the tests above ran in node.
+          echo "Browser tests skipped on the self-hosted Mac"
+        elif [[ "${os}" == "macos"* ]]; then
           # Install Firefox
           wget -q "https://download.mozilla.org/?product=firefox-latest&os=osx&lang=en-US" -O Firefox-latest.dmg
           hdiutil attach Firefox-latest.dmg
@@ -484,14 +490,14 @@ runs:
                 ../
         fi
         os="${{ matrix.os }}"
-        if [[ "${os}" != macos* ]] ; then
-          EMCC_CORES=1 emmake ninja -j 1 check-cppinterop
-        else
-          emmake ninja -j ${{ env.ncpus }} check-cppinterop
-        fi
+        EMCC_CORES=1 emmake ninja -j 1 check-cppinterop
         cd ./unittests/CppInterOp/
         os="${{ matrix.os }}"
-        if [[ "${os}" == "macos"* ]]; then
+        if [[ "${os}" == "macos"* && "${RUNNER_ENVIRONMENT}" == self-hosted ]]; then
+          # The self-hosted Mac, which CI does not administer, runs no
+          # browsers; the tests above ran in node.
+          echo "Browser tests skipped on the self-hosted Mac"
+        elif [[ "${os}" == "macos"* ]]; then
           # Run tests in browsers
           echo "Running CppInterOpTests in Firefox"
           emrun --browser="firefox" --kill_exit --timeout 90 --browser-args="--headless"  CppInterOpTests.html
@@ -611,7 +617,8 @@ runs:
         echo "PATH=$env:PATH"
         echo "PATH=$env:PATH" >> $env:GITHUB_ENV
         echo "Running CppInterOpTests in Firefox"
-        python.exe $env:EMSDK/upstream/emscripten/emrun.py --browser="firefox.exe" --kill_exit --timeout 90 --browser-args="--headless"  CppInterOpTests.html
+        # Firefox on Windows takes longer than 90 s for the whole suite.
+        python.exe $env:EMSDK/upstream/emscripten/emrun.py --browser="firefox.exe" --kill_exit --timeout 240 --browser-args="--headless"  CppInterOpTests.html
         echo "Running DynamicLibraryManagerTests in Firefox"
         python.exe $env:EMSDK/upstream/emscripten/emrun.py --browser="firefox.exe" --kill_exit --timeout 90 --browser-args="--headless"  DynamicLibraryManagerTests.html
         echo "Running CppInterOpTests in Chrome"
@@ -668,7 +675,8 @@ runs:
         $EMCC_CORES=4
         cd .\unittests\CppInterOp\
         echo "Running CppInterOpTests in Firefox"
-        python.exe $env:EMSDK/upstream/emscripten/emrun.py --browser="firefox.exe" --kill_exit --timeout 90 --browser-args="--headless"  CppInterOpTests.html
+        # Firefox on Windows takes longer than 90 s for the whole suite.
+        python.exe $env:EMSDK/upstream/emscripten/emrun.py --browser="firefox.exe" --kill_exit --timeout 240 --browser-args="--headless"  CppInterOpTests.html
         echo "Running DynamicLibraryManagerTests in Firefox"
         python.exe $env:EMSDK/upstream/emscripten/emrun.py --browser="firefox.exe" --kill_exit --timeout 90 --browser-args="--headless"  DynamicLibraryManagerTests.html
         echo "Running CppInterOpTests in Chrome"

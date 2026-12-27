@@ -1,7 +1,10 @@
 
 #include "Utils.h"
 
+#include "../../lib/CppInterOp/Compatibility.h"
 #include "../../lib/CppInterOp/CompatibilityGLIBC.h"
+#include "../../lib/CppInterOp/InterpreterInfo.h"
+#include "../../lib/CppInterOp/Unwrap.h"
 
 #include "CppInterOp/CppInterOp.h"
 
@@ -13,7 +16,9 @@
 #include "clang/Interpreter/Interpreter.h"
 #endif // CPPINTEROP_USE_REPL
 
+#include "clang/Basic/Diagnostic.h"
 #include "clang/Basic/Version.h"
+#include "clang/Frontend/CompilerInstance.h"
 
 #include "llvm/ADT/SmallString.h"
 #include "llvm/Config/llvm-config.h"
@@ -25,12 +30,18 @@
 #include "gtest/gtest.h"
 
 #include <algorithm>
+#include <array>
 #include <csignal>
 #include <cstdlib>
 
 #ifndef _WIN32
+#include <sys/resource.h>
 #include <sys/wait.h>
 #include <unistd.h>
+#endif
+// For OutOfProcessWriteOnlyStdout; emscripten's <sys/poll.h> warns.
+#if !defined(_WIN32) && !defined(CPPINTEROP_OOP_DISABLED)
+#include <sys/poll.h>
 #endif
 
 using ::testing::StartsWith;
@@ -281,9 +292,6 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, Interpreter_Evaluate_AllFundamentals) {
 // convertTo. A pure class decl is no-Value across all clang-repl
 // versions; `int x = 5;` is bound on newer ones.
 TYPED_TEST(CPPINTEROP_TEST_MODE, Interpreter_Evaluate_NonValueStatement) {
-#ifdef __EMSCRIPTEN__
-  GTEST_SKIP() << "Test fails for Emscipten builds";
-#endif
 #ifdef _WIN32
   GTEST_SKIP() << "Disabled on Windows. Needs fixing.";
 #endif
@@ -296,8 +304,6 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, Interpreter_Evaluate_NonValueStatement) {
 }
 
 TYPED_TEST(CPPINTEROP_TEST_MODE, Interpreter_DeleteInterpreter) {
-  if (TypeParam::isOutOfProcess)
-    GTEST_SKIP() << "Test fails for OOP JIT builds";
   auto I1 = TestFixture::CreateInterpreter();
   auto I2 = TestFixture::CreateInterpreter();
   auto I3 = TestFixture::CreateInterpreter();
@@ -313,6 +319,29 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, Interpreter_DeleteInterpreter) {
 
   EXPECT_TRUE(Cpp::DeleteInterpreter(I1));
   EXPECT_EQ(I2, Cpp::GetInterpreter()) << "I2 is not active";
+}
+
+// With no free descriptor, the out-of-process redirection files cannot be
+// created; interpreter creation must report it instead of crashing.
+TEST(InterpreterTest, OutOfProcessTempFileFailure) {
+#if LLVM_VERSION_MAJOR > 21 && !defined(_WIN32) &&                             \
+    !defined(CPPINTEROP_OOP_DISABLED)
+  // dup() returns the lowest free descriptor: a limit equal to it makes the
+  // next open() (and so tmpfile()) fail with EMFILE.
+  int Lowest = dup(STDERR_FILENO);
+  ASSERT_NE(Lowest, -1);
+  close(Lowest);
+  struct rlimit Old;
+  ASSERT_EQ(getrlimit(RLIMIT_NOFILE, &Old), 0);
+  struct rlimit Low = Old;
+  Low.rlim_cur = Lowest;
+  ASSERT_EQ(setrlimit(RLIMIT_NOFILE, &Low), 0);
+  Cpp::InterpRef I = Cpp::CreateInterpreter({"--use-oop-jit"});
+  ASSERT_EQ(setrlimit(RLIMIT_NOFILE, &Old), 0);
+  EXPECT_FALSE(I);
+#else
+  GTEST_SKIP() << "Needs out-of-process JIT support";
+#endif
 }
 
 TYPED_TEST(CPPINTEROP_TEST_MODE, Interpreter_StaticDtorsRunOnDelete) {
@@ -801,6 +830,35 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, Interpreter_CreateInterpreter) {
 }
 
 #ifndef CPPINTEROP_USE_CLING
+#if LLVM_VERSION_MAJOR > 21 && !defined(_WIN32) &&                             \
+    !defined(CPPINTEROP_OOP_DISABLED)
+// The executor's stdout may be any descriptor the embedder writes to, such
+// as the write end of a pipe; fdopen(fd, "w+") on it fails in the forked
+// child.
+TEST(InterpreterTest, OutOfProcessWriteOnlyStdout) {
+  if (!TestUtils::HasOutOfProcessRuntime())
+    GTEST_SKIP() << "Out-of-process JIT runtime not found";
+  std::array<int, 2> In{};
+  std::array<int, 2> Out{};
+  ASSERT_EQ(pipe(In.data()), 0);
+  ASSERT_EQ(pipe(Out.data()), 0);
+  std::vector<const char*> Args = {"--use-oop-jit"};
+  auto I = compat::createClangInterpreter(Args, In[0], Out[1], STDERR_FILENO);
+  close(In[0]);
+  close(Out[1]);
+  ASSERT_TRUE(I);
+  EXPECT_FALSE(bool(I->ParseAndExecute(
+      "extern \"C\" long write(int, const void*, unsigned long);"
+      "write(1, \"oop-out\", 7);")));
+  pollfd P = {Out[0], POLLIN, 0};
+  ASSERT_EQ(poll(&P, 1, /*timeout=*/10000), 1);
+  std::array<char, 16> Buf{};
+  EXPECT_EQ(read(Out[0], Buf.data(), Buf.size() - 1), 7);
+  EXPECT_STREQ(Buf.data(), "oop-out");
+  close(Out[0]);
+  close(In[1]);
+}
+#endif
 #endif
 
 #ifdef LLVM_BINARY_DIR
@@ -1006,6 +1064,145 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, Interpreter_ExternalInterpreter) {
   delete ExtInterp;
 #endif
 }
+
+namespace {
+// Counts errors itself: cling clear()s its consumer's counts after each
+// transaction.
+class ErrorCountingConsumer : public clang::DiagnosticConsumer {
+public:
+  unsigned Errors = 0;
+  void HandleDiagnostic(clang::DiagnosticsEngine::Level Level,
+                        const clang::Diagnostic& Info) override {
+    if (Level >= clang::DiagnosticsEngine::Error)
+      ++Errors;
+    clang::DiagnosticConsumer::HandleDiagnostic(Level, Info);
+  }
+};
+} // namespace
+
+// A host may keep its interpreter after CppInterOp lets go of it, as ROOT
+// keeps its cling::Interpreter.
+TYPED_TEST(CPPINTEROP_TEST_MODE, Interpreter_ExternalGetsItsDiagConsumerBack) {
+  if (TestFixture::IsOutOfProcess())
+    GTEST_SKIP() << "The external interpreter runs in-process";
+  // UseExternalInterpreter needs an empty registry, and under ASan the
+  // interpreters of earlier tests are not deleted when they end.
+  while (Cpp::DeleteInterpreter())
+    ;
+  // An interpreter that CppInterOp lets go of and the test keeps, as a host
+  // keeps its own.
+  Cpp::InterpRef Ref = TestFixture::CreateInterpreter();
+  std::unique_ptr<compat::Interpreter> Kept(
+      Cpp::unwrap<compat::Interpreter>(Ref));
+  compat::Interpreter* I = Kept.get();
+  Cpp::GetInterpInfo(Ref)->isOwned = false;
+  ASSERT_TRUE(Cpp::DeleteInterpreter(Ref));
+#ifdef CPPINTEROP_USE_CLING
+  compat::Interpreter* HostInterp = I;
+#else
+  // With clang-repl a host holds the clang::Interpreter itself.
+  clang::Interpreter* HostInterp = &static_cast<clang::Interpreter&>(*I);
+#endif
+  clang::DiagnosticsEngine& Diag = I->getCI()->getDiagnostics();
+  std::unique_ptr<clang::DiagnosticConsumer> PrevOwned = Diag.takeClient();
+  clang::DiagnosticConsumer* Prev = Diag.getClient();
+
+  // UseExternalInterpreter also sets SkipShutDown, file-static in
+  // CppInterOp, for the rest of this binary.
+  // An engine may also own the host's consumer.
+  for (bool EngineOwns : {false, true}) {
+    SCOPED_TRACE(EngineOwns ? "engine owns the consumer" : "host owns it");
+    auto HostOwned = std::make_unique<ErrorCountingConsumer>();
+    ErrorCountingConsumer* Host = HostOwned.get();
+    Diag.setClient(EngineOwns ? HostOwned.release() : Host, EngineOwns);
+
+    Cpp::UseExternalInterpreter(HostInterp);
+    EXPECT_NE(Diag.getClient(), Host);
+    EXPECT_TRUE(Cpp::DeleteInterpreter(HostInterp));
+    EXPECT_EQ(Diag.getClient(), Host);
+    EXPECT_EQ(Diag.ownsClient(), EngineOwns);
+    EXPECT_NE(I->declare("int err = ;"), compat::Interpreter::kSuccess);
+    EXPECT_GT(Host->Errors, 0U);
+    Diag.setClient(Prev, /*ShouldOwnClient=*/false);
+  }
+  if (PrevOwned)
+    Diag.setClient(PrevOwned.release(), /*ShouldOwnClient=*/true);
+}
+
+// A host that keeps the interpreter gets back the consumer ours chained to.
+// If it replaced ours, which frees ours, its own consumer stays.
+TYPED_TEST(CPPINTEROP_TEST_MODE, Interpreter_KeptGetsItsDiagConsumerBack) {
+  for (bool Replaced : {false, true}) {
+    SCOPED_TRACE(Replaced ? "host replaced ours" : "engine has ours");
+    Cpp::InterpRef Ref = TestFixture::CreateInterpreter();
+    auto* I = Cpp::unwrap<compat::Interpreter>(Ref);
+    clang::DiagnosticsEngine& Diag = I->getCI()->getDiagnostics();
+    clang::IgnoringDiagConsumer Host;
+    if (Replaced)
+      Diag.setClient(&Host, /*ShouldOwnClient=*/false);
+    const clang::DiagnosticConsumer* Before = Diag.getClient();
+    // Keep the interpreter past DeleteInterpreter, as such a host does.
+    Cpp::GetInterpInfo(Ref)->isOwned = false;
+    EXPECT_TRUE(Cpp::DeleteInterpreter(Ref));
+    // Ours now; destroyed before Host, which the engine may still hold.
+    std::unique_ptr<compat::Interpreter> Kept(I);
+    if (Replaced)
+      EXPECT_EQ(Diag.getClient(), &Host);
+    else
+      EXPECT_NE(Diag.getClient(), Before);
+  }
+}
+
+#ifndef CPPINTEROP_USE_CLING
+TYPED_TEST(CPPINTEROP_TEST_MODE, Interpreter_UseExternalClangInterpreter) {
+  if (TestFixture::IsOutOfProcess())
+    GTEST_SKIP() << "The external interpreter runs in-process";
+  // UseExternalInterpreter needs an empty registry, and under ASan the
+  // interpreters of earlier tests are not deleted when they end.
+  while (Cpp::DeleteInterpreter())
+    ;
+  llvm::ExitOnError ExitOnErr;
+  clang::IncrementalCompilerBuilder CB;
+  CB.SetCompilerArgs({"-std=c++17"});
+  std::unique_ptr<clang::Interpreter> I =
+      ExitOnErr(clang::Interpreter::create(ExitOnErr(CB.CreateCpp())));
+  clang::DiagnosticsEngine& Diag = I->getCompilerInstance()->getDiagnostics();
+  std::unique_ptr<clang::DiagnosticConsumer> PrevOwned = Diag.takeClient();
+  clang::DiagnosticConsumer* Prev = Diag.getClient();
+  ErrorCountingConsumer Host;
+  Diag.setClient(&Host, /*ShouldOwnClient=*/false);
+
+  // Pass the interpreter as the host created it: a clang::Interpreter, not
+  // CppInterOp's wrapper around one. This also sets SkipShutDown, file-static
+  // in CppInterOp, for the rest of this binary.
+  Cpp::UseExternalInterpreter(I.get());
+  EXPECT_NE(Diag.getClient(), &Host);
+  Cpp::InterpRef Registered = Cpp::GetInterpreter();
+  ASSERT_TRUE(Registered);
+  EXPECT_EQ(Cpp::Declare("namespace ext { int answer() { return 42; } }"), 0);
+  Cpp::DeclRef Ext = Cpp::GetNamed("ext");
+  ASSERT_TRUE(Ext);
+  EXPECT_TRUE(Cpp::GetNamed("answer", Ext));
+  EXPECT_EQ(Cpp::Process("int ext_x = ext::answer();"), 0);
+  EXPECT_TRUE(Cpp::ActivateInterpreter(I.get()));
+
+  // Unregistering leaves the interpreter, what it compiled and its consumer
+  // to the host.
+  EXPECT_TRUE(Cpp::DeleteInterpreter(I.get()));
+  EXPECT_FALSE(Cpp::GetInterpreter());
+  EXPECT_FALSE(llvm::errorToBool(I->ParseAndExecute("ext_x = ext::answer();")));
+  EXPECT_EQ(Diag.getClient(), &Host);
+  EXPECT_TRUE(llvm::errorToBool(I->ParseAndExecute("int err = ;")));
+  EXPECT_GT(Host.Errors, 0U);
+
+  if (PrevOwned)
+    Diag.setClient(PrevOwned.release(), /*ShouldOwnClient=*/true);
+  else
+    Diag.setClient(Prev, /*ShouldOwnClient=*/false);
+  // See Interpreter_ExternalInterpreter for why I is not destroyed.
+  llvm::BuryPointer(std::move(I));
+}
+#endif // !CPPINTEROP_USE_CLING
 
 // Verify the basic crash banner and Active Interpreter reporting
 #ifdef GTEST_HAS_DEATH_TEST

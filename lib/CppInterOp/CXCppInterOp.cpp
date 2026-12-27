@@ -10,6 +10,9 @@
 #include "CppInterOp/CppInterOp.h"
 
 #include "Compatibility.h"
+#ifndef CPPINTEROP_USE_CLING
+#include "CppInterOpInterpreter.h"
+#endif
 
 #include <cstdlib>
 #include <cstring>
@@ -45,7 +48,8 @@ intptr_t Evaluate(const char* code, bool* HadError) {
     if (HadError)
       *HadError = true;
     // FIXME: Make this return llvm::Expected.
-    return ~0UL;
+    // All bits set: ~0UL has only 32 of them on LLP64 (Win64).
+    return ~intptr_t{0};
   }
 
   return compat::convertTo<intptr_t>(V);

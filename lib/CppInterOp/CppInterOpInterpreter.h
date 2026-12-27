@@ -15,10 +15,13 @@
 #include "clang/Interpreter/PartialTranslationUnit.h"
 
 #include "clang/AST/Decl.h"
+#include "clang/AST/DeclTemplate.h"
 #include "clang/AST/DeclarationName.h"
 #include "clang/AST/GlobalDecl.h"
 #include "clang/Basic/LangOptions.h"
+#include "clang/Basic/SourceLocation.h"
 #include "clang/Basic/SourceManager.h"
+#include "clang/Basic/Specifiers.h"
 #include "clang/Basic/TargetOptions.h"
 #include "clang/Basic/Version.h"
 #include "clang/Frontend/CompilerInstance.h"
@@ -309,10 +312,9 @@ private:
     if (!io_ctx.stdin_file || !io_ctx.stdout_file || !io_ctx.stderr_file) {
       bool init = io_ctx.initializeTempFiles();
       if (!init) {
+        // Some of the files are null: fileno() must not see them.
         llvm::errs() << "Can't start out-of-process JIT execution.\n";
-        stdin_fd = -1;
-        stdout_fd = -1;
-        stderr_fd = -1;
+        return std::make_tuple(-1, -1, -1);
       }
     }
     stdin_fd = fileno(io_ctx.stdin_file.get());
@@ -322,7 +324,9 @@ private:
     return std::make_tuple(stdin_fd, stdout_fd, stderr_fd);
   }
 
-  std::unique_ptr<clang::Interpreter> inner;
+  // Null when this wrapper borrows an interpreter that its embedder owns.
+  std::unique_ptr<clang::Interpreter> ownedInner;
+  clang::Interpreter* inner;
   std::unique_ptr<IOContext> io_context;
   mutable std::unique_ptr<DynamicLibraryManager> sDLM;
   mutable std::once_flag sDLMInit;
@@ -365,8 +369,15 @@ public:
   Interpreter(std::unique_ptr<clang::Interpreter> CI,
               std::unique_ptr<IOContext> ctx = nullptr, bool oop = false,
               clang::CompilerInstance* DevCI = nullptr)
-      : inner(std::move(CI)), io_context(std::move(ctx)), outOfProcess(oop),
-        deviceCI(DevCI) {}
+      : ownedInner(std::move(CI)), inner(ownedInner.get()),
+        io_context(std::move(ctx)), outOfProcess(oop), deviceCI(DevCI) {}
+
+  /// Borrows \p External, which its creator keeps owning and must outlive
+  /// this wrapper. None of the setup that create() adds is done: there is no
+  /// IO redirection, no out-of-process executor, no device compiler and no
+  /// glibc shims.
+  explicit Interpreter(clang::Interpreter& External)
+      : inner(&External), outOfProcess(false) {}
 
 public:
   static std::unique_ptr<Interpreter>
@@ -433,7 +444,7 @@ public:
 #ifdef __GLIBC__
     // Run jitted quick-exit handlers while their code is still mapped and
     // drop this interpreter's atfork entries.
-    compat::JitGlibcHandlerRegistry::instance().flushOwner(inner.get());
+    compat::JitGlibcHandlerRegistry::instance().flushOwner(inner);
 #endif
   }
 
@@ -780,5 +791,16 @@ public:
 
 }; // Interpreter
 } // namespace CppInternal
+
+namespace compat {
+inline void InstantiateClassTemplateSpecialization(
+    Interpreter& interp, clang::ClassTemplateSpecializationDecl* CTSD) {
+  interp.getSema().InstantiateClassTemplateSpecialization(
+      clang::SourceLocation::getFromRawEncoding(1), CTSD,
+      clang::TemplateSpecializationKind::TSK_ExplicitInstantiationDefinition,
+      /*Complain=*/true,
+      /*PrimaryHasMatchedPackOnParmToNonPackOnArg=*/false);
+}
+} // namespace compat
 
 #endif // CPPINTEROP_INTERPRETER_H

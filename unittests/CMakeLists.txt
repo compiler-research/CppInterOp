@@ -38,11 +38,14 @@ set_target_properties(CppInterOpUnitTests PROPERTIES FOLDER "CppInterOp tests")
 add_dependencies(CppInterOpUnitTests CppInterOp)
 
 set (TIMEOUT_VALUE 2400)
+set(CPPINTEROP_UNITTESTS_DIR ${CMAKE_CURRENT_SOURCE_DIR})
 function(add_cppinterop_unittest name)
   if(EMSCRIPTEN)
     add_executable(${name} EXCLUDE_FROM_ALL ${ARGN} main.cpp)
   else()
-    add_executable(${name} EXCLUDE_FROM_ALL ${ARGN})
+    # OutputCheck.cpp shows what each test prints.
+    add_executable(${name} EXCLUDE_FROM_ALL ${ARGN}
+      ${CPPINTEROP_UNITTESTS_DIR}/CppInterOp/OutputCheck.cpp)
   endif()
   if(NOT LLVM_ENABLE_RTTI)
     if(MSVC)

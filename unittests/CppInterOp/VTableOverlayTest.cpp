@@ -193,6 +193,9 @@ TEST(VTableOverlay, RejectsInvalidInput) {
             nullptr); // methods
   EXPECT_EQ(Cpp::MakeVTableOverlay(inst, B, &beta, nullptr, 1),
             nullptr); // overlay_fns
+  void* no_fn = nullptr;
+  EXPECT_EQ(Cpp::MakeVTableOverlay(inst, B, &beta, &no_fn, 1),
+            nullptr); // overlay_fns[0]
   Cpp::Destruct(inst, B);
 }
 
@@ -479,6 +482,62 @@ TEST(VTableOverlay, DestructorHookFires) {
 
   // Overlay handle outlives the instance: DestroyVTableOverlay must
   // skip the vptr restore (instance freed) but still free the block.
+  Cpp::DestroyVTableOverlay(ov);
+}
+
+// on_destroy patches the deleting destructor's slot (1 on Itanium, 0 on
+// MSVC). A user method or the complete destructor is there instead when the
+// destructor is not virtual or is declared after another virtual function.
+// A derived class keeps the vtable of its primary base, so the virtual
+// destructor that the base declares first stays in that slot.
+TEST(VTableOverlay, DestructorHookNeedsTheDeletingDtorSlot) {
+  Cpp::CreateInterpreter({"-include", "new"});
+  Cpp::Declare("struct NonVirtualDtor {"
+               "  virtual int f(int x) { return x; }"
+               "  virtual int g(int x) { return x; }"
+               "};"
+               "struct LateVirtualDtor {"
+               "  virtual int f(int x) { return x; }"
+               "  virtual ~LateVirtualDtor() {}"
+               "};"
+               "struct DtorFirstBase {"
+               "  virtual ~DtorFirstBase() {}"
+               "  virtual int f(int x) { return x; }"
+               "};"
+               "struct DtorFirstDerived : DtorFirstBase {"
+               "  virtual int g(int x) { return x; }"
+               "};");
+  for (const char* Name : {"NonVirtualDtor", "LateVirtualDtor"}) {
+    auto C = Cpp::GetNamed(Name);
+    ASSERT_NE(C, nullptr) << Name;
+    void* inst = Cpp::Construct(C).data;
+    ASSERT_NE(inst, nullptr) << Name;
+    auto* ov = Cpp::MakeVTableOverlay(
+        inst, C, /*methods=*/nullptr,
+        /*overlay_fns=*/nullptr,
+        /*n_overlays=*/0,
+        /*n_extra_prefix_slots=*/0,
+        /*on_destroy=*/[](void*, void*) {},
+        /*cleanup_data=*/nullptr);
+    EXPECT_EQ(ov, nullptr) << Name;
+    if (ov)
+      Cpp::DestroyVTableOverlay(ov); // restore the vptr before Destruct
+    Cpp::Destruct(inst, C);
+  }
+
+  auto D = Cpp::GetNamed("DtorFirstDerived");
+  ASSERT_NE(D, nullptr);
+  void* inst = Cpp::Construct(D).data;
+  ASSERT_NE(inst, nullptr);
+  int fires = 0;
+  auto* ov = Cpp::MakeVTableOverlay(
+      inst, D, /*methods=*/nullptr, /*overlay_fns=*/nullptr,
+      /*n_overlays=*/0, /*n_extra_prefix_slots=*/0,
+      /*on_destroy=*/[](void*, void* data) { ++*static_cast<int*>(data); },
+      /*cleanup_data=*/&fires);
+  ASSERT_NE(ov, nullptr);
+  Cpp::Destruct(inst, D); // runs the wrapped deleting dtor
+  EXPECT_EQ(fires, 1);
   Cpp::DestroyVTableOverlay(ov);
 }
 

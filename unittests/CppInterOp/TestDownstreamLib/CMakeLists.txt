@@ -8,10 +8,6 @@ add_dependencies(TestDownstreamLib CppInterOpTableGen)
 if(CMAKE_DL_LIBS)
   target_link_libraries(TestDownstreamLib PRIVATE ${CMAKE_DL_LIBS})
 endif()
-# NDEBUG mirrors cppyy's Release build so the JitCall::Invoke asserts
-# don't drag in extra UND refs. target_compile_options so the flag
-# appends after add_llvm_library's `-UNDEBUG`.
-target_compile_options(TestDownstreamLib PRIVATE -DNDEBUG)
 
 set_output_directory(TestDownstreamLib
   BINARY_DIR ${CMAKE_CURRENT_BINARY_DIR}/../bin/$<CONFIG>/

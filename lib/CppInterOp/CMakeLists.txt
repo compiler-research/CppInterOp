@@ -280,9 +280,17 @@ add_llvm_library(CppInterOp
 
 # llvm_add_library() stamps LLVM's VERSION/SOVERSION on shared libraries on
 # ELF platforms; unsetting them ships one unversioned file, as on Darwin.
+# Otherwise the version is CppInterOp's, whose API is what clients link
+# against: on ELF, a client built against another release fails to load
+# instead of calling functions whose signatures changed. Builds against
+# different LLVM majors have the same file name; install one per prefix.
 if(NOT CPPINTEROP_SHARED_LIBRARY_VERSIONING)
   set_property(TARGET CppInterOp PROPERTY VERSION)
   set_property(TARGET CppInterOp PROPERTY SOVERSION)
+elseif(UNIX AND NOT APPLE)
+  set_target_properties(CppInterOp PROPERTIES
+    SOVERSION ${CPPINTEROP_VERSION_MAJOR}.${CPPINTEROP_VERSION_MINOR}
+    VERSION ${CPPINTEROP_VERSION_MAJOR}.${CPPINTEROP_VERSION_MINOR})
 endif()
 
 # The link interface CppInterOpConfig.cmake gives a static Emscripten

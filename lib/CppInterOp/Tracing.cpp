@@ -13,7 +13,6 @@
 #include "llvm/ADT/StringMap.h"
 #include "llvm/Support/FileSystem.h"
 #include "llvm/Support/ManagedStatic.h"
-#include "llvm/Support/Path.h"
 #include "llvm/Support/Process.h"
 #include "llvm/Support/raw_ostream.h"
 
@@ -25,21 +24,6 @@
 #include <dlfcn.h>
 #endif
 
-// libCppInterOp's own trace-hook slot storage; Dispatch.h
-// consumers carry their per-DSO copies, populated by LoadDispatchAPI.
-namespace CppInternal {
-namespace DispatchRaw {
-CPPINTEROP_API void (*CppInterOpTraceJitCallInvokeImpl)(const Cpp::JitCall*,
-                                                        void*, void**,
-                                                        std::size_t,
-                                                        void*) = nullptr;
-CPPINTEROP_API void (*CppInterOpTraceJitCallInvokeDestructorImpl)(
-    const Cpp::JitCall*, void*, unsigned long, int) = nullptr;
-CPPINTEROP_API void (*CppInterOpTraceJitCallInvokeReturnImpl)(
-    const Cpp::JitCall*, void*) = nullptr;
-} // namespace DispatchRaw
-} // namespace CppInternal
-
 namespace CppInterOp {
 namespace Tracing {
 
@@ -49,14 +33,7 @@ void InitTracing() {
   assert(!TheTraceInfo);
   static llvm::ManagedStatic<TraceInfo> TI;
   TheTraceInfo = &*TI;
-  // Wire libCppInterOp's own slots; Dispatch.h consumers do
-  // the equivalent via the X-macro in LoadDispatchAPI.
-  ::CppInternal::DispatchRaw::CppInterOpTraceJitCallInvokeImpl =
-      &Cpp::CppInterOpTraceJitCallInvokeImpl;
-  ::CppInternal::DispatchRaw::CppInterOpTraceJitCallInvokeDestructorImpl =
-      &Cpp::CppInterOpTraceJitCallInvokeDestructorImpl;
-  ::CppInternal::DispatchRaw::CppInterOpTraceJitCallInvokeReturnImpl =
-      &Cpp::CppInterOpTraceJitCallInvokeReturnImpl;
+  Cpp::EnableJitCallTracing();
 }
 
 std::optional<uint64_t> TraceRegion::lookupOutMask(llvm::StringRef Name) {
@@ -194,14 +171,12 @@ static void WriteReproducerPrologue(llvm::raw_ostream& OS,
 }
 
 std::string TraceInfo::writeToFile(const std::string& Version) {
-  llvm::SmallString<128> TmpDir;
-  llvm::sys::path::system_temp_directory(/*ErasedOnReboot=*/true, TmpDir);
+  // A fresh name on each attempt, unlike createUniqueFile given its result as
+  // the model, which retries the first name.
   llvm::SmallString<128> Path;
-  llvm::sys::path::append(Path, TmpDir, "cppinterop-reproducer-%%%%%%.cpp");
-
   int FD;
-  std::error_code EC = llvm::sys::fs::createUniqueFile(Path, FD, Path);
-  if (EC)
+  if (llvm::sys::fs::createTemporaryFile("cppinterop-reproducer", "cpp", FD,
+                                         Path))
     return "";
 
   llvm::raw_fd_ostream OS(FD, /*shouldClose=*/true);
@@ -231,13 +206,11 @@ std::string TraceInfo::StartRegion(bool WriteOnStdErr) {
     return "";
   }
 
-  llvm::SmallString<128> TmpDir;
-  llvm::sys::path::system_temp_directory(/*ErasedOnReboot=*/true, TmpDir);
+  // As in writeToFile().
   llvm::SmallString<128> Path;
-  llvm::sys::path::append(Path, TmpDir, "cppinterop-reproducer-%%%%%%.cpp");
   int FD;
-  std::error_code EC = llvm::sys::fs::createUniqueFile(Path, FD, Path);
-  if (EC)
+  if (llvm::sys::fs::createTemporaryFile("cppinterop-reproducer", "cpp", FD,
+                                         Path))
     return "";
   llvm::sys::Process::SafelyCloseFileDescriptor(FD);
   m_RegionPath = std::string(Path);

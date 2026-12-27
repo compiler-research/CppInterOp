@@ -8,6 +8,7 @@
 #include "clang/AST/ASTDumper.h"
 #include "clang/AST/Decl.h"
 #include "clang/AST/DeclBase.h"
+#include "clang/AST/DeclCXX.h"
 #include "clang/AST/ExternalASTSource.h"
 #include "clang/AST/GlobalDecl.h"
 #include "clang/AST/Type.h"
@@ -233,6 +234,15 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, ScopeReflection_IsAggregate) {
   EXPECT_TRUE(Cpp::IsAggregate(Decls[2]));
   EXPECT_TRUE(Cpp::IsAggregate(Decls[3]));
   EXPECT_FALSE(Cpp::IsAggregate(Decls[4]));
+}
+
+// A class that is only declared is not known to be an aggregate.
+TYPED_TEST(CPPINTEROP_TEST_MODE, ScopeReflection_IsAggregateNoDefinition) {
+  TestFixture::CreateInterpreter();
+  ASSERT_EQ(Cpp::Declare("struct AggFwd;"), 0);
+  Cpp::DeclRef Fwd = Cpp::GetNamed("AggFwd");
+  ASSERT_TRUE(Fwd);
+  EXPECT_FALSE(Cpp::IsAggregate(Fwd));
 }
 
 // A null declaration is of no kind, and a declaration of the wrong kind has
@@ -892,6 +902,14 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, ScopeReflection_GetScopefromCompleteName) {
   EXPECT_EQ(Cpp::GetQualifiedName(Cpp::GetScopeFromCompleteName("N1::N2")), "N1::N2");
   EXPECT_EQ(Cpp::GetQualifiedName(Cpp::GetScopeFromCompleteName("N1::N2::C")), "N1::N2::C");
   EXPECT_EQ(Cpp::GetQualifiedName(Cpp::GetScopeFromCompleteName("N1::N2::C::S")), "N1::N2::C::S");
+  EXPECT_EQ(Cpp::GetScopeFromCompleteName("::N1"), Cpp::GetScope("N1"));
+  EXPECT_EQ(Cpp::GetScopeFromCompleteName("::"), Cpp::GetGlobalScope());
+  EXPECT_EQ(Cpp::GetScopeFromCompleteName(""), Cpp::GetGlobalScope());
+  // Only a leading "::" names the global scope.
+  EXPECT_FALSE(Cpp::GetScopeFromCompleteName("N1::"));
+  EXPECT_FALSE(Cpp::GetScopeFromCompleteName("N1::::N1"));
+  // A missing part does not fall back to a lookup in the global scope.
+  EXPECT_FALSE(Cpp::GetScopeFromCompleteName("N3::N1"));
 }
 
 TYPED_TEST(CPPINTEROP_TEST_MODE, ScopeReflection_GetNamed) {
@@ -1144,6 +1162,28 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, ScopeReflection_GetNamedParentNotAScope) {
   EXPECT_FALSE(Cpp::IsVisibleName("g2", gv));
 }
 
+TYPED_TEST(CPPINTEROP_TEST_MODE, ScopeReflection_GetNamedEmptyName) {
+  TestFixture::CreateInterpreter();
+  Interp->declare(R"(
+    template <typename T> struct W { T t; };
+    W<int>* wp;
+  )");
+  Cpp::DeclRef W = Cpp::GetScopeFromType(
+      Cpp::GetPointeeType(Cpp::GetVariableType(Cpp::GetNamed("wp"))));
+  const auto* RD = Cpp::unwrap<clang::CXXRecordDecl>(W);
+  ASSERT_TRUE(RD);
+  ASSERT_FALSE(RD->hasDefinition());
+  // Lookup finds nothing by an empty name. Looking it up in W<int> would
+  // instantiate W<int>.
+  EXPECT_FALSE(Cpp::GetNamed("", W));
+  EXPECT_FALSE(Cpp::GetType("", W));
+  EXPECT_FALSE(RD->hasDefinition());
+  EXPECT_FALSE(Cpp::IsVisibleName("", W));
+  EXPECT_FALSE(RD->hasDefinition());
+  EXPECT_TRUE(Cpp::GetNamed("t", W));
+  EXPECT_TRUE(RD->hasDefinition());
+}
+
 TYPED_TEST(CPPINTEROP_TEST_MODE, ScopeReflection_IsVisibleName) {
   std::string code = R"(
     namespace N {
@@ -1182,6 +1222,28 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, ScopeReflection_IsVisibleName) {
   EXPECT_FALSE(Cpp::IsVisibleName("y", ns_N));
   EXPECT_FALSE(Cpp::IsVisibleName("does_not_exist"));
   EXPECT_FALSE(Cpp::IsVisibleName("does_not_exist", ns_P));
+}
+
+TYPED_TEST(CPPINTEROP_TEST_MODE, ScopeReflection_IsVisibleNameIncomplete) {
+  TestFixture::CreateInterpreter();
+  Interp->declare(R"(
+    int g;
+    template <typename T> struct W { T t; };
+    W<int>* wp;
+    struct Fwd;
+    enum class OpaqueE : int;
+  )");
+  Cpp::DeclRef W = Cpp::GetScopeFromType(
+      Cpp::GetPointeeType(Cpp::GetVariableType(Cpp::GetNamed("wp"))));
+  ASSERT_TRUE(W);
+  ASSERT_FALSE(Cpp::unwrap<clang::CXXRecordDecl>(W)->hasDefinition());
+  // Lookup from within a class template specialization instantiates it.
+  EXPECT_TRUE(Cpp::IsVisibleName("t", W));
+  EXPECT_TRUE(Cpp::unwrap<clang::CXXRecordDecl>(W)->hasDefinition());
+  EXPECT_TRUE(Cpp::IsVisibleName("g", W));
+  // Nothing is visible from a class or enumeration without a definition.
+  EXPECT_FALSE(Cpp::IsVisibleName("g", Cpp::GetNamed("Fwd")));
+  EXPECT_FALSE(Cpp::IsVisibleName("g", Cpp::GetNamed("OpaqueE")));
 }
 
 TYPED_TEST(CPPINTEROP_TEST_MODE, ScopeReflection_GetParentScope) {
@@ -1861,6 +1923,23 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, ScopeReflection_InstantiateTemplate) {
   TemplateArgument TA4_1 = CTSD4->getTemplateArgs().get(1);
   EXPECT_TRUE(TA4_0.getAsType()->isIntegerType());
   EXPECT_TRUE(TA4_1.getAsIntegral() == 3);
+}
+
+// A class template that does not instantiate must not fail the next input.
+TYPED_TEST(CPPINTEROP_TEST_MODE,
+           ScopeReflection_InstantiateTemplate_ErrorDoesNotStick) {
+  TestFixture::CreateInterpreter();
+  ASSERT_EQ(
+      Cpp::Declare("template <class T> struct Bad { typename T::nope x; };"),
+      0);
+  std::vector<Cpp::TemplateArgInfo> args = {Cpp::GetType("int").data};
+  // Capture the error: on Windows, MSBuild fails the test step for an
+  // error-like line in its output.
+  testing::internal::CaptureStderr();
+  Cpp::InstantiateTemplate(Cpp::GetNamed("Bad"), args);
+  std::string err = testing::internal::GetCapturedStderr();
+  EXPECT_NE(err.find("Bad<int>"), std::string::npos);
+  EXPECT_EQ(Cpp::Declare("int after_bad = 1;"), 0);
 }
 
 TYPED_TEST(CPPINTEROP_TEST_MODE, ScopeReflection_GetClassTemplateArgs) {

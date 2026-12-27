@@ -25,10 +25,6 @@ jobs:
   build:
     name: ${{ matrix.name }}
     runs-on: ${{ matrix.os }}
-    # The organization runs five macOS jobs at a time, so one that hangs holds
-    # back every other one, here and in the other repositories, for the six
-    # hours GitHub allows. These rows take up to 11 minutes.
-    timeout-minutes: ${{ startsWith(matrix.os, 'macos') && 60 || 360 }}
     strategy:
       fail-fast: false
       matrix:
@@ -52,7 +48,7 @@ jobs:
         # patches. The setup step pairs it with clang-runtime.
         include:
           # Ubuntu Arm
-          - { name: ubu24-arm-gcc12-llvm23-vg, os: ubuntu-24.04-arm, compiler: gcc-12, clang-runtime: '23', Valgrind: On }
+          - { name: ubu24-arm-gcc12-llvm23-vg, os: ubuntu-24.04-arm, compiler: gcc-12, clang-runtime: '23', Valgrind: On, observes: false }
           # Ubuntu X86
           - { name: ubu24-x86-gcc12-llvm23, os: ubuntu-24.04, compiler: gcc-12, clang-runtime: '23' }
           - { name: ubu24-x86-gcc12-llvm22, os: ubuntu-24.04, compiler: gcc-12, clang-runtime: '22' }
@@ -62,7 +58,7 @@ jobs:
           - { name: ubu24-x86-gcc12-llvm21, os: ubuntu-24.04, compiler: gcc-12, clang-runtime: '21', flavor: system }
           - { name: ubu24-x86-clang23-llvm23-asan-ubsan, os: ubuntu-24.04, compiler: clang-23, clang-runtime: '23', sanitizer: "Address;Undefined", flavor: asan }
           - { name: ubu24-x86-clang23-llvm23-msan, os: ubuntu-24.04, compiler: clang-23, clang-runtime: '23', sanitizer: "Memory", flavor: msan }
-          - { name: ubu24-x86-gcc12-llvm23-vg, os: ubuntu-24.04, compiler: gcc-12, clang-runtime: '23', Valgrind: On }
+          - { name: ubu24-x86-gcc12-llvm23-vg, os: ubuntu-24.04, compiler: gcc-12, clang-runtime: '23', Valgrind: On, observes: false }
           - { name: ubu24-x86-gcc14-cling-asan, os: ubuntu-24.04, compiler: gcc-14, clang-runtime: *cling_llvm_major, cling: 'On', sanitizer: "Address", flavor: cling, cling-patches: cling }
           # selfh-ubu22-x86-gcc12-llvm22-cuda lives in `build-selfhost`
           # below; it's the only row that needs the dell awake.
@@ -71,24 +67,24 @@ jobs:
             compiler: gcc-12
             clang-runtime: '22'
             Valgrind: On
-          # MacOS Arm
-          - { name: osx26-arm-clang-llvm23-cov, os: macos-26, compiler: clang, clang-runtime: '23', coverage: true }
-          - { name: osx26-arm-clang-llvm22, os: macos-26, compiler: clang, clang-runtime: '22', flavor: system }
-          - { name: osx26-arm-clang-cling, os: macos-26, compiler: clang, clang-runtime: *cling_llvm_major, cling: 'On', flavor: cling, cling-patches: cling }
-          # No Intel macOS rows: Homebrew no longer has prebuilt packages
-          # for it, so installing the compiler there takes hours, and
-          # Apple and GitHub are retiring it.
+            observes: false
+          # The macOS rows live in `build-macos` below, which waits for
+          # the runner to be picked.
           # Windows
           # No windows-11-arm row: x86 (win2025-msvc-llvm22) covers the
           # same MSVC+LLVM22 surface, and the arm runner ships an x64
           # MSVC environment by default. ci-workflows can publish arm64
           # .libs once `arch: arm64` lands in install-build-deps and the
           # poisoned arm64 cache entry is purged; restore the row then.
-          - { name: win2025-msvc-llvm22, os: windows-2025, compiler: msvc, clang-runtime: '22' }
-          - { name: win2025-msvc-cling, os: windows-2025, compiler: msvc, clang-runtime: *cling_llvm_major, cling: 'On', flavor: cling, cling-patches: cling }
+          - { name: win2025-msvc-llvm22, os: windows-2025, compiler: msvc, clang-runtime: '22', observes: false }
+          - { name: win2025-msvc-cling, os: windows-2025, compiler: msvc, clang-runtime: *cling_llvm_major, cling: 'On', flavor: cling, cling-patches: cling, observes: false }
 
     steps: &build_steps
     - uses: actions/checkout@v6
+      with:
+        # A pull request is checked out as its merge commit, whose parents
+        # the baseline check below compares.
+        fetch-depth: ${{ github.event_name == 'pull_request' && 2 || 1 }}
 
     - name: Set up Python
       uses: actions/setup-python@v6
@@ -168,16 +164,55 @@ jobs:
         lcov --remove coverage.info  '${{ github.workspace }}/build/*' --ignore-errors unused "${LCOV_ARGS[@]}" --output-file coverage.info
         # output coverage data for debugging (optional)
         lcov --list coverage.info "${LCOV_ARGS[@]}"
-        rm -rf ./build/
 
     - name: Upload to codecov.io
       if: ${{ success() && (matrix.coverage == true) }}
       uses: codecov/codecov-action@v5
       with:
         files: ./coverage.info
+        # Only the report above: build/ stays for the observes check, where
+        # the uploader's search and gcov plugin would find more to send.
+        disable_search: true
+        plugins: noop
         fail_ci_if_error: true
         verbose: true
         token: ${{ secrets.CODECOV_TOKEN }}
+
+    # The tests a pull request adds or edits must fail without its change, on
+    # some row. Once this row has built and tested the change: revert all but
+    # the tests, rebuild, run the touched tests, restore and rebuild. A row
+    # opts out with observes: false: the Valgrind rows are slow, and the
+    # Windows build cannot be rebuilt in place.
+    - name: Revert functional hunks for the baseline
+      if: ${{ github.event_name == 'pull_request' && toJSON(matrix.observes) != 'false' }}
+      uses: compiler-research/ci-workflows/actions/observes-change@main
+      with:
+        mode: revert
+        platform: ${{ matrix.name }}
+        runner: gtest
+        test-dirs: unittests
+        functional-dirs: lib include
+        functional-suffixes: .h .cpp .inc .def .td .in
+
+    - name: Check the touched tests against the baseline
+      if: ${{ !cancelled() && env.observes_check == '1' }}
+      uses: compiler-research/ci-workflows/actions/observes-change@main
+      env:
+        ASAN_OPTIONS: ${{ matrix.cling == 'On' && matrix.sanitizer == 'Address' && 'allow_user_poisoning=0' || '' }}
+        LSAN_OPTIONS: ${{ matrix.cling == 'On' && matrix.sanitizer == 'Address' && format('suppressions={0}/etc/lsan-cling.supp', github.workspace) || '' }}
+      with:
+        mode: check
+        platform: ${{ matrix.name }}
+        build-dir: build
+        rebuild-command: cmake --build build --target CppInterOpUnitTests --parallel ${{ env.ncpus }} -- -k 0
+
+    - name: Upload the baseline verdict
+      if: ${{ !cancelled() && env.observes_check == '1' }}
+      uses: actions/upload-artifact@v4
+      with:
+        name: observes-change-${{ matrix.name }}
+        path: observes/
+        overwrite: true
 
     - name: Show debug info
       if: ${{ failure() }}
@@ -207,6 +242,49 @@ jobs:
       uses: mxschmitt/action-tmate@v3
       # When debugging increase to a suitable value!
       timeout-minutes: 30
+
+    # The coverage rows keep build/ for the observes check; the self-hosted
+    # one is short of disk, so it goes once nothing else needs it. always(),
+    # not !cancelled(): a newer push cancels the run, and that is when the
+    # build would otherwise stay.
+    - name: Remove the coverage build
+      if: ${{ always() && matrix.coverage == true }}
+      run: rm -rf build
+
+  # GitHub cancels a hosted macOS job it cannot place after 15 to 42
+  # minutes, which fails the run. While it does, the macOS rows go to the
+  # organization's self-hosted Mac instead, if it is up and free.
+  # See https://github.com/compiler-research/ci-workflows/blob/main/docs/pick-macos-runner.md
+  pick-macos:
+    uses: compiler-research/ci-workflows/.github/workflows/pick-macos.yml@main
+    permissions:
+      actions: read
+
+  build-macos:
+    needs: pick-macos
+    name: ${{ matrix.name }}
+    runs-on: ${{ fromJSON(needs.pick-macos.outputs.runner) }}
+    # A macOS job that hangs holds back every other one, here and in the
+    # other repositories, for the six hours GitHub allows. These rows take up
+    # to 11 minutes. Waiting for a runner does not count.
+    timeout-minutes: 60
+    # The Mac keeps what brew does: no update, no upgrade of what is there.
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: 1
+      HOMEBREW_NO_INSTALL_UPGRADE: 1
+    strategy:
+      fail-fast: false
+      matrix:
+        # os stays the hosted image on the self-hosted Mac too: setup-llvm
+        # picks the prebuilt LLVM by it, which runs on the Mac's newer macOS.
+        include:
+          - { name: osx26-arm-clang-llvm23-cov, os: macos-26, compiler: clang, clang-runtime: '23', coverage: true }
+          - { name: osx26-arm-clang-llvm22, os: macos-26, compiler: clang, clang-runtime: '22', flavor: system }
+          - { name: osx26-arm-clang-cling, os: macos-26, compiler: clang, clang-runtime: *cling_llvm_major, cling: 'On', flavor: cling, cling-patches: cling }
+          # No Intel macOS rows: Homebrew no longer has prebuilt packages
+          # for it, so installing the compiler there takes hours, and
+          # Apple and GitHub are retiring it.
+    steps: *build_steps
 
   # The dell sleeps between runs; wake it before build-selfhost
   # dispatches to it.
@@ -243,13 +321,63 @@ jobs:
             coverage: true
     steps: *build_steps
 
+  # A touched test that passes without the change on every row that ran it
+  # fails this, unless the pull request is labelled no-baseline-check. It
+  # waits for the self-hosted row, the only one with a GPU, so a CUDA test is
+  # measured too; when the dell never wakes, that row reports nothing. See
+  # https://github.com/compiler-research/ci-workflows/blob/main/docs/observes-change.md
+  observes-change:
+    name: Tests observe the change
+    if: ${{ !cancelled() && github.event_name == 'pull_request' }}
+    needs: [build, build-macos, build-selfhost]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    env:
+      PR_NUMBER: ${{ github.event.pull_request.number }}
+      HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+    steps:
+      # The merge commit and its parents: with them the check finds the
+      # touched tests itself, and fails when there are some but no row
+      # reported.
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 2
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: observes-change-*
+          path: verdicts
+        continue-on-error: true
+      - uses: compiler-research/ci-workflows/actions/observes-change@main
+        with:
+          mode: verdict
+          verdict-dir: verdicts
+          # As in the build rows' revert step.
+          runner: gtest
+          test-dirs: unittests
+          functional-dirs: lib include
+          functional-suffixes: .h .cpp .inc .def .td .in
+      # Kept even when the check passes: across pull requests, a test that is
+      # never the only one to fail is a candidate for merging. Not named
+      # observes-change-*, which a re-run of this job would read as a verdict.
+      - name: Upload the summary record
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: observes-summary
+          path: observes-change-summary.json
+          if-no-files-found: ignore
+          overwrite: true
+
   # The check of this workflow to require, for example for auto-merge. Not
   # `!cancelled()`: a skipped required check counts as passed. After a cancel
   # it only reports the cancellation.
   all-passed:
     name: CI passed
     if: always()
-    needs: [build, prepare-dell, build-selfhost]
+    needs: [build, pick-macos, build-macos, prepare-dell, build-selfhost, observes-change]
     permissions:
       actions: read
     runs-on: ubuntu-latest

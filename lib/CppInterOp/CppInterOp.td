@@ -43,6 +43,7 @@ matter, since the library will function in the same way.
 def DeleteInterpreter : CppInterOpAPI {
   let Doc = [{Deletes an instance of an interpreter.
 \param[in] I - the interpreter to be deleted, if nullptr, deletes the last.
+Also accepts the interpreter given to UseExternalInterpreter.
 \returns false on failure or if \c I is not tracked in the stack.}];
 
   let ReturnType = "bool";
@@ -120,7 +121,10 @@ a specific named entity (functions, enums, etcetera).}];
 def IsVisibleName : CppInterOpAPI {
   let Doc = [{Checks whether unqualified name lookup of \c name from within
 \c parent (the global scope if null) finds any declaration, including
-overload sets and declarations made visible by using-directives.}];
+overload sets and declarations made visible by using-directives. A class
+\c parent is completed first, which instantiates a class template
+specialization; nothing is visible from a class or an enumeration without
+a definition.}];
 
   let ReturnType = "bool";
   let Args = [
@@ -559,7 +563,8 @@ def Demangle : CppInterOpAPI {
 }
 
 def GetSizeOfType : CppInterOpAPI {
-  let Doc = "Gets the size of the \"type\" that is passed in to this function.";
+  let Doc = [{Gets the size of the "type" that is passed in to this function.
+\returns 0 for an incomplete class or an array of one.}];
 
   let ReturnType = "size_t";
   let Args = [
@@ -605,7 +610,8 @@ has no definition concept.}];
 def Allocate : CppInterOpAPI {
   let Doc = [{Allocates memory required by an object of a given class
 \param[in] scope Given class for which to allocate memory for
-\param[in] count is used to indicate the number of objects to allocate for.}];
+\param[in] count is used to indicate the number of objects to allocate for.
+\returns nullptr if \c count times the size of the class overflows size_t.}];
 
   let ReturnType = "ObjectRef";
   let Args = [
@@ -661,7 +667,7 @@ def IsAggregate : CppInterOpAPI {
   let Doc = [{Checks if the given class represents an aggregate type).
 \returns true if \c scope is an array or a C++ tag (as per C++
 [dcl.init.aggr]) \returns true if the scope supports aggregate
-initialization.}];
+initialization; false for a class that is only declared.}];
 
   let ReturnType = "bool";
   let Args = [
@@ -1048,7 +1054,8 @@ named decl (a class, namespace, variable, or a function).}];
 
 def GetVariableOffset : CppInterOpAPI {
   let Doc = [{Gets the address of the variable, you can use it to get the
-value stored in the variable.}];
+value stored in the variable. Returns 0 if the offset is not fixed by
+\c parent (e.g. a member of a virtual base).}];
 
   let ReturnType = "intptr_t";
   let Args = [
@@ -1206,7 +1213,7 @@ def IsExplicit : CppInterOpAPI {
 
 def ActivateInterpreter : CppInterOpAPI {
   let Doc = [{Activates an instance of an interpreter to DRef subsequent API
-requests.}];
+requests. Also accepts the interpreter given to UseExternalInterpreter.}];
   let ReturnType = "bool";
   let Args = [Arg<"InterpRef", "I">];
 }
@@ -1251,7 +1258,7 @@ ambiguous, the best viable candidates are appended to
     Arg<"const std::vector<FuncRef>&", "candidates">,
     Arg<"const std::vector<TemplateArgInfo>&", "explicit_types">,
     Arg<"const std::vector<TemplateArgInfo>&", "arg_types">,
-    Arg<"std::vector<FuncRef>&", "ambiguous_candidates">,
+    OutArg<"std::vector<FuncRef>&", "ambiguous_candidates">,
     Arg<"bool", "is_operator", "false">
   ];
 }
@@ -1343,7 +1350,9 @@ that is supplied as a parameter.}];
 }
 
 def GetDefaultConstructor : CppInterOpAPI {
-  let Doc = "\\returns the default constructor of a class, if any.";
+  let Doc = [{\returns the default constructor of a class, if any; nullptr for
+a class in a dependent context (a class template's pattern, a member of one,
+or a partial specialization), whose members depend on template parameters.}];
   let ReturnType = "FuncRef";
   let Args = [Arg<"DeclRef", "DRef">];
 }
@@ -1488,9 +1497,11 @@ the "qualified" name, it also gets the template arguments.}];
 }
 
 def GetScopeFromCompleteName : CppInterOpAPI {
-  let Doc = [{When the namespace is known, then the parent doesn't need
-to be specified. This will probably be phased-out in
-future versions of the interop library.}];
+  let Doc = [{Gets the scope that a qualified name such as \c A::B::C
+names, as GetScope of each part in the scope that the part before it names.
+A leading \c :: names the global scope, as do \c :: and an empty name
+alone. \returns nullptr if a part names no scope or is empty after the
+first.}];
   let ReturnType = "DeclRef";
   let Args = [Arg<"const std::string&", "name">];
 }
@@ -1686,7 +1697,18 @@ by calling dlclose.}];
 
 def UseExternalInterpreter : CppInterOpAPI {
   let Doc = [{Sets the Interpreter instance with an external interpreter,
-meant to be called before any other API calls.}];
+meant to be called before any other API calls. \c I is the interpreter the
+caller created: a \c clang::Interpreter* with clang-repl, a
+\c cling::Interpreter* with cling. The caller keeps owning it and must keep
+it alive while it is registered. While registered, \c I's diagnostics pass
+through CppInterOp's consumer first. Call DeleteInterpreter before destroying
+\c I; it gives \c I's DiagnosticsEngine back the consumer it had, and leaves
+\c I alive. With clang-repl, CppInterOp registers its own handle that
+borrows \c I: ActivateInterpreter and DeleteInterpreter take either, every
+other API only the handle that GetInterpreter() returns. It runs in-process,
+without the setup that CreateInterpreter adds (among others output
+redirection, out-of-process execution, device compilation and the runtime
+declarations).}];
   let ReturnType = "void";
   let Args = [Arg<"InterpRef", "I">];
 }
@@ -1742,12 +1764,17 @@ overlay does not touch and is rejected outright -- see \returns.
            callback also must not destroy this overlay (the original dtor
            still has to run after it returns). Stack-only destruction (D1)
            does not trigger the callback. Pass nullptr to skip the dtor
-           hook entirely (zero per-call overhead, slot not patched).
+           hook entirely (zero per-call overhead, slot not patched). A
+           non-null \c on_destroy needs \c base's vtable to start with
+           its virtual destructor: the first virtual function declared in
+           the root of its primary-base chain.
 \param[in] cleanup_data Opaque pointer passed back to \c on_destroy.
 \returns nullptr if \c inst is null, \c methods or \c overlay_fns is
          null while \c n_overlays is not 0, any method is null or not
-         virtual, \c base is not a polymorphic class, or \c base has
-         multiple polymorphic direct bases or any virtual base.}];
+         virtual, any of \c overlay_fns is null, \c base is not a
+         polymorphic class, \c base has multiple polymorphic direct bases
+         or any virtual base, or \c on_destroy is not null and \c base's
+         vtable does not start with its virtual destructor.}];
   let NoCWrapper = true;
   let ReturnType = "VTableOverlay*";
   let Args = [
@@ -1796,44 +1823,20 @@ i.e. have the same canonical type.}];
   ];
 }
 
+def IsFunctionConversion : CppInterOpAPI {
+  let Doc = [{Checks if \c from converts to \c to by a function pointer
+conversion, which drops `noexcept` or `noreturn` ([conv.fctptr]). Both are
+function types, or pointers or member pointers to function types.
+\returns false if the two types are the same.}];
+  let ReturnType = "bool";
+  let Args = [
+    Arg<"ConstTypeRef", "from">,
+    Arg<"ConstTypeRef", "to">
+  ];
+}
+
 def IsVoidPointerType : CppInterOpAPI {
   let Doc = "Checks if type is a void pointer.";
   let ReturnType = "bool";
   let Args = [Arg<"ConstTypeRef", "TyRef">];
-}
-
-// Trace-hook impls invoked by JitCall's inline fast path through
-// ::CppInternal::DispatchRaw slots. Routing through the X-macro means
-// Dispatch.h consumers pick up the slots via LoadDispatchAPI without
-// any source change of their own.
-def CppInterOpTraceJitCallInvokeImpl : CppInterOpAPI {
-  let Doc = "Trace hook for the JitCall::Invoke generic call path.";
-  let ReturnType = "void";
-  let Args = [
-    Arg<"const Cpp::JitCall*", "JC">,
-    Arg<"void*", "result">,
-    Arg<"void**", "args">,
-    Arg<"std::size_t", "nargs">,
-    Arg<"void*", "self">
-  ];
-}
-
-def CppInterOpTraceJitCallInvokeDestructorImpl : CppInterOpAPI {
-  let Doc = "Trace hook for the JitCall::InvokeDestructor path.";
-  let ReturnType = "void";
-  let Args = [
-    Arg<"const Cpp::JitCall*", "JC">,
-    Arg<"void*", "object">,
-    Arg<"unsigned long", "nary">,
-    Arg<"int", "withFree">
-  ];
-}
-
-def CppInterOpTraceJitCallInvokeReturnImpl : CppInterOpAPI {
-  let Doc = "Trace hook for post-Invoke pointer-return DRef registration.";
-  let ReturnType = "void";
-  let Args = [
-    Arg<"const Cpp::JitCall*", "JC">,
-    Arg<"void*", "result">
-  ];
 }

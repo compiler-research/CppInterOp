@@ -20,6 +20,10 @@
 #include "Sins.h" // for access to private members
 #include "Tracing.h"
 
+#ifndef CPPINTEROP_USE_CLING
+#include "CppInterOpInterpreter.h"
+#endif
+
 // MSan workaround for clang-repl <= 23: __clang_Interpreter_SetValueNoAlloc
 // receives JIT-emitted values through varargs, and MSan cannot track shadow
 // across that JIT/native boundary -- the returned Value carries correct bits
@@ -97,10 +101,12 @@
 #include "llvm/IR/GlobalValue.h"
 #include "llvm/Support/Casting.h"
 #include "llvm/Support/CommandLine.h"
+#include "llvm/Support/Compiler.h"
 #include "llvm/Support/Debug.h"
 #include "llvm/Support/Error.h"
 #include "llvm/Support/FileSystem.h"
 #include "llvm/Support/ManagedStatic.h"
+#include "llvm/Support/MathExtras.h"
 #include "llvm/Support/Path.h"
 #include "llvm/Support/Process.h"
 #include "llvm/Support/Signals.h"
@@ -111,16 +117,17 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cassert>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
-#include <deque>
 #include <iostream>
 #include <iterator>
 #include <limits>
+#include <list>
 #include <map>
 #include <memory>
 #include <optional>
@@ -209,9 +216,9 @@ struct InterpreterShutdown {
 };
 
 // Function-static storage for interpreters
-static std::deque<InterpreterInfo>&
+static std::list<InterpreterInfo>&
 GetInterpreters(bool SetCrashHandler = true) {
-  static llvm::ManagedStatic<std::deque<InterpreterInfo>> sInterpreters;
+  static llvm::ManagedStatic<std::list<InterpreterInfo>> sInterpreters;
   static std::once_flag ProcessInitialized;
   std::call_once(ProcessInitialized, [SetCrashHandler]() {
     if (SetCrashHandler)
@@ -247,8 +254,8 @@ GetInterpreters(bool SetCrashHandler = true) {
 
 // Global crash handler for the entire process
 static void DefaultProcessCrashHandler(void*) {
-  // Access the static deque via the getter
-  std::deque<InterpreterInfo>& Interps = GetInterpreters();
+  // Access the static list via the getter
+  std::list<InterpreterInfo>& Interps = GetInterpreters();
 
   llvm::errs() << "\n**************************************************\n";
   llvm::errs() << "  CppInterOp CRASH DETECTED\n";
@@ -284,9 +291,12 @@ static void DefaultProcessCrashHandler(void*) {
   llvm::sys::Process::Exit(/*RetCode=*/1, /*NoCleanup=*/false);
 }
 
+/// \p Owned: CppInterOp deletes \p I. \p SetCrashHandler: CppInterOp, not
+/// a host, owns the process's signal handlers.
 static void RegisterInterpreter(compat::Interpreter* I, bool Owned,
+                                bool SetCrashHandler,
                                 std::vector<std::string> ArgvStorage = {}) {
-  std::deque<InterpreterInfo>& Interps = GetInterpreters(Owned);
+  std::list<InterpreterInfo>& Interps = GetInterpreters(SetCrashHandler);
   Interps.emplace_back(I, Owned, std::move(ArgvStorage));
   InstallDiagConsumer(&Interps.back());
 }
@@ -315,7 +325,7 @@ CPPINTEROP_API InterpreterInfo* GetInterpInfo(InterpRef I) {
 
 InterpRef GetInterpreter() {
   INTEROP_TRACE();
-  std::deque<InterpreterInfo>& Interps = GetInterpreters();
+  std::list<InterpreterInfo>& Interps = GetInterpreters();
   if (Interps.empty())
     return INTEROP_RETURN(nullptr);
   return INTEROP_RETURN(Interps.back().Interpreter);
@@ -327,8 +337,31 @@ void UseExternalInterpreter(InterpRef I) {
     return INTEROP_VOID_RETURN();
   assert(GetInterpreters(false).empty() && "sInterpreter already in use!");
   SkipShutDown = true;
-  RegisterInterpreter(unwrap<compat::Interpreter>(I), /*Owned=*/false);
+#ifdef CPPINTEROP_USE_CLING
+  RegisterInterpreter(unwrap<compat::Interpreter>(I), /*Owned=*/false,
+                      /*SetCrashHandler=*/false);
+#else
+  // I is the host's clang::Interpreter, not our wrapper around one. Own a
+  // wrapper that borrows it; deleting the wrapper leaves I alone. The
+  // registry owns the wrapper.
+  // NOLINTNEXTLINE(cppcoreguidelines-owning-memory)
+  RegisterInterpreter(new compat::Interpreter(*unwrap<clang::Interpreter>(I)),
+                      /*Owned=*/true, /*SetCrashHandler=*/false);
+#endif
   return INTEROP_VOID_RETURN();
+}
+
+/// Whether \p Info is \p I: CppInterOp's handle or, with clang-repl, the
+/// host's interpreter that UseExternalInterpreter was given.
+static bool IsInterpreter(const InterpreterInfo& Info, InterpRef I) {
+  if (Info.Interpreter == unwrap<compat::Interpreter>(I))
+    return true;
+#ifndef CPPINTEROP_USE_CLING
+  const clang::Interpreter& Inner = *Info.Interpreter;
+  return &Inner == unwrap<clang::Interpreter>(I);
+#else
+  return false;
+#endif
 }
 
 bool ActivateInterpreter(InterpRef I) {
@@ -336,48 +369,54 @@ bool ActivateInterpreter(InterpRef I) {
   if (!I)
     return INTEROP_RETURN(false);
 
-  std::deque<InterpreterInfo>& Interps = GetInterpreters();
-  auto* Interp = unwrap<compat::Interpreter>(I);
-  auto found =
-      std::find_if(Interps.begin(), Interps.end(), [Interp](const auto& Info) {
-        return Info.Interpreter == Interp;
-      });
+  std::list<InterpreterInfo>& Interps = GetInterpreters();
+  auto found = llvm::find_if(Interps, [I](const InterpreterInfo& Info) {
+    return IsInterpreter(Info, I);
+  });
   if (found == Interps.end())
     return INTEROP_RETURN(false);
 
-  if (std::next(found) != Interps.end()) // if not already last element.
-    std::rotate(found, found + 1, Interps.end());
+  // Relinks the node: the info, and pointers into it, stay where they are.
+  Interps.splice(Interps.end(), Interps, found);
 
   return INTEROP_RETURN(true); // success
 }
 
+/// Erase \p It, giving a host that keeps the interpreter its consumer back
+/// first, while the interpreter is still alive.
+static void UnregisterInterpreter(std::list<InterpreterInfo>& Interps,
+                                  std::list<InterpreterInfo>::iterator It) {
+  UninstallDiagConsumer(*It);
+  Interps.erase(It); // Triggers ~InterpreterInfo() and potential delete
+}
+
 bool DeleteInterpreter(InterpRef I /*=nullptr*/) {
   INTEROP_TRACE(I);
-  std::deque<InterpreterInfo>& Interps = GetInterpreters();
+  std::list<InterpreterInfo>& Interps = GetInterpreters();
   if (Interps.empty())
     return INTEROP_RETURN(false);
 
   if (!I) {
-    Interps.pop_back(); // Triggers ~InterpreterInfo() and potential delete
+    UnregisterInterpreter(Interps, std::prev(Interps.end()));
     return INTEROP_RETURN(true);
   }
 
-  auto* Interp = unwrap<compat::Interpreter>(I);
-  auto found =
-      std::find_if(Interps.begin(), Interps.end(), [Interp](const auto& Info) {
-        return Info.Interpreter == Interp;
-      });
+  auto found = llvm::find_if(Interps, [I](const InterpreterInfo& Info) {
+    return IsInterpreter(Info, I);
+  });
   if (found == Interps.end())
     return INTEROP_RETURN(false); // failure
 
-  Interps.erase(found);
+  UnregisterInterpreter(Interps, found);
   return INTEROP_RETURN(true);
 }
 
 static clang::Sema& getSema() { return getInterp().getCI()->getSema(); }
 static clang::ASTContext& getASTContext() { return getSema().getASTContext(); }
 
-static void ForceCodeGen(Decl* D, compat::Interpreter& I) {
+/// Emits \p D, which CodeGen deferred. With clang-repl, fails if it does not
+/// compile or link, which the caller reports; cling reports its own errors.
+static llvm::Error ForceCodeGen(Decl* D, compat::Interpreter& I) {
   // The decl was deferred by CodeGen. Force its emission.
   // FIXME: In ASTContext::DeclMustBeEmitted we should check if the
   // Decl::isUsed is set or we should be able to access CodeGen's
@@ -388,13 +427,13 @@ static void ForceCodeGen(Decl* D, compat::Interpreter& I) {
 #ifdef CPPINTEROP_USE_CLING
   cling::Interpreter::PushTransactionRAII RAII(&I);
   I.getCI()->getASTConsumer().HandleTopLevelDecl(DeclGroupRef(D));
+  return llvm::Error::success();
 #else // CLANG_REPL
   I.getCI()->getASTConsumer().HandleTopLevelDecl(DeclGroupRef(D));
   // Take the newest llvm::Module produced by CodeGen and send it to JIT.
   auto GeneratedPTU = I.Parse("");
   if (!GeneratedPTU)
-    llvm::logAllUnhandledErrors(GeneratedPTU.takeError(), llvm::errs(),
-                                "[ForceCodeGen] Failed to generate PTU:");
+    return GeneratedPTU.takeError();
 
   // From cling's BackendPasses.cpp
   // FIXME: We need to upstream this code in IncrementalExecutor::addModule
@@ -407,9 +446,7 @@ static void ForceCodeGen(Decl* D, compat::Interpreter& I) {
       continue; // nothing to do
     GV.setLinkage(llvm::GlobalValue::WeakAnyLinkage);
   }
-  if (auto Err = I.Execute(*GeneratedPTU))
-    llvm::logAllUnhandledErrors(std::move(Err), llvm::errs(),
-                                "[ForceCodeGen] Failed to execute PTU:");
+  return I.Execute(*GeneratedPTU);
 #endif
 }
 
@@ -499,63 +536,20 @@ static bool EmitVariableViaOdrUse(compat::Interpreter& I, VarDecl* VD) {
 }
 
 #define DEBUG_TYPE "jitcall"
-bool JitCall::AreArgumentsValid(void* result, ArgList args, void* self,
-                                size_t nary) const {
-  bool Valid = true;
-  if (Cpp::IsConstructor(m_FD)) {
-    assert(result && "Must pass the location of the created object!");
-    Valid &= (bool)result;
-  }
-  if (Cpp::GetFunctionRequiredArgs(m_FD) > args.m_ArgSize) {
-    assert(0 && "Must pass at least the minimal number of args!");
-    Valid = false;
-  }
-  if (args.m_ArgSize) {
-    assert(args.m_Args != nullptr && "Must pass an argument list!");
-    Valid &= (bool)args.m_Args;
-  }
-  if (!Cpp::IsConstructor(m_FD) && !Cpp::IsDestructor(m_FD) &&
-      Cpp::IsMethod(m_FD) && !Cpp::IsStaticMethod(m_FD)) {
-    assert(self && "Must pass the pointer to object");
-    Valid &= (bool)self;
-  }
-  const auto* FD = cast<FunctionDecl>(unwrap<Decl>(m_FD));
-  if (!FD->getReturnType()->isVoidType() && !result) {
-    assert(0 && "We are discarding the return TyRef of the function!");
-    Valid = false;
-  }
-  if (Cpp::IsConstructor(m_FD) && nary == 0UL) {
-    assert(0 && "Number of objects to construct should be atleast 1");
-    Valid = false;
-  }
-  if (Cpp::IsConstructor(m_FD)) {
-    const auto* CD = cast<CXXConstructorDecl>(unwrap<Decl>(m_FD));
-    if (CD->getMinRequiredArguments() != 0 && nary > 1) {
-      assert(0 &&
-             "Cannot pass initialization parameters to array new construction");
-      Valid = false;
-    }
-  }
-  assert(m_Kind != kDestructorCall && "Wrong overload!");
-  Valid &= m_Kind != kDestructorCall;
-  return Valid;
-}
-
-// Trace-hook impls reached via DispatchRaw from JitCall's inline body.
-// Off-trace the slot is nullptr and these never run.
-void CppInterOpTraceJitCallInvokeImpl(const JitCall* JC, void* result,
-                                      void** args, std::size_t nargs,
-                                      void* self) {
+// Trace-hook impls reached through JitCall::TraceHooks from JitCall's inline
+// body. Off-trace the hooks are null and these never run.
+static void CppInterOpTraceJitCallInvokeImpl(ConstFuncRef Func, void* result,
+                                             void** args, std::size_t nargs,
+                                             void* self) {
   auto* TI = CppInterOp::Tracing::TheTraceInfo;
   if (!TI)
     return;
   std::string Name;
   llvm::raw_string_ostream OS(Name);
-  const auto* FD = unwrap<FunctionDecl>(JC->m_FD);
+  const auto* FD = unwrap<FunctionDecl>(Func);
   FD->getNameForDiagnostic(OS, FD->getASTContext().getPrintingPolicy(),
                            /*Qualified=*/true);
-  LLVM_DEBUG(dbgs() << "Run '" << Name << "', compiled at: "
-                    << (void*)JC->m_GenericCall << " with result at: " << result
+  LLVM_DEBUG(dbgs() << "Run '" << Name << "' with result at: " << result
                     << " , args at: " << args << " , arg count: " << nargs
                     << " , self at: " << self << "\n";);
   std::string SelfPart = self ? TI->lookupHandle(self) : "";
@@ -564,19 +558,19 @@ void CppInterOpTraceJitCallInvokeImpl(const JitCall* JC, void* result,
                                 SelfPart.empty() ? "nullptr" : SelfPart));
 }
 
-void CppInterOpTraceJitCallInvokeDestructorImpl(const JitCall* JC, void* object,
-                                                unsigned long nary,
-                                                int withFree) {
+static void CppInterOpTraceJitCallInvokeDestructorImpl(ConstFuncRef Func,
+                                                       void* object,
+                                                       unsigned long nary,
+                                                       int withFree) {
   auto* TI = CppInterOp::Tracing::TheTraceInfo;
   if (!TI)
     return;
   std::string Name;
   llvm::raw_string_ostream OS(Name);
-  const auto* FD = unwrap<FunctionDecl>(JC->m_FD);
+  const auto* FD = unwrap<FunctionDecl>(Func);
   FD->getNameForDiagnostic(OS, FD->getASTContext().getPrintingPolicy(),
                            /*Qualified=*/true);
-  LLVM_DEBUG(dbgs() << "Finish '" << Name
-                    << "', compiled at: " << (void*)JC->m_DestructorCall);
+  LLVM_DEBUG(dbgs() << "Finish '" << Name << "'");
   std::string ObjPart = object ? TI->lookupHandle(object) : "nullptr";
   TI->appendToLog(
       llvm::formatv("  // JitCall::InvokeDestructor {0}(object={1}, nary={2}, "
@@ -584,15 +578,16 @@ void CppInterOpTraceJitCallInvokeDestructorImpl(const JitCall* JC, void* object,
                     Name, ObjPart, nary, withFree));
 }
 
-// Post-invoke trace hook reached via DispatchRaw. Constructors and
+// Post-invoke trace hook. Constructors and
 // pointer/reference returns deposit a fresh T* at *result; registering
 // it as vN lets later trace lines render the name instead of
 // `nullptr /*unknown*/`. No-op for value or void returns.
-void CppInterOpTraceJitCallInvokeReturnImpl(const JitCall* JC, void* result) {
+static void CppInterOpTraceJitCallInvokeReturnImpl(ConstFuncRef Func,
+                                                   void* result) {
   auto* TI = CppInterOp::Tracing::TheTraceInfo;
   if (!TI || !result)
     return;
-  const auto* FD = unwrap<FunctionDecl>(JC->m_FD);
+  const auto* FD = unwrap<FunctionDecl>(Func);
   bool RegisterPtr = isa<CXXConstructorDecl>(FD);
   if (!RegisterPtr) {
     QualType RT = FD->getReturnType();
@@ -602,6 +597,20 @@ void CppInterOpTraceJitCallInvokeReturnImpl(const JitCall* JC, void* result) {
     return;
   if (void* p = *static_cast<void* const*>(result))
     TI->getOrRegisterHandle(p);
+}
+
+// What every JitCall points to: the hooks, or null until tracing starts.
+static JitCall::ActiveTraceHooks& activeTraceHooks() {
+  static JitCall::ActiveTraceHooks Active{nullptr};
+  return Active;
+}
+
+LLVM_LIBRARY_VISIBILITY void EnableJitCallTracing() {
+  static constexpr JitCall::TraceHooks Hooks = {
+      &CppInterOpTraceJitCallInvokeImpl,
+      &CppInterOpTraceJitCallInvokeDestructorImpl,
+      &CppInterOpTraceJitCallInvokeReturnImpl};
+  activeTraceHooks().store(&Hooks, std::memory_order_relaxed);
 }
 
 #undef DEBUG_TYPE
@@ -680,9 +689,11 @@ bool IsAggregate(ConstDeclRef DRef) {
     if (ValD->getType()->isArrayType())
       return INTEROP_RETURN(true);
 
-  // struct, class, union
-  if (const auto* CXXRD = dyn_cast_or_null<CXXRecordDecl>(D))
-    return INTEROP_RETURN(CXXRD->isAggregate());
+  // struct, class, union; only a definition knows whether it is one.
+  if (const auto* CXXRD = dyn_cast_or_null<CXXRecordDecl>(D)) {
+    CXXRD = CXXRD->getDefinition();
+    return INTEROP_RETURN(CXXRD && CXXRD->isAggregate());
+  }
 
   return INTEROP_RETURN(false);
 }
@@ -1092,8 +1103,14 @@ size_t GetSizeOfType(ConstTypeRef TyRef) {
   if (!TyRef)
     return INTEROP_RETURN(0);
   QualType QT = QualType::getFromOpaquePtr(TyRef.data);
-  if (const auto* RT = QT->getAs<RecordType>())
-    return INTEROP_RETURN(SizeOf(RT->getDecl()));
+  // A class without a layout (incomplete or invalid), or an array of one,
+  // has no size. SizeOf is 0 only for such a class: an empty class has
+  // size 1.
+  if (const auto* RT = QT->getBaseElementTypeUnsafe()->getAs<RecordType>()) {
+    size_t Size = SizeOf(RT->getDecl());
+    if (!Size || !QT->isArrayType())
+      return INTEROP_RETURN(Size);
+  }
 
   auto TI = getSema().getASTContext().getTypeInfo(QT);
   size_t TypeSize = TI.Width;
@@ -1338,16 +1355,24 @@ DeclRef GetScope(const std::string& name, ConstDeclRef parent) {
 
 DeclRef GetScopeFromCompleteName(const std::string& name) {
   INTEROP_TRACE(name);
+  if (name.empty() || name == "::")
+    return INTEROP_RETURN(GetGlobalScope());
   std::string delim = "::";
   size_t start = 0;
   size_t end = name.find(delim);
   DeclRef curr_scope = nullptr;
-  while (end != std::string::npos) {
-    curr_scope = GetScope(name.substr(start, end - start), curr_scope);
+  while (true) {
+    std::string part = name.substr(start, end - start);
+    // GetScope("") is the global scope, which only a leading "::" names.
+    if (part.empty() && start != 0)
+      return INTEROP_RETURN(nullptr);
+    curr_scope = GetScope(part, curr_scope);
+    // A null scope means the global one to GetScope: stop at a missing part.
+    if (!curr_scope || end == std::string::npos)
+      return INTEROP_RETURN(curr_scope);
     start = end + delim.length();
     end = name.find(delim, start);
   }
-  return INTEROP_RETURN(GetScope(name.substr(start, end), curr_scope));
 }
 
 // Sema::CurScope is private, but we need to reseat it briefly to drive
@@ -1438,6 +1463,9 @@ clang::NamedDecl* LookupUnqualified(clang::Sema& S,
 
 DeclRef GetNamed(const std::string& name, ConstDeclRef parent /*= nullptr*/) {
   INTEROP_TRACE(name, parent);
+  // Lookup finds nothing by an empty name: do not complete the parent.
+  if (name.empty())
+    return INTEROP_RETURN(nullptr);
   clang::DeclContext* Within = nullptr;
   if (parent) {
     auto* D = unwrap<clang::Decl>(GetUnderlyingScope(parent));
@@ -1495,6 +1523,9 @@ DeclRef GetNamed(const std::string& name, ConstDeclRef parent /*= nullptr*/) {
 
 bool IsVisibleName(const std::string& name, ConstDeclRef parent /*= nullptr*/) {
   INTEROP_TRACE(name, parent);
+  // Lookup finds nothing by an empty name: do not complete the parent.
+  if (name.empty())
+    return INTEROP_RETURN(false);
   clang::DeclContext* Within = nullptr;
   if (parent) {
     auto* D = unwrap<clang::Decl>(GetUnderlyingScope(parent));
@@ -1502,6 +1533,14 @@ bool IsVisibleName(const std::string& name, ConstDeclRef parent /*= nullptr*/) {
     // Nothing is visible from a parent that is not a scope.
     if (!Within)
       return INTEROP_RETURN(false);
+    // Lookup in a class or an enumeration needs its definition. Complete
+    // the class, instantiating it if needed, as GetNamed does.
+    if (llvm::isa<clang::TagDecl>(D)) {
+      Within = llvm::dyn_cast_or_null<clang::DeclContext>(
+          unwrap<clang::Decl>(GetOrForceDefinition(DeclRef(D))));
+      if (!Within)
+        return INTEROP_RETURN(false);
+    }
   }
   compat::SynthesizingCodeRAII RAII(&getInterp());
   if (Within)
@@ -1827,6 +1866,11 @@ FuncRef GetDefaultConstructor(compat::Interpreter& interp, DeclRef DRef) {
     return nullptr;
 
   auto* CXXRD = unwrap<clang::CXXRecordDecl>(DRef);
+  // A class template's pattern, a member of one, or a partial
+  // specialization: Sema declares no special member in a dependent context,
+  // and LookupDefaultConstructor asserts there.
+  if (CXXRD->isDependentContext())
+    return nullptr;
   compat::SynthesizingCodeRAII RAII(&getInterp());
   return interp.getCI()->getSema().LookupDefaultConstructor(CXXRD);
 }
@@ -3071,6 +3115,11 @@ BestOverloadFunctionMatch(const std::vector<FuncRef>& candidates,
     auto FoundDeclAccessPair =
         DeclAccessPair::make(cast<NamedDecl>(Found), Found->getAccess());
     auto* D = UnwrapUsingShadowToFunction(Found);
+    // Sema calls a method only on an object of class type.
+    if (IsCalledOnObject(
+            dyn_cast_or_null<CXXMethodDecl>(UnwrapToFunctionDecl(D))) &&
+        !Args.front()->getType()->isRecordType())
+      continue;
     if (auto* CXXMD = dyn_cast<CXXMethodDecl>(D); IsCalledOnObject(CXXMD)) {
       S.AddMethodCandidate(FoundDeclAccessPair, Args.front()->getType(),
                            Args.front()->Classify(C),
@@ -3272,9 +3321,23 @@ void* GetFunctionAddress(FuncRef method) {
         !FD->getDefinition())
       InstantiateFunctionDefinition(D);
     ASTContext& C = getASTContext();
-    if (isDiscardableGVALinkage(C.GetGVALinkageForFunction(FD)))
-      ForceCodeGen(FD, getInterp());
-    return INTEROP_RETURN(GetFunctionAddress(FD));
+    llvm::Error CodeGenErr =
+        isDiscardableGVALinkage(C.GetGVALinkageForFunction(FD))
+            ? ForceCodeGen(FD, getInterp())
+            : llvm::Error::success();
+    // The emission also fails for what earlier input left behind; the
+    // function can still be there.
+    void* Address = GetFunctionAddress(FD);
+    if (!Address && CodeGenErr) {
+      llvm::logAllUnhandledErrors(std::move(CodeGenErr), llvm::errs(),
+                                  "Failed to GetFunctionAddress: ");
+      return INTEROP_RETURN(nullptr);
+    }
+    // Found, so the emission failed for earlier input: the function is there.
+    // That failure can still have kept the initializers of its module from
+    // running; it is not reported.
+    llvm::consumeError(std::move(CodeGenErr));
+    return INTEROP_RETURN(Address);
   }
   return INTEROP_RETURN(nullptr);
 }
@@ -3550,6 +3613,28 @@ constexpr int kDeletingDtorSlot = 0;
 constexpr int kDeletingDtorSlot = 1;
 #endif
 
+// True if kDeletingDtorSlot, which on_destroy patches, holds RD's deleting
+// destructor. It holds a user method if the destructor is not virtual, and
+// another entry if a virtual function is declared before the destructor.
+static bool hasDeletingDtorAtFixedSlot(const CXXRecordDecl* RD) {
+  ASTContext& C = getASTContext();
+  ArrayRef<VTableComponent> Slots;
+  if (C.getTargetInfo().getCXXABI().isMicrosoft()) {
+    auto* VTC = llvm::cast<MicrosoftVTableContext>(C.getVTableContext());
+    Slots = VTC->getVFTableLayout(RD, CharUnits::Zero()).vtable_components();
+    // The vftable points past its RTTI entry, which leads the layout.
+    if (!Slots.empty() && Slots.front().isRTTIKind())
+      Slots = Slots.drop_front();
+  } else {
+    auto* VTC = llvm::cast<ItaniumVTableContext>(C.getVTableContext());
+    const VTableLayout& L = VTC->getVTableLayout(RD);
+    Slots = L.vtable_components().drop_front(L.getAddressPointIndices()[0]);
+  }
+  return Slots.size() > kDeletingDtorSlot &&
+         Slots[kDeletingDtorSlot].getKind() ==
+             VTableComponent::CK_DeletingDtorPointer;
+}
+
 VTableOverlay*
 MakeVTableOverlay(void* inst, ConstDeclRef base, const ConstFuncRef* methods,
                   void* const* overlay_fns, std::size_t n_overlays,
@@ -3557,7 +3642,10 @@ MakeVTableOverlay(void* inst, ConstDeclRef base, const ConstFuncRef* methods,
                   VTableOverlayDtorHook on_destroy, void* cleanup_data) {
   INTEROP_TRACE(inst, base, methods, overlay_fns, n_overlays,
                 n_extra_prefix_slots, on_destroy, cleanup_data);
-  if (!inst || (n_overlays && (!methods || !overlay_fns)))
+  // A null function would crash the next virtual call through its slot.
+  if (!inst || (n_overlays && (!methods || !overlay_fns)) ||
+      llvm::is_contained(llvm::ArrayRef<void*>(overlay_fns, n_overlays),
+                         nullptr))
     return INTEROP_RETURN(nullptr);
   // Refuse layouts the single-primary-vptr overlay cannot fully express,
   // so the caller cannot silently produce mis-dispatching objects. Must run
@@ -3567,6 +3655,8 @@ MakeVTableOverlay(void* inst, ConstDeclRef base, const ConstFuncRef* methods,
   if (RD)
     RD = RD->getDefinition();
   if (!RD || !RD->isPolymorphic() || hasComplexVTableLayout(RD))
+    return INTEROP_RETURN(nullptr);
+  if (on_destroy && !hasDeletingDtorAtFixedSlot(RD))
     return INTEROP_RETURN(nullptr);
 
   int total_method_slots = vtableMethodSlotCount(base);
@@ -3801,6 +3891,24 @@ intptr_t GetVariableOffset(compat::Interpreter& I, Decl* D,
 
   auto& C = I.getSema().getASTContext();
 
+  // A member of an anonymous struct or union, as lookup finds it. At
+  // namespace scope the anonymous union is a variable: add the offsets of
+  // the fields that lead to the member to its address. In a class, the walk
+  // below adds the offsets of the anonymous objects that hold the field.
+  if (auto* IFD = llvm::dyn_cast<IndirectFieldDecl>(D)) {
+    if (VarDecl* VD = IFD->getVarDecl()) {
+      intptr_t Addr = GetVariableOffset(I, VD, nullptr);
+      if (!Addr)
+        return 0;
+      for (NamedDecl* ND : llvm::drop_begin(IFD->chain()))
+        Addr +=
+            C.toCharUnitsFromBits(C.getFieldOffset(llvm::cast<FieldDecl>(ND)))
+                .getQuantity();
+      return Addr;
+    }
+    D = IFD->getAnonField();
+  }
+
   if (auto* FD = llvm::dyn_cast<FieldDecl>(D)) {
     compat::SynthesizingCodeRAII RAII(&getInterp());
     clang::RecordDecl* FieldParentRecordDecl = FD->getParent();
@@ -3808,6 +3916,9 @@ intptr_t GetVariableOffset(compat::Interpreter& I, Decl* D,
     while (FieldParentRecordDecl->isAnonymousStructOrUnion()) {
       clang::RecordDecl* anon = FieldParentRecordDecl;
       FieldParentRecordDecl = llvm::dyn_cast<RecordDecl>(anon->getParent());
+      // An anonymous union at namespace scope is a variable, not a field.
+      if (!FieldParentRecordDecl)
+        return 0;
       for (auto F = FieldParentRecordDecl->field_begin();
            F != FieldParentRecordDecl->field_end(); ++F) {
         const auto* RT = F->getType()->getAs<RecordType>();
@@ -3852,6 +3963,14 @@ intptr_t GetVariableOffset(compat::Interpreter& I, Decl* D,
         RD = RD->getCanonicalDecl();
         while (BaseCXXRD != RD) {
           CXXRecordDecl* Parent = direction.at(RD);
+          // The offset of a virtual base depends on the complete object, and
+          // the layout of Parent has none for it.
+          if (llvm::any_of(Parent->bases(), [&](const CXXBaseSpecifier& B) {
+                return B.isVirtual() &&
+                       B.getType()->getAsCXXRecordDecl()->getCanonicalDecl() ==
+                           RD;
+              }))
+            return 0;
           offset +=
               C.getASTRecordLayout(Parent).getBaseClassOffset(RD).getQuantity();
           RD = Parent;
@@ -3960,7 +4079,9 @@ intptr_t GetVariableOffset(compat::Interpreter& I, Decl* D,
         }
       }
     }
-    if (!address && !EmittedBeforeLookup) {
+    llvm::Error CodeGenErr = [&]() -> llvm::Error {
+      if (address || EmittedBeforeLookup)
+        return llvm::Error::success();
       auto Linkage = C.GetGVALinkageForVariable(VD);
       // Odr-use emission only for discardable-ODR entities (inline/constexpr
       // statics) — the class the used-list crash traced to. Internal-linkage
@@ -3970,14 +4091,27 @@ intptr_t GetVariableOffset(compat::Interpreter& I, Decl* D,
       // reference; both stay on the stock UsedAttr path.
       if (isDiscardableGVALinkage(Linkage) &&
           (Linkage != GVA_DiscardableODR || !EmitVariableViaOdrUse(I, VD)))
-        ForceCodeGen(VD, I);
-    }
+        return ForceCodeGen(VD, I);
+      return llvm::Error::success();
+    }();
+    // The emission also fails for what earlier input left behind; the
+    // variable can still be there.
     auto VDAorErr = compat::getSymbolAddress(I, StringRef(mangledName));
     if (!VDAorErr) {
-      llvm::logAllUnhandledErrors(VDAorErr.takeError(), llvm::errs(),
-                                  "Failed to GetVariableOffset:");
+      // Why the emission failed says more than the lookup.
+      llvm::Error Err = VDAorErr.takeError();
+      if (CodeGenErr) {
+        llvm::consumeError(std::move(Err));
+        Err = std::move(CodeGenErr);
+      }
+      llvm::logAllUnhandledErrors(std::move(Err), llvm::errs(),
+                                  "Failed to GetVariableOffset: ");
       return 0;
     }
+    // Found, so the emission failed for earlier input: the variable is there.
+    // That failure can still have kept the initializers of its module, and so
+    // the variable's own initialization, from running; it is not reported.
+    llvm::consumeError(std::move(CodeGenErr));
     if (EmittedBeforeLookup)
       getInterpInfo(&I).MaterializedODRVariables.insert(VD->getCanonicalDecl());
     return (intptr_t)jitTargetAddressToPointer<void*>(VDAorErr.get());
@@ -4085,6 +4219,15 @@ bool IsSameType(ConstTypeRef type_a, ConstTypeRef type_b) {
   QualType QT1 = QualType::getFromOpaquePtr(type_a.data);
   QualType QT2 = QualType::getFromOpaquePtr(type_b.data);
   return INTEROP_RETURN(getASTContext().hasSameType(QT1, QT2));
+}
+
+bool IsFunctionConversion(ConstTypeRef from, ConstTypeRef to) {
+  INTEROP_TRACE(from, to);
+  if (!from || !to)
+    return INTEROP_RETURN(false);
+  QualType From = QualType::getFromOpaquePtr(from.data);
+  QualType To = QualType::getFromOpaquePtr(to.data);
+  return INTEROP_RETURN(getSema().IsFunctionConversion(From, To));
 }
 
 bool IsPointerType(ConstTypeRef TyRef) {
@@ -5129,6 +5272,27 @@ void make_narg_call_with_return(compat::Interpreter& I, const FunctionDecl* FD,
   }
 }
 
+// The number of arguments a wrapper of FD takes, at least and at most. A
+// C++23 explicit object parameter is bound via the `obj->` receiver of the
+// emitted member call, not from the args[] array (see make_narg_call). Clang
+// synthesizes an inheriting constructor without default arguments; calls
+// through it use those of the inherited constructor. The checks of a JitCall
+// count the same way.
+std::pair<unsigned, unsigned> getWrapperArity(const FunctionDecl* FD) {
+  unsigned MinArgs = FD->getMinRequiredExplicitArguments();
+  const auto* CD = dyn_cast<CXXConstructorDecl>(FD);
+  if (CD && CD->isInheritingConstructor())
+    MinArgs = CD->getInheritedConstructor()
+                  .getConstructor()
+                  ->getMinRequiredArguments();
+  return {MinArgs, FD->getNumNonObjectParams()};
+}
+
+// Starts a diagnostic about a wrapper that cannot be made.
+llvm::raw_ostream& wrapper_error() {
+  return llvm::errs() << "JitCall::make_wrapper:";
+}
+
 int get_wrapper_code(compat::Interpreter& I, const FunctionDecl* FD,
                      std::string& wrapper_name, std::string& wrapper) {
   assert(FD && "generate_wrapper called without a function decl!");
@@ -5149,160 +5313,40 @@ int get_wrapper_code(compat::Interpreter& I, const FunctionDecl* FD,
   if (!FD->isDefined(Definition)) {
     FunctionDecl::TemplatedKind TK = FD->getTemplatedKind();
     switch (TK) {
-    case FunctionDecl::TK_NonTemplate: {
-      // Ordinary function, not a template specialization.
-      // Note: This might be ok, the body might be defined
-      //       in a library, and all we have seen is the
-      //       header file.
-      // llvm::errs() << "TClingCallFunc::make_wrapper" << ":" <<
-      //      "Cannot make wrapper for a function which is "
-      //      "declared but not defined!";
-      // return 0;
-    } break;
-    case FunctionDecl::TK_FunctionTemplate: {
-      // This decl is actually a function template,
-      // not a function at all.
-      llvm::errs() << "TClingCallFunc::make_wrapper"
-                   << ":"
-                   << "Cannot make wrapper for a function template!";
+    case FunctionDecl::TK_NonTemplate:
+      // Ordinary function, not a template specialization. This might be ok:
+      // the body might be defined in a library, and all we have seen is the
+      // header file.
+      break;
+    case FunctionDecl::TK_FunctionTemplate:
+      // This decl is actually a function template, not a function at all.
+      wrapper_error() << "Cannot make wrapper for a function template!";
       return 0;
-    } break;
-    case FunctionDecl::TK_MemberSpecialization: {
-      // This function is the result of instantiating an ordinary
-      // member function of a class template, or of instantiating
-      // an ordinary member function of a class member of a class
-      // template, or of specializing a member function template
-      // of a class template, or of specializing a member function
-      // template of a class member of a class template.
-      if (!FD->isTemplateInstantiation()) {
-        // We are either TSK_Undeclared or
-        // TSK_ExplicitSpecialization.
-        // Note: This might be ok, the body might be defined
-        //       in a library, and all we have seen is the
-        //       header file.
-        // llvm::errs() << "TClingCallFunc::make_wrapper" << ":" <<
-        //      "Cannot make wrapper for a function template "
-        //      "explicit specialization which is declared "
-        //      "but not defined!";
-        // return 0;
-        break;
-      }
-      const FunctionDecl* Pattern = FD->getTemplateInstantiationPattern();
-      if (!Pattern) {
-        llvm::errs() << "TClingCallFunc::make_wrapper"
-                     << ":"
-                     << "Cannot make wrapper for a member function "
-                        "instantiation with no pattern!";
-        return 0;
-      }
-      FunctionDecl::TemplatedKind PTK = Pattern->getTemplatedKind();
-      TemplateSpecializationKind PTSK =
-          Pattern->getTemplateSpecializationKind();
-      if (
-          // The pattern is an ordinary member function.
-          (PTK == FunctionDecl::TK_NonTemplate) ||
-          // The pattern is an explicit specialization, and
-          // so is not a template.
-          ((PTK != FunctionDecl::TK_FunctionTemplate) &&
-           ((PTSK == TSK_Undeclared) ||
-            (PTSK == TSK_ExplicitSpecialization)))) {
-        // Note: This might be ok, the body might be defined
-        //       in a library, and all we have seen is the
-        //       header file.
-        break;
-      } else if (!Pattern->hasBody()) {
-        llvm::errs() << "TClingCallFunc::make_wrapper"
-                     << ":"
-                     << "Cannot make wrapper for a member function "
-                        "instantiation with no body!";
-        return 0;
-      }
-      if (FD->isImplicitlyInstantiable()) {
-        needInstantiation = true;
-      }
-    } break;
-    case FunctionDecl::TK_FunctionTemplateSpecialization: {
-      // This function is the result of instantiating a function
-      // template or possibly an explicit specialization of a
-      // function template.  Could be a namespace DRef function or a
-      // member function.
-      if (!FD->isTemplateInstantiation()) {
-        // We are either TSK_Undeclared or
-        // TSK_ExplicitSpecialization.
-        // Note: This might be ok, the body might be defined
-        //       in a library, and all we have seen is the
-        //       header file.
-        // llvm::errs() << "TClingCallFunc::make_wrapper" << ":" <<
-        //      "Cannot make wrapper for a function template "
-        //      "explicit specialization which is declared "
-        //      "but not defined!";
-        // return 0;
-        break;
-      }
-      const FunctionDecl* Pattern = FD->getTemplateInstantiationPattern();
-      if (!Pattern) {
-        llvm::errs() << "TClingCallFunc::make_wrapper"
-                     << ":"
-                     << "Cannot make wrapper for a function template"
-                        "instantiation with no pattern!";
-        return 0;
-      }
-      FunctionDecl::TemplatedKind PTK = Pattern->getTemplatedKind();
-      TemplateSpecializationKind PTSK =
-          Pattern->getTemplateSpecializationKind();
-      if (
-          // The pattern is an ordinary member function.
-          (PTK == FunctionDecl::TK_NonTemplate) ||
-          // The pattern is an explicit specialization, and
-          // so is not a template.
-          ((PTK != FunctionDecl::TK_FunctionTemplate) &&
-           ((PTSK == TSK_Undeclared) ||
-            (PTSK == TSK_ExplicitSpecialization)))) {
-        // Note: This might be ok, the body might be defined
-        //       in a library, and all we have seen is the
-        //       header file.
-        break;
-      }
-      if (!GetFunctionAddress(FD)) {
-        if (!Pattern->hasBody()) {
-          llvm::errs() << "TClingCallFunc::make_wrapper"
-                       << ":"
-                       << "Cannot make wrapper for a function template "
-                       << "instantiation with no body!";
-          return 0;
-        }
-        if (FD->isImplicitlyInstantiable()) {
-          needInstantiation = true;
-        }
-      }
-    } break;
+    case FunctionDecl::TK_MemberSpecialization:
+      // Instantiation of an ordinary member function of a class template (or
+      // of a class member of one), or specialization of a member function
+      // template of either.
+    case FunctionDecl::TK_FunctionTemplateSpecialization:
+      // Instantiation, or possibly explicit specialization, of a function
+      // template. Could be a namespace scope function or a member function.
     case FunctionDecl::TK_DependentFunctionTemplateSpecialization: {
-      // This function is the result of instantiating or
-      // specializing a  member function of a class template,
-      // or a member function of a class member of a class template,
-      // or a member function template of a class template, or a
-      // member function template of a class member of a class
-      // template where at least some part of the function is
+      // Like the above, where at least some part of the function is
       // dependent on a template argument.
       if (!FD->isTemplateInstantiation()) {
-        // We are either TSK_Undeclared or
-        // TSK_ExplicitSpecialization.
-        // Note: This might be ok, the body might be defined
-        //       in a library, and all we have seen is the
-        //       header file.
-        // llvm::errs() << "TClingCallFunc::make_wrapper" << ":" <<
-        //      "Cannot make wrapper for a dependent function "
-        //      "template explicit specialization which is declared "
-        //      "but not defined!";
-        // return 0;
+        // We are either TSK_Undeclared or TSK_ExplicitSpecialization. This
+        // might be ok: the body might be defined in a library, and all we
+        // have seen is the header file.
         break;
       }
+      const char* What = "dependent function template";
+      if (TK == FunctionDecl::TK_MemberSpecialization)
+        What = "member function";
+      else if (TK == FunctionDecl::TK_FunctionTemplateSpecialization)
+        What = "function template";
       const FunctionDecl* Pattern = FD->getTemplateInstantiationPattern();
       if (!Pattern) {
-        llvm::errs() << "TClingCallFunc::make_wrapper"
-                     << ":"
-                     << "Cannot make wrapper for a dependent function template"
-                        "instantiation with no pattern!";
+        wrapper_error() << "Cannot make wrapper for a " << What
+                        << " instantiation with no pattern!";
         return 0;
       }
       FunctionDecl::TemplatedKind PTK = Pattern->getTemplatedKind();
@@ -5321,25 +5365,23 @@ int get_wrapper_code(compat::Interpreter& I, const FunctionDecl* FD,
         //       header file.
         break;
       }
+      // A function template specialization whose symbol the JIT already
+      // resolves needs neither a body nor an instantiation.
+      if (TK == FunctionDecl::TK_FunctionTemplateSpecialization &&
+          GetFunctionAddress(FD))
+        break;
       if (!Pattern->hasBody()) {
-        llvm::errs() << "TClingCallFunc::make_wrapper"
-                     << ":"
-                     << "Cannot make wrapper for a dependent function template"
-                        "instantiation with no body!";
+        wrapper_error() << "Cannot make wrapper for a " << What
+                        << " instantiation with no body!";
         return 0;
       }
-      if (FD->isImplicitlyInstantiable()) {
-        needInstantiation = true;
-      }
+      needInstantiation = FD->isImplicitlyInstantiable();
     } break;
-    default: {
+    default:
       // Will only happen if clang implementation changes.
       // Protect ourselves in case that happens.
-      llvm::errs() << "TClingCallFunc::make_wrapper"
-                   << ":"
-                   << "Unhandled template kind!";
+      wrapper_error() << "Unhandled template kind!";
       return 0;
-    } break;
     }
     // We do not set needInstantiation to true in these cases:
     //
@@ -5364,143 +5406,51 @@ int get_wrapper_code(compat::Interpreter& I, const FunctionDecl* FD,
     InstantiateFunctionDefinition(FDmod);
 
     if (!FD->isDefined(Definition)) {
-      llvm::errs() << "TClingCallFunc::make_wrapper"
-                   << ":"
-                   << "Failed to force template instantiation!";
+      wrapper_error() << "Failed to force template instantiation!";
       return 0;
     }
   }
   if (Definition) {
-    FunctionDecl::TemplatedKind TK = Definition->getTemplatedKind();
-    switch (TK) {
-    case FunctionDecl::TK_NonTemplate: {
+    // What Definition is, as named in the diagnostics below.
+    const char* What = nullptr;
+    switch (Definition->getTemplatedKind()) {
+    case FunctionDecl::TK_NonTemplate:
       // Ordinary function, not a template specialization.
-      if (Definition->isDeleted()) {
-        llvm::errs() << "TClingCallFunc::make_wrapper"
-                     << ":"
-                     << "Cannot make wrapper for a deleted function!";
-        return 0;
-      } else if (Definition->isLateTemplateParsed()) {
-        llvm::errs() << "TClingCallFunc::make_wrapper"
-                     << ":"
-                     << "Cannot make wrapper for a late template parsed "
-                        "function!";
-        return 0;
-      }
-      // else if (Definition->isDefaulted()) {
-      //   // Might not have a body, but we can still use it.
-      //}
-      // else {
-      //   // Has a body.
-      //}
-    } break;
-    case FunctionDecl::TK_FunctionTemplate: {
-      // This decl is actually a function template,
-      // not a function at all.
-      llvm::errs() << "TClingCallFunc::make_wrapper"
-                   << ":"
-                   << "Cannot make wrapper for a function template!";
+      What = "function";
+      break;
+    case FunctionDecl::TK_MemberSpecialization:
+      // Instantiation of an ordinary member function of a class template or
+      // of a member class of a class template.
+      What = "member function of a specialization";
+      break;
+    case FunctionDecl::TK_FunctionTemplateSpecialization:
+      What = "function template specialization";
+      break;
+    case FunctionDecl::TK_DependentFunctionTemplateSpecialization:
+      What = "dependent function template specialization";
+      break;
+    case FunctionDecl::TK_FunctionTemplate:
+      // This decl is actually a function template, not a function at all.
+      wrapper_error() << "Cannot make wrapper for a function template!";
       return 0;
-    } break;
-    case FunctionDecl::TK_MemberSpecialization: {
-      // This function is the result of instantiating an ordinary
-      // member function of a class template or of a member class
-      // of a class template.
-      if (Definition->isDeleted()) {
-        llvm::errs() << "TClingCallFunc::make_wrapper"
-                     << ":"
-                     << "Cannot make wrapper for a deleted member function "
-                        "of a specialization!";
-        return 0;
-      } else if (Definition->isLateTemplateParsed()) {
-        llvm::errs() << "TClingCallFunc::make_wrapper"
-                     << ":"
-                     << "Cannot make wrapper for a late template parsed "
-                        "member function of a specialization!";
-        return 0;
-      }
-      // else if (Definition->isDefaulted()) {
-      //   // Might not have a body, but we can still use it.
-      //}
-      // else {
-      //   // Has a body.
-      //}
-    } break;
-    case FunctionDecl::TK_FunctionTemplateSpecialization: {
-      // This function is the result of instantiating a function
-      // template or possibly an explicit specialization of a
-      // function template.  Could be a namespace DRef function or a
-      // member function.
-      if (Definition->isDeleted()) {
-        llvm::errs() << "TClingCallFunc::make_wrapper"
-                     << ":"
-                     << "Cannot make wrapper for a deleted function "
-                        "template specialization!";
-        return 0;
-      } else if (Definition->isLateTemplateParsed()) {
-        llvm::errs() << "TClingCallFunc::make_wrapper"
-                     << ":"
-                     << "Cannot make wrapper for a late template parsed "
-                        "function template specialization!";
-        return 0;
-      }
-      // else if (Definition->isDefaulted()) {
-      //   // Might not have a body, but we can still use it.
-      //}
-      // else {
-      //   // Has a body.
-      //}
-    } break;
-    case FunctionDecl::TK_DependentFunctionTemplateSpecialization: {
-      // This function is the result of instantiating or
-      // specializing a  member function of a class template,
-      // or a member function of a class member of a class template,
-      // or a member function template of a class template, or a
-      // member function template of a class member of a class
-      // template where at least some part of the function is
-      // dependent on a template argument.
-      if (Definition->isDeleted()) {
-        llvm::errs() << "TClingCallFunc::make_wrapper"
-                     << ":"
-                     << "Cannot make wrapper for a deleted dependent function "
-                        "template specialization!";
-        return 0;
-      } else if (Definition->isLateTemplateParsed()) {
-        llvm::errs() << "TClingCallFunc::make_wrapper"
-                     << ":"
-                     << "Cannot make wrapper for a late template parsed "
-                        "dependent function template specialization!";
-        return 0;
-      }
-      // else if (Definition->isDefaulted()) {
-      //   // Might not have a body, but we can still use it.
-      //}
-      // else {
-      //   // Has a body.
-      //}
-    } break;
-    default: {
+    default:
       // Will only happen if clang implementation changes.
       // Protect ourselves in case that happens.
-      llvm::errs() << "TClingCallFunc::make_wrapper"
-                   << ":"
-                   << "Unhandled template kind!";
+      wrapper_error() << "Unhandled template kind!";
       return 0;
-    } break;
+    }
+    // A defaulted function might have no body, but we can still use it.
+    if (Definition->isDeleted()) {
+      wrapper_error() << "Cannot make wrapper for a deleted " << What << "!";
+      return 0;
+    }
+    if (Definition->isLateTemplateParsed()) {
+      wrapper_error() << "Cannot make wrapper for a late template parsed "
+                      << What << "!";
+      return 0;
     }
   }
-  // A C++23 explicit object parameter is bound via the `obj->` receiver of the
-  // emitted member call, not from the args[] array, so it is excluded from the
-  // wrapper's argument arity (see make_narg_call).
-  unsigned min_args = FD->getMinRequiredExplicitArguments();
-  unsigned num_params = FD->getNumNonObjectParams();
-  // Clang synthesizes an inheriting constructor without default arguments.
-  // Calls through it use those of the inherited constructor.
-  const auto* CD = dyn_cast<CXXConstructorDecl>(FD);
-  if (CD && CD->isInheritingConstructor())
-    min_args = CD->getInheritedConstructor()
-                   .getConstructor()
-                   ->getMinRequiredArguments();
+  auto [min_args, num_params] = getWrapperArity(FD);
   //
   //  Make the wrapper name.
   //
@@ -5616,12 +5566,10 @@ JitCall::GenericCall make_wrapper(compat::Interpreter& I,
   if (wrapper) {
     WrapperStore.insert(std::make_pair(FD, wrapper));
   } else {
-    llvm::errs() << "TClingCallFunc::make_wrapper"
-                 << ":"
-                 << "Failed to compile\n"
-                 << "==== SOURCE BEGIN ====\n"
-                 << wrapper_code << "\n"
-                 << "==== SOURCE END ====\n";
+    wrapper_error() << "Failed to compile\n"
+                    << "==== SOURCE BEGIN ====\n"
+                    << wrapper_code << "\n"
+                    << "==== SOURCE END ====\n";
   }
   LLVM_DEBUG(dbgs() << "Compiled '" << (wrapper ? "" : "un")
                     << "successfully:\n"
@@ -5822,6 +5770,31 @@ static JitCall::DestructorCall make_dtor_wrapper(compat::Interpreter& interp,
 
 CPPINTEROP_API JitCall MakeFunctionCallable(InterpRef I, ConstFuncRef func) {
   INTEROP_TRACE(I, func);
+  // Makes the JitCall of Wrapper, which reports FD, with what the inline
+  // checks of a call need to know about Called, the function Wrapper calls:
+  // FD itself, unless FD is a constructor inherited into Called's class.
+  auto makeJitCall = [](JitCall::Kind K, auto Wrapper, const FunctionDecl* FD,
+                        const FunctionDecl* Called = nullptr) {
+    JitCall JC(K, Wrapper, wrap<ConstFuncRef>(FD), &activeTraceHooks());
+    if (!Called)
+      Called = FD;
+    auto [MinArgs, NumParams] = getWrapperArity(Called);
+    if (NumParams > UINT8_MAX) {
+      JC.m_Flags |= JitCall::kCountsUnknown;
+    } else {
+      JC.m_NumParams = NumParams;
+      JC.m_MinArgs = MinArgs;
+    }
+    const auto* MD = dyn_cast<CXXMethodDecl>(Called);
+    const auto* CD = dyn_cast<CXXConstructorDecl>(Called);
+    if (MD && !MD->isStatic() && !CD && !isa<CXXDestructorDecl>(MD))
+      JC.m_Flags |= JitCall::kNeedsSelf;
+    if (!CD && !Called->getReturnType()->isVoidType())
+      JC.m_Flags |= JitCall::kReturnsValue;
+    if (CD && CD->isDefaultConstructor())
+      JC.m_Flags |= JitCall::kArrayNew;
+    return JC;
+  };
   const auto* InputD = unwrap<clang::Decl>(func);
   if (!I || !InputD)
     return INTEROP_RETURN(JitCall{});
@@ -5838,7 +5811,7 @@ CPPINTEROP_API JitCall MakeFunctionCallable(InterpRef I, ConstFuncRef func) {
   if (const auto* Dtor = dyn_cast<CXXDestructorDecl>(D)) {
     if (auto Wrapper = make_dtor_wrapper(*interp, Dtor->getParent()))
       return INTEROP_RETURN(
-          JitCall(JitCall::kDestructorCall, Wrapper, wrap<ConstFuncRef>(Dtor)));
+          makeJitCall(JitCall::kDestructorCall, Wrapper, Dtor));
     // FIXME: else error we failed to compile the wrapper.
     return INTEROP_RETURN(JitCall{});
   }
@@ -5856,8 +5829,8 @@ CPPINTEROP_API JitCall MakeFunctionCallable(InterpRef I, ConstFuncRef func) {
           const_cast<ConstructorUsingShadowDecl*>(CUSD));
     }
     if (auto Wrapper = make_wrapper(*interp, WrapFD, isUsingShadow))
-      return INTEROP_RETURN(JitCall(JitCall::kConstructorCall, Wrapper,
-                                    wrap<ConstFuncRef>(Ctor)));
+      return INTEROP_RETURN(
+          makeJitCall(JitCall::kConstructorCall, Wrapper, Ctor, WrapFD));
     // FIXME: else error we failed to compile the wrapper.
     return INTEROP_RETURN(JitCall{});
   }
@@ -5868,8 +5841,7 @@ CPPINTEROP_API JitCall MakeFunctionCallable(InterpRef I, ConstFuncRef func) {
     return INTEROP_RETURN(JitCall{});
 
   if (auto Wrapper = make_wrapper(*interp, FD, isUsingShadow)) {
-    return INTEROP_RETURN(
-        JitCall(JitCall::kGenericCall, Wrapper, wrap<ConstFuncRef>(FD)));
+    return INTEROP_RETURN(makeJitCall(JitCall::kGenericCall, Wrapper, FD));
   }
   // FIXME: else error we failed to compile the wrapper.
   return INTEROP_RETURN(JitCall{});
@@ -6179,7 +6151,8 @@ InterpRef CreateInterpreter(const std::vector<const char*>& Args /*={}*/,
   )");
   }
 
-  RegisterInterpreter(I, /*Owned=*/true, std::move(ArgvStorage));
+  RegisterInterpreter(I, /*Owned=*/true, /*SetCrashHandler=*/true,
+                      std::move(ArgvStorage));
 
 // Define runtime symbols in the JIT dylib for clang-repl
 #if !defined(CPPINTEROP_USE_CLING) && !defined(__EMSCRIPTEN__)
@@ -6338,8 +6311,7 @@ int Process(const char* code) {
 // doesn't list (`__int128`, `_BitInt`, `_Float16`, ...), so by the time
 // we get here QT is non-null and BT->getKind() is one of the enumerated
 // arms. Records, pointers and references fall through to K_PtrOrObj.
-// See memory/clang_value_wide_types_gap.md for the upstream follow-up
-// that would broaden Value's coverage.
+// Supporting the wider types needs clang::Value to cover them upstream.
 static Cpp::Box::Kind classifyByQualType(clang::QualType QT) {
   if (const auto* BT = QT->getAs<clang::BuiltinType>()) {
     switch (BT->getKind()) {
@@ -6565,6 +6537,9 @@ std::string ObjToString(const char* TyRef, void* obj) {
 static Decl* InstantiateTemplate(TemplateDecl* TemplateD,
                                  TemplateArgumentListInfo& TLI, Sema& S,
                                  bool instantiate_body) {
+  // An instantiation that fails leaves an error outside any input, which
+  // would fail the next one.
+  compat::DiagnosticsEngineRAII DiagsRAII(S.getDiagnostics());
   // This is not right but we don't have a lot of options to choose from as a
   // template instantiation requires a valid source location.
   SourceLocation fakeLoc = GetValidSLoc(S);
@@ -6998,7 +6973,12 @@ void GetOperator(ConstDeclRef DRef, Operator op,
 
 ObjectRef Allocate(DeclRef DRef, size_t count) {
   INTEROP_TRACE(DRef, count);
-  return INTEROP_RETURN((ObjectRef)::operator new(Cpp::SizeOf(DRef) * count));
+  // A product that wraps would allocate less than count objects need.
+  bool Overflowed = false;
+  size_t Size = llvm::SaturatingMultiply(Cpp::SizeOf(DRef), count, &Overflowed);
+  if (Overflowed)
+    return INTEROP_RETURN(nullptr);
+  return INTEROP_RETURN((ObjectRef)::operator new(Size));
 }
 
 void Deallocate(DeclRef DRef, ObjectRef address, size_t count) {

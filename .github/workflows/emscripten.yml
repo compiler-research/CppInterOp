@@ -22,11 +22,6 @@ jobs:
   build:
     name: ${{ matrix.name }}
     runs-on: ${{ matrix.os }}
-    # The organization runs five macOS jobs at a time, so one that hangs holds
-    # back every other one, here and in the other repositories, for the six
-    # hours GitHub allows. The macOS row has taken up to 208 minutes, with
-    # cold caches; usually under 45.
-    timeout-minutes: ${{ startsWith(matrix.os, 'macos') && 240 || 360 }}
     strategy:
       fail-fast: false
       matrix:
@@ -38,11 +33,12 @@ jobs:
         # comparing them work uniformly under act and github-hosted.
         include:
           - { name: ubu24-arm-emscr-llvm23,   os: ubuntu-24.04-arm, arch: arm64,  clang-runtime: &clang_rt '23', wasm: 'true' }
-          - { name: osx26-arm-emscr-llvm23,   os: macos-26,         arch: arm64,  clang-runtime: *clang_rt, wasm: 'true' }
+          # The macOS row lives in `build-macos` below, which waits for the
+          # runner to be picked.
           - { name: ubu24-x86-emscr-llvm23,   os: ubuntu-24.04,     arch: x86_64, clang-runtime: *clang_rt, wasm: 'true' }
           - { name: win2025-x86-emscr-llvm23, os: windows-2025,     arch: x86_64, clang-runtime: *clang_rt, wasm: 'true' }
 
-    steps:
+    steps: &wasm_steps
     - uses: actions/checkout@v6
       if: ${{ !(github.event_name == 'pull_request' && matrix.skip-in-prs == 'true') }}
 
@@ -71,6 +67,11 @@ jobs:
         sudo apt-get update
         sudo apt-get install -y --no-install-recommends cmake ninja-build
 
+    # The self-hosted Mac has ninja only if another job brewed it.
+    - name: Install deps on macOS
+      if: ${{ runner.os == 'macOS' && !(github.event_name == 'pull_request' && matrix.skip-in-prs == 'true') }}
+      run: command -v ninja >/dev/null || brew install ninja
+
     # No build-on-miss: a cache miss hard-fails the row instead of
     # silently inline-building (~30 min). Forces recipe-side drift to
     # surface immediately.
@@ -89,6 +90,16 @@ jobs:
       with:
         init-shell: >-
           ${{ runner.os == 'Windows' && 'powershell' || 'bash' }}
+        # Per job on a self-hosted runner, which keeps its home: there,
+        # environments created by name would meet those of the last job,
+        # and the download of micromamba would not overwrite the last one.
+        # Empty is the action's default (with micromamba.exe on Windows).
+        micromamba-root-path: >-
+          ${{ runner.environment == 'self-hosted'
+              && format('{0}/micromamba', runner.temp) || '' }}
+        micromamba-binary-path: >-
+          ${{ runner.environment == 'self-hosted'
+              && format('{0}/micromamba-bin/micromamba', runner.temp) || '' }}
 
     - name: micromamba shell hook
       if: ${{ runner.os == 'Windows' && !(github.event_name == 'pull_request' && matrix.skip-in-prs == 'true') }}
@@ -214,13 +225,44 @@ jobs:
           micromamba activate xeus-lite-host
           jupyter lite build --XeusAddon.prefix=${{ env.PREFIX }} --contents notebooks/xeus-cpp-lite-demo.ipynb --contents notebooks/tinyraytracer.ipynb --contents notebooks/images/marie.png --contents notebooks/audio/audio.wav --output-dir dist
 
+  # GitHub cancels a hosted macOS job it cannot place after 15 to 42
+  # minutes, which fails the run. While it does, the macOS row goes to the
+  # organization's self-hosted Mac instead, if it is up and free.
+  # See https://github.com/compiler-research/ci-workflows/blob/main/docs/pick-macos-runner.md
+  pick-macos:
+    uses: compiler-research/ci-workflows/.github/workflows/pick-macos.yml@main
+    permissions:
+      actions: read
+
+  build-macos:
+    needs: pick-macos
+    name: ${{ matrix.name }}
+    runs-on: ${{ fromJSON(needs.pick-macos.outputs.runner) }}
+    # A macOS job that hangs holds back every other one, here and in the
+    # other repositories, for the six hours GitHub allows. This row has
+    # taken up to 208 minutes, with cold caches; usually under 45. Waiting
+    # for a runner does not count.
+    timeout-minutes: 240
+    # The Mac keeps what brew does: no update, no upgrade of what is there.
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: 1
+      HOMEBREW_NO_INSTALL_UPGRADE: 1
+    strategy:
+      fail-fast: false
+      matrix:
+        # os stays the hosted image on the self-hosted Mac too: the cache
+        # keys and the llvm-wasm cell go by it.
+        include:
+          - { name: osx26-arm-emscr-llvm23, os: macos-26, arch: arm64, clang-runtime: *clang_rt, wasm: 'true' }
+    steps: *wasm_steps
+
   # The check of this workflow to require, for example for auto-merge. Not
   # `!cancelled()`: a skipped required check counts as passed. After a cancel
   # it only reports the cancellation.
   all-passed:
     name: WASM passed
     if: always()
-    needs: [build]
+    needs: [build, build-macos]
     permissions:
       actions: read
     runs-on: ubuntu-latest

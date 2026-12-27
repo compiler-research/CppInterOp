@@ -320,6 +320,57 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, VariableReflection_GetVariableType) {
 
 CODE
 
+#ifndef CPPINTEROP_USE_CLING
+// A deferred definition that needs a missing symbol fails to emit. The lookup
+// reports it once, and the emission does not report it again. A variable
+// looked up next is found, although the JIT still fails to run the
+// initializers of the failed input.
+TYPED_TEST(CPPINTEROP_TEST_MODE,
+           VariableReflection_GetVariableOffset_Unlinked) {
+#ifdef __EMSCRIPTEN__
+  // The intentional materialization failure leaves the process-global wasm
+  // dynamic-linking state broken for every later load (see issue #1071).
+  GTEST_SKIP() << "A failed module load poisons wasm dynamic linking";
+#endif
+#ifdef _WIN32
+  // The intentional failure makes ORC print "JIT session error :" on
+  // stderr, which MSBuild's canonical-error scraping promotes to a build
+  // error (MSB8066) even though every test passes.
+  GTEST_SKIP() << "MSBuild's canonical-error scraping treats ORC's "
+                  "JIT-session-failure stderr line as a build failure";
+#endif
+  // The intentional failure makes the remote dlupdate fail, and the
+  // out-of-process session then may block instead of reporting the error.
+  if (TypeParam::isOutOfProcess)
+    GTEST_SKIP() << "A failed dlupdate wedges the out-of-process session";
+  std::vector<const char*> interpreter_args = {"-std=c++17"};
+  TestFixture::CreateInterpreter(interpreter_args);
+  // The first lookup of an address in the process makes the JIT, and reports
+  // what earlier input left behind. Make it here, before the failure.
+  ASSERT_EQ(Cpp::Declare("int ready = 1;"), 0);
+  ASSERT_NE(Cpp::GetVariableOffset(Cpp::GetNamed("ready")), 0);
+  ASSERT_EQ(Cpp::Declare("int deferred_missing(); static int healthy = 4;"
+                         "template <class T> struct D {"
+                         "  static inline int v = deferred_missing(); };"),
+            0);
+  std::vector<Cpp::TemplateArgInfo> Args = {Cpp::GetType("int").data};
+  Cpp::DeclRef Spec = Cpp::InstantiateTemplate(Cpp::GetNamed("D"), Args);
+  ASSERT_TRUE(Cpp::IsComplete(Spec));
+  testing::internal::CaptureStderr();
+  intptr_t Address = Cpp::GetVariableOffset(Cpp::GetNamed("v", Spec));
+  std::string Err = testing::internal::GetCapturedStderr();
+  EXPECT_EQ(Address, 0);
+  EXPECT_EQ(llvm::StringRef(Err).count("Failed to GetVariableOffset"), 1U)
+      << Err;
+  EXPECT_EQ(Err.find("[ForceCodeGen]"), std::string::npos) << Err;
+  // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast,performance-no-int-to-ptr)
+  auto* Healthy =
+      reinterpret_cast<int*>(Cpp::GetVariableOffset(Cpp::GetNamed("healthy")));
+  ASSERT_NE(Healthy, nullptr);
+  EXPECT_EQ(*Healthy, 4);
+}
+#endif // !CPPINTEROP_USE_CLING
+
 TYPED_TEST(CPPINTEROP_TEST_MODE, VariableReflection_GetVariableOffset) {
   std::vector<Decl *> Decls;
 #define Stringify(s) Stringifyx(s)
@@ -720,14 +771,6 @@ TYPED_TEST(CPPINTEROP_TEST_MODE,
 
 TYPED_TEST(CPPINTEROP_TEST_MODE,
            VariableReflection_GetVariableOffset_NoStaleUsedHandle) {
-#ifdef __EMSCRIPTEN__
-  // The stale-handle crash this test pins is native-JIT mechanics (ORC
-  // freeing materialized IR), and a single failed module load poisons
-  // Emscripten's process-global dynamic-linking state for every test that
-  // follows (issue #1071) — not worth the fragility for a native-only
-  // scenario.
-  GTEST_SKIP() << "Stale-used-handle scenario is native-JIT specific";
-#endif
   // Emitting a discardable-ODR variable through the UsedAttr route records
   // the global as a weak handle in codegen's llvm.used list. If the global
   // is later replaced/erased (weak-def discard when a later PTU re-emits
@@ -961,9 +1004,6 @@ TYPED_TEST(CPPINTEROP_TEST_MODE,
 CODE
 
 TYPED_TEST(CPPINTEROP_TEST_MODE, VariableReflection_VariableOffsetsWithInheritance) {
-#ifdef __EMSCRIPTEN__
-  GTEST_SKIP() << "This test crashes for Emscripten builds of CppInterOp";
-#endif
   std::vector<const char*> interpreter_args = {"-include", "new"};
   TestFixture::CreateInterpreter(interpreter_args);
 
@@ -1010,6 +1050,96 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, VariableReflection_VariableOffsetsWithInheritan
 
   EXPECT_EQ(Cpp::GetVariableOffset(datamembers[4], myklass),
             ((intptr_t)&(my_k.s)) - ((intptr_t)&(my_k)));
+}
+
+TYPED_TEST(CPPINTEROP_TEST_MODE,
+           VariableReflection_GetVariableOffsetAnonymous) {
+  TestFixture::CreateInterpreter();
+  Cpp::Declare(R"(
+    struct A {
+      int a;
+      union { int x; union { char y; }; struct { char c; int z; }; };
+    };
+    struct B { int b; };
+    struct D : B, A {};
+    static union { int u1; struct { char c; int u3; }; };
+  )");
+  struct S3 {
+    char c;
+    int z;
+  };
+  struct AH {
+    int a;
+    union {
+      int x;
+      S3 s;
+    };
+  };
+  const auto Off = [](size_t O) { return static_cast<intptr_t>(O); };
+  Cpp::DeclRef ClassA = Cpp::GetNamed("A");
+  Cpp::DeclRef ClassD = Cpp::GetNamed("D");
+  ASSERT_TRUE(ClassA && ClassD);
+  // Lookup finds a member of an anonymous union as an IndirectFieldDecl.
+  Cpp::DeclRef x = Cpp::GetNamed("x", ClassA);
+  Cpp::DeclRef y = Cpp::GetNamed("y", ClassA);
+  Cpp::DeclRef z = Cpp::GetNamed("z", ClassA);
+  ASSERT_TRUE(x && y && z);
+  EXPECT_EQ(Cpp::GetVariableOffset(x), Off(offsetof(AH, x)));
+  EXPECT_EQ(Cpp::GetVariableOffset(y), Off(offsetof(AH, x)));
+  EXPECT_EQ(Cpp::GetVariableOffset(z),
+            Off(offsetof(AH, s)) + Off(offsetof(S3, z)));
+  int64_t AInD = Cpp::GetBaseClassOffset(ClassD, ClassA);
+  EXPECT_NE(AInD, 0);
+  EXPECT_EQ(Cpp::GetVariableOffset(z, ClassD),
+            AInD + Off(offsetof(AH, s)) + Off(offsetof(S3, z)));
+  // At namespace scope the anonymous union is a variable with an address.
+  Cpp::DeclRef u1 = Cpp::GetNamed("u1");
+  intptr_t U1 = Cpp::GetVariableOffset(u1);
+  EXPECT_NE(U1, 0);
+  EXPECT_EQ(Cpp::GetVariableOffset(Cpp::GetNamed("u3")),
+            U1 + Off(offsetof(S3, z)));
+  // Its own fields have no offset in an enclosing class.
+  const auto* IFD = Cpp::unwrap<clang::IndirectFieldDecl>(u1);
+  ASSERT_TRUE(IFD);
+  std::vector<Cpp::DeclRef> Fields;
+  Cpp::GetDatamembers(IFD->getAnonField()->getParent(), Fields);
+  ASSERT_FALSE(Fields.empty());
+  EXPECT_EQ(Cpp::GetVariableOffset(Fields[0]), 0);
+}
+
+TYPED_TEST(CPPINTEROP_TEST_MODE,
+           VariableReflection_GetVariableOffsetVirtualBase) {
+  TestFixture::CreateInterpreter();
+  Cpp::Declare(R"(
+    struct VB { int v; union { int vu; }; };
+    struct VD : virtual VB { int d; };
+    struct VX { virtual void f() {} int x; };
+    struct VE : VX, VD {};
+    struct VF : virtual VD {};
+    struct VG : virtual VE {};
+  )");
+  Cpp::DeclRef ClassVB = Cpp::GetNamed("VB");
+  Cpp::DeclRef ClassVD = Cpp::GetNamed("VD");
+  Cpp::DeclRef ClassVE = Cpp::GetNamed("VE");
+  ASSERT_TRUE(ClassVB && ClassVD && ClassVE);
+  Cpp::DeclRef v = Cpp::GetNamed("v", ClassVB);
+  Cpp::DeclRef vu = Cpp::GetNamed("vu", ClassVB);
+  Cpp::DeclRef d = Cpp::GetNamed("d", ClassVD);
+  Cpp::DeclRef x = Cpp::GetNamed("x", Cpp::GetNamed("VX"));
+  ASSERT_TRUE(v && vu && d && x);
+  // A member of a virtual base has no offset fixed by the derived class,
+  // whether the virtual edge is the first step from the field's class or
+  // a later one.
+  EXPECT_EQ(Cpp::GetVariableOffset(v, ClassVD), 0);
+  EXPECT_EQ(Cpp::GetVariableOffset(vu, ClassVD), 0);
+  EXPECT_EQ(Cpp::GetVariableOffset(v, ClassVE), 0);
+  EXPECT_EQ(Cpp::GetVariableOffset(d, Cpp::GetNamed("VF")), 0);
+  EXPECT_EQ(Cpp::GetVariableOffset(x, Cpp::GetNamed("VG")), 0);
+  // The non-virtual path still adds the offset of the base.
+  int64_t VDInVE = Cpp::GetBaseClassOffset(ClassVE, ClassVD);
+  EXPECT_NE(VDInVE, 0);
+  EXPECT_EQ(Cpp::GetVariableOffset(d, ClassVE),
+            VDInVE + Cpp::GetVariableOffset(d));
 }
 
 TYPED_TEST(CPPINTEROP_TEST_MODE, VariableReflection_IsPublicVariable) {
