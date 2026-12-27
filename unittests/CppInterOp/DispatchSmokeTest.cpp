@@ -126,7 +126,7 @@ TEST(DispatchSmokeTest, TemplateInstantiation) {
 // --- Construct / Destruct ---
 
 TEST(DispatchSmokeTest, ConstructDestruct) {
-  Cpp::CreateInterpreter({"-include", "new"});
+  Cpp::CreateInterpreter({});
   Cpp::Declare("struct DispObj { int x = 7; };");
 
   auto scope = Cpp::GetNamed("DispObj");
