@@ -742,8 +742,8 @@ TYPED_TEST(CPPINTEROP_TEST_MODE,
 }
 
 TYPED_TEST(CPPINTEROP_TEST_MODE, Interpreter_DeclareSilent) {
-#if CLANG_VERSION_MAJOR > 21
-  GTEST_SKIP() << "Test crashes gtest for llvm 22 based build";
+#if CLANG_VERSION_MAJOR == 22
+  GTEST_SKIP() << "clang 22 crashes emitting the invalid top-level statement";
 #endif
   TestFixture::CreateInterpreter();
 
@@ -765,9 +765,6 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, Interpreter_DeclareReportsParseErrors) {
   // result.
   GTEST_SKIP()
       << "non-silent diagnostic trips MSBuild error scanning on Windows";
-#endif
-#if CLANG_VERSION_MAJOR > 21
-  GTEST_SKIP() << "Test crashes gtest for llvm 22 based build";
 #endif
   TestFixture::CreateInterpreter();
 
