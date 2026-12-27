@@ -2345,6 +2345,21 @@ MEASURED_TYPED_TEST(CPPINTEROP_TEST_MODE, FunctionReflection_GetAllocType) {
     void* func71(){
       return func71_helper();
     }
+
+    int* func72() {
+      if (int* p = new (std::nothrow) int; int* result = p)
+        return result;
+      return nullptr;
+    }
+
+    int* func73(bool discard) {
+      int* p = nullptr;
+      if (p = new int[2]; discard) {
+        delete[] p;
+        return nullptr;
+      }
+      return p;
+    }
     )";
   std::string include_flag =
       "-I" + std::string(CPPINTEROP_SRC_DIR) + "/unittests/CppInterOp/APINotes";
@@ -2421,6 +2436,8 @@ MEASURED_TYPED_TEST(CPPINTEROP_TEST_MODE, FunctionReflection_GetAllocType) {
   TESTAC(59, Malloc);
   TESTAC(70, Unknown);
   TESTAC(71, Malloc);
+  TESTAC(72, New);
+  TESTAC(73, NewArr);
 #undef TESTAC
 
   Cpp::DeleteInterpreter();
