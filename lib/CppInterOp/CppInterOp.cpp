@@ -1005,9 +1005,11 @@ static Error RequireDefinitionSlow(const RecordDecl* RD) {
             CTSD, [&] { (void)S.isCompleteType(GetValidSLoc(S), QT); }))
       return E;
   }
-  if (!RD->getDefinition())
+  const RecordDecl* Def = RD->getDefinition();
+  if (!Def)
     return Error(UsageError::Incomplete);
-  if (RD->isInvalidDecl())
+  // Clang marks the definition invalid, not the declarations before it.
+  if (Def->isInvalidDecl())
     return Error(UsageError::InvalidArgument);
   return Error::success();
 }

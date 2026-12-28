@@ -1362,6 +1362,21 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, ErrorKinds_SizeOf) {
               Cpp::UsageError::InvalidArgument);
 }
 
+// A class whose definition is invalid has no layout, also through the
+// declaration before it, which GetNamed returns: Clang marks only the
+// definition invalid, here for a field of an incomplete type. A silent input
+// that fails is not rolled back, and keeps both; a definition that fails in a
+// later input than the declaration is not found through it, silent or not.
+TYPED_TEST(CPPINTEROP_TEST_MODE, ErrorKinds_SizeOfThroughAForwardDeclaration) {
+  ERROR_KINDS_SETUP();
+  EXPECT_FALSE(Cpp::Declare("struct FwdBad; struct FwdInc;"
+                            "struct FwdBad { FwdInc x; };",
+                            /*silent=*/true)
+                   .ok());
+  Cpp::DeclRef Fwd = VALUE_OF(Cpp::GetNamed("FwdBad"));
+  EXPECT_TRUE(Cpp::SizeOf(Fwd).reason() == Cpp::UsageError::InvalidArgument);
+}
+
 TYPED_TEST(CPPINTEROP_TEST_MODE, ErrorKinds_Construct) {
   if (TestFixture::IsOutOfProcess())
     GTEST_SKIP() << "Construct uses memory of this process, which the executor "
