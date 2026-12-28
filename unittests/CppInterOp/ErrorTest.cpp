@@ -100,6 +100,12 @@ static Cpp::DeclRef DeclNamed(const char* Name) {
   return VALUE_OF(Cpp::GetNamed(Name));
 }
 
+/// The type that the variable \p Var points to.
+Cpp::TypeRef PointeeType(const char* Var) {
+  return Cpp::GetPointeeType(
+      Cpp::GetVariableType(VALUE_OF(Cpp::GetNamed(Var))));
+}
+
 /// The class that the variable \p Var points to.
 static Cpp::DeclRef PointeeScope(const char* Var) {
   return Cpp::GetScopeFromType(
@@ -1108,6 +1114,35 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, ErrorKinds_InterpreterMacro) {
                    "#endif\n"
                    "int interpreter_macro_ok;")
           .ok());
+}
+
+// The producer of an error is the function of the API that returned it, not
+// one that the library calls on the way.
+TYPED_TEST(CPPINTEROP_TEST_MODE, ErrorKinds_ProducerOfAnInnerCall) {
+  ERROR_KINDS_SETUP();
+  ASSERT_TRUE(Cpp::Declare("template <class T> struct BadCtor {"
+                           "  BadCtor() { typename T::type x; } };")
+                  .ok());
+  Cpp::DeclRef C = VALUE_OF(
+      Cpp::InstantiateTemplate(VALUE_OF(Cpp::GetNamed("BadCtor")), {Int}));
+  testing::internal::CaptureStderr();
+  auto R = Cpp::Construct(C);
+  EXPECT_EQ(testing::internal::GetCapturedStderr(), "");
+  ASSERT_TRUE(R.getAs<Cpp::InstantiationError>()) << R.message();
+  EXPECT_STREQ(R.error().producer(), "Construct");
+
+  // So of GetSizeOfType and Allocate, which size the class through SizeOf's.
+  ASSERT_TRUE(Cpp::Declare("template <class T> struct BadSz {"
+                           "  typename T::type x; };"
+                           "BadSz<int>* bad_sz_i; BadSz<long>* bad_sz_l;")
+                  .ok());
+  const auto Class = &PointeeType;
+  auto Size = Cpp::GetSizeOfType(Class("bad_sz_i"));
+  ASSERT_TRUE(Size.getAs<Cpp::InstantiationError>()) << Size.message();
+  EXPECT_STREQ(Size.error().producer(), "GetSizeOfType");
+  auto Mem = Cpp::Allocate(Cpp::GetScopeFromType(Class("bad_sz_l")));
+  ASSERT_TRUE(Mem.getAs<Cpp::InstantiationError>()) << Mem.message();
+  EXPECT_STREQ(Mem.error().producer(), "Allocate");
 }
 
 TYPED_TEST(CPPINTEROP_TEST_MODE, ErrorKinds_Usage) {

@@ -644,9 +644,13 @@ Error MakeCompileError() { return Error::make(CompileError{{}}); }
 Error toError(llvm::Error E) {
   if (!E)
     return Error::success();
-  auto Msg = std::make_unique<std::string>(llvm::toString(std::move(E)));
-  const SystemError F{Msg->c_str()};
-  return Error::make(F, std::move(Msg));
+  return MakeSystemError(llvm::toString(std::move(E)));
+}
+
+Error MakeSystemError(std::string Msg) {
+  auto Owned = std::make_unique<std::string>(std::move(Msg));
+  const SystemError F{Owned->c_str()};
+  return Error::make(F, std::move(Owned));
 }
 
 // LCOV_EXCL_START -- installed once the interpreter has begun its one source

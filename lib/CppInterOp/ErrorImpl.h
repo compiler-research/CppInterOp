@@ -253,6 +253,10 @@ Error toError(llvm::Error E);
 /// suppressed.
 Error MakeCompileError();
 
+/// A SystemError that says \p Msg; as toError() of a StringError, without
+/// making one to log it.
+Error MakeSystemError(std::string Msg);
+
 /// Puts a CaptureConsumer for \p II in front of the consumer of \p CI.
 CaptureConsumer* InstallCaptureConsumer(const clang::CompilerInstance& CI,
                                         InterpreterInfo& II);
