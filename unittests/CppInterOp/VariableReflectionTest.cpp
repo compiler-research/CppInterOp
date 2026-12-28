@@ -1161,10 +1161,9 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, VariableReflection_IsConstVariable) {
   EXPECT_TRUE(Cpp::IsConstVariable(SubDecls[2]));
 }
 
-TYPED_TEST(CPPINTEROP_TEST_MODE,
-           VariableReflection_DISABLED_GetArrayDimensions) {
+TYPED_TEST(CPPINTEROP_TEST_MODE, VariableReflection_GetArrayDimensions) {
   std::vector<Decl *> Decls;
-  std::string code =  R"(
+  std::string code = R"(
     int a;
     int b[1];
     int c[1][2];
@@ -1172,18 +1171,20 @@ TYPED_TEST(CPPINTEROP_TEST_MODE,
 
   GetAllTopLevelDecls(code, Decls);
 
-  //FIXME: is_vec_eq is an unused variable until test does something
-  //auto is_vec_eq = [](const std::vector<size_t> &arr_dims,
-  //                    const std::vector<size_t> &truth_vals) {
-  //  if (arr_dims.size() != truth_vals.size())
-  //    return false;
-  //
-  //  return std::equal(arr_dims.begin(), arr_dims.end(), truth_vals.begin());
-  //};
+  auto is_vec_eq = [](const std::vector<long int> &arr_dims,
+                      const std::vector<long int> &truth_vals) {
+    if (arr_dims.size() != truth_vals.size())
+      return false;
 
-  // EXPECT_TRUE(is_vec_eq(Cpp::GetArrayDimensions(Decls[0]), {}));
-  // EXPECT_TRUE(is_vec_eq(Cpp::GetArrayDimensions(Decls[1]), {1}));
-  // EXPECT_TRUE(is_vec_eq(Cpp::GetArrayDimensions(Decls[2]), {1,2}));
+    return std::equal(arr_dims.begin(), arr_dims.end(), truth_vals.begin());
+  };
+
+  EXPECT_TRUE(
+      is_vec_eq(Cpp::GetDimensions(Cpp::GetVariableType(Decls[0])), {}));
+  EXPECT_TRUE(
+      is_vec_eq(Cpp::GetDimensions(Cpp::GetVariableType(Decls[1])), {1}));
+  EXPECT_TRUE(
+      is_vec_eq(Cpp::GetDimensions(Cpp::GetVariableType(Decls[2])), {1, 2}));
 }
 
 TYPED_TEST(CPPINTEROP_TEST_MODE, VariableReflection_StaticConstExprDatamember) {
