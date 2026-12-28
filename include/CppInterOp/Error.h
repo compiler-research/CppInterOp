@@ -255,10 +255,11 @@ typedef struct CPPINTEROP_ERROR_H_PAYLOAD(OverloadError) {
   CPPINTEROP_ERROR_H_LIST(OverloadErrorCandidate) Candidates; ///< see Reason
 } CPPINTEROP_ERROR_H_PAYLOAD(OverloadError);
 /// The template arguments are known, but the template does not compile with
-/// them. The specialization becomes invalid: later calls for it fail too,
-/// without the diagnostics, which Clang reports once. With cling the input
-/// that failed is undone, and a later call instantiates and reports again;
-/// Specialization then names a declaration that was undone, good for its name.
+/// them. The specialization becomes invalid: with clang-repl, later calls for
+/// it return the first InstantiationError again, with its diagnostics. With
+/// cling the input that failed is undone, and a later call instantiates and
+/// reports again; Specialization then names a declaration that was undone,
+/// good for its name.
 typedef struct CPPINTEROP_ERROR_H_PAYLOAD(InstantiationError) {
   /// Null when the arguments do not fit the template.
   CPPINTEROP_ERROR_H_HANDLE(DeclRef) Specialization;

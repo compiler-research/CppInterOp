@@ -150,6 +150,17 @@ struct InterpreterInfo {
   // Definitions successfully emitted before GetVariableOffset's first lookup.
   // Clear on undo so a removed JIT definition can be materialized again.
   llvm::DenseSet<const clang::VarDecl*> MaterializedODRVariables;
+#ifndef CPPINTEROP_USE_CLING
+  // The first InstantiationError of each specialization that failed, with
+  // the diagnostics: Clang reports them only once, and the specialization
+  // stays invalid.
+  // The table can go once clang-repl undoes the input of a failed
+  // instantiation, as cling does, so that the next request instantiates
+  // again and Clang reports again. Undo leaves it: a specialization that
+  // survives Undo stays invalid, and the AST memory of one that does not is
+  // not reused.
+  llvm::DenseMap<const clang::Decl*, Error> FailedInstantiations;
+#endif
 
   InterpreterInfo(compat::Interpreter* I, bool Owned,
                   std::vector<std::string> ArgvStrs = {})

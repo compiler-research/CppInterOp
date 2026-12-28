@@ -777,9 +777,10 @@ variable templates
 
 \returns the instantiated class, function or variable.
 
-A specialization that fails to instantiate becomes invalid: later calls for it
-fail too, without the diagnostics, which Clang reports once; with cling, which
-undoes the input that failed, later calls instantiate and report again. A class
+A specialization that fails to instantiate becomes invalid: with clang-repl,
+later calls for it return the first InstantiationError again, with its
+diagnostics; with cling, which undoes the input that failed, later calls
+instantiate and report again. A class
 template without a definition gives an incomplete class, not an error.}];
   let Errors = InstantiateTemplateErrors;
   let ReturnType = "Result<DeclRef, Error>";
@@ -1079,7 +1080,8 @@ def GetNumBases : CppInterOpAPI {
 is passed as a parameter. Bases are a property of the class definition: if
 only a declaration is loaded, the definition is first forced into the AST
 (see GetOrForceDefinition).
-\returns the number of bases, 0 if DRef is not a class with a definition.}];
+\returns the number of bases, 0 if DRef is not a class with a definition; with
+clang-repl, why a specialization does not instantiate is kept for SizeOf.}];
 
   let ReturnType = "size_t";
   let Args = [
@@ -1110,7 +1112,8 @@ only a declaration is loaded.
     Returns<UsageError, "InvalidArgument for an index out of range, if DRef "
                         "is not a class, or if its definition is invalid, as "
                         "that of a specialization that does not instantiate "
-                        "is; Incomplete for a class without a definition">,
+                        "is, for which SizeOf returns why; "
+                        "Incomplete for a class without a definition">,
     Returns<LookupError, "WrongKind for a dependent base, such as a template "
                          "parameter, which is a class only in an "
                          "instantiation">];

@@ -227,6 +227,8 @@ public:
   /// stays: it may be of another call, nested in this one or of another
   /// thread, and the last capture of Links to end prints it (finish()).
   void drop() { Diags.clear(); }
+  /// The interpreter whose diagnostics are captured.
+  [[nodiscard]] InterpreterInfo& info() const { return II; }
   /// What went wrong, or success, for a capture of Links. \p E is what the
   /// call returned. What Clang reported at error level comes first: code that
   /// does not compile links nothing. Then, if \p E is a link failure, one
@@ -248,6 +250,10 @@ public:
 
 /// Success, or a SystemError with what \p E logs.
 Error toError(llvm::Error E);
+
+/// A new error with the payload of the InstantiationError \p Kept, which it
+/// holds: the function that returns it records itself as its producer.
+Error RenewInstantiationError(const Error& Kept);
 
 /// A CompileError without diagnostics, for code whose diagnostics were
 /// suppressed.

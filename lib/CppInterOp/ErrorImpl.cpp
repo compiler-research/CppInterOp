@@ -653,6 +653,12 @@ Error MakeSystemError(std::string Msg) {
   return Error::make(F, std::move(Owned));
 }
 
+Error RenewInstantiationError(const Error& Kept) {
+  const auto* Payload = Kept.getAs<InstantiationError>();
+  assert(Payload && "only an InstantiationError is kept");
+  return Error::make(*Payload, Kept);
+}
+
 // LCOV_EXCL_START -- installed once the interpreter has begun its one source
 // file; forwards for a host that begins another.
 void CaptureConsumer::BeginSourceFile(const clang::LangOptions& LO,

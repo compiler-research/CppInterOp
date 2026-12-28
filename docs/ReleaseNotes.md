@@ -52,9 +52,9 @@ aborts.
 - `InstantiateTemplate` of a class template without a definition returns the
   incomplete specialization, and no longer prints an error.
 - A function template specialization whose body does not instantiate is
-  marked invalid: a later call for it returns the `InstantiationError`
-  again, without the diagnostics, which Clang reports once. With cling the
-  failed input is undone, and a later call instantiates and reports again.
+  marked invalid: with clang-repl, a later call for it returns the first
+  `InstantiationError` again, with its diagnostics. With cling the failed
+  input is undone, and a later call instantiates and reports again.
 - `DeleteInterpreter` refuses, with `UsageError::InvalidArgument`, while a
   call on that interpreter that compiles, instantiates, links or runs code,
   such as `Declare`, `Process`, `Evaluate`, `InstantiateTemplate` or

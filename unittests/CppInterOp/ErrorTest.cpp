@@ -257,15 +257,19 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, ErrorKinds_Instantiation) {
   ASSERT_FALSE(Null.ok());
   EXPECT_FALSE(Null.error().producer());
 
-  // Clang reports it once; then it is an error without diagnostics, and other
-  // inputs still work. cling undoes the input that failed, so it instantiates
-  // and reports again.
+  // Clang reports it once; the first error, with its diagnostics, is kept,
+  // and other inputs still work. cling undoes the input that failed, so it
+  // instantiates and reports again.
   auto Again = Cpp::InstantiateTemplate(VALUE_OF(Cpp::GetNamed("Bad")), {Int});
   ASSERT_TRUE(Again.getAs<Cpp::InstantiationError>()) << Again.message();
 #ifndef CPPINTEROP_USE_CLING
   EXPECT_EQ(Again.getAs<Cpp::InstantiationError>()->Specialization,
             E->Specialization);
-  EXPECT_EQ(Again.message(), "the template does not instantiate");
+  EXPECT_EQ(Again.message(), R.message());
+  // The kept error, returned by another function, which is its producer.
+  auto Size = Cpp::SizeOf(E->Specialization);
+  EXPECT_EQ(Size.message(), R.message());
+  EXPECT_STREQ(Size.error().producer(), "SizeOf");
 #endif
   EXPECT_TRUE(Cpp::Declare("int after;").ok());
 
@@ -1994,6 +1998,52 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, ErrorKinds_MakeFunctionCallableOfABadBody) {
   EXPECT_EQ(testing::internal::GetCapturedStderr(), "");
   EXPECT_TRUE(First.getAs<Cpp::InstantiationError>()) << First.message();
   EXPECT_TRUE(Again.getAs<Cpp::InstantiationError>()) << Again.message();
+#ifndef CPPINTEROP_USE_CLING
+  // The first error, with Clang's diagnostics. FIXME: cling keeps none.
+  EXPECT_EQ(Again.message(), First.message());
+#endif
+}
+
+// A predicate that instantiates first: the diagnostics that Clang reports
+// then are not lost to the call that returns the error.
+TYPED_TEST(CPPINTEROP_TEST_MODE,
+           ErrorKinds_InstantiationErrorKeepsDiagnostics) {
+  ERROR_KINDS_SETUP();
+  ASSERT_TRUE(Cpp::Declare("template <class T> struct KD {"
+                           "  typename T::nope x; }; KD<int>* kd;")
+                  .ok());
+  Cpp::DeclRef Spec = Cpp::GetScopeFromType(
+      Cpp::GetPointeeType(Cpp::GetVariableType(VALUE_OF(Cpp::GetNamed("kd")))));
+  testing::internal::CaptureStderr();
+  EXPECT_FALSE(Cpp::IsComplete(Spec));
+  auto Size = Cpp::SizeOf(Spec);
+  EXPECT_EQ(testing::internal::GetCapturedStderr(), "");
+  ASSERT_TRUE(Size.getAs<Cpp::InstantiationError>()) << Size.message();
+#ifndef CPPINTEROP_USE_CLING
+  // FIXME: with cling, the error has no diagnostics.
+  EXPECT_NE(Size.message().find("cannot be used prior to '::'"),
+            std::string::npos)
+      << Size.message();
+#endif
+}
+
+// A function template specialization whose body failed: InstantiateTemplate
+// returns its first error again, with Clang's diagnostics, although
+// deduction now fails on the invalid specialization.
+TYPED_TEST(CPPINTEROP_TEST_MODE, ErrorKinds_InstantiateTemplateOfAFailedBody) {
+  ERROR_KINDS_SETUP();
+  ASSERT_TRUE(
+      Cpp::Declare("template <class T> int bad_body(T) { return T::nope; }")
+          .ok());
+  Cpp::DeclRef Tmpl = Template("bad_body");
+  auto First = Cpp::InstantiateTemplate(Tmpl, {Int}, /*instantiate_body=*/true);
+  ASSERT_TRUE(First.getAs<Cpp::InstantiationError>()) << First.message();
+  auto Again = Cpp::InstantiateTemplate(Tmpl, {Int}, /*instantiate_body=*/true);
+  ASSERT_TRUE(Again.getAs<Cpp::InstantiationError>()) << Again.message();
+#ifndef CPPINTEROP_USE_CLING
+  // cling undoes the failed input, and instantiates and reports again.
+  EXPECT_EQ(Again.message(), First.message());
+#endif
 }
 
 TYPED_TEST(CPPINTEROP_TEST_MODE, ErrorKinds_InstantiationErrorIsKept) {

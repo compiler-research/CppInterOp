@@ -874,8 +874,8 @@ bool IsComplete(ConstDeclRef DRef) {
   const auto* D = unwrap<Decl>(DRef);
 
   // A specialization is instantiated. Why one does not instantiate is not
-  // printed; Clang reports it only once, so a later SizeOf returns the
-  // InstantiationError without the diagnostics.
+  // printed but kept: a later SizeOf returns that InstantiationError, with
+  // Clang's diagnostics.
   if (const auto* CTSD = dyn_cast<ClassTemplateSpecializationDecl>(D)) {
     Error E = RequireDefinition(CTSD);
     return INTEROP_RETURN(!E);
@@ -992,8 +992,8 @@ static inline Error RequireDefinition(const RecordDecl* RD) {
 
 static Error RequireDefinitionSlow(const RecordDecl* RD) {
   const auto* CTSD = dyn_cast<ClassTemplateSpecializationDecl>(RD);
-  // An instantiation that failed is invalid, and Clang does not report why
-  // again: its InstantiationError then has no diagnostics.
+  // An instantiation that failed is invalid; InstantiateOnce returns the
+  // InstantiationError it kept.
   if (CTSD && (!RD->getDefinition() || RD->isInvalidDecl())) {
     Sema& S = getSema();
     // Errors from Sema calls outside an input would fail the next one.
@@ -1770,8 +1770,8 @@ size_t GetNumBases(ConstDeclRef DRef) {
     return INTEROP_RETURN(0);
 
   // getNumBases() may deserialize the redecl chain. GetCXXRecordDefinition
-  // instantiates a specialization; why one does not instantiate is dropped,
-  // as for IsComplete.
+  // instantiates a specialization; with clang-repl, why one does not
+  // instantiate is kept, as for IsComplete.
   compat::SynthesizingCodeRAII RAII(&getInterp());
   const auto* Def = GetCXXRecordDefinition(D);
   return INTEROP_RETURN(Def ? Def->getNumBases() : 0);
@@ -1999,8 +1999,8 @@ static void GetClassDecls(ConstDeclRef DRef, std::vector<HandleType>& methods) {
 
   auto* CXXRD = dyn_cast<CXXRecordDecl>(D);
   compat::SynthesizingCodeRAII RAII(&getInterp());
-  // A specialization that does not instantiate has none; why is dropped,
-  // as for IsComplete.
+  // A specialization that does not instantiate has none; why is kept, as
+  // for IsComplete.
   if (auto* CTSD = dyn_cast<ClassTemplateSpecializationDecl>(CXXRD))
     if (RequireDefinition(CTSD))
       return;
@@ -6231,8 +6231,8 @@ struct JitCallBuilder {
 
 /// Instantiates, in the interpreter of \p II, the body of FD if it is an
 /// instantiation without one, before its code is called or wrapped: a body
-/// that does not compile is FD's InstantiationError, and FD is invalid from
-/// then on. A function template specialization whose symbol the JIT resolves
+/// that does not compile is FD's InstantiationError, which later calls return
+/// too. A function template specialization whose symbol the JIT resolves
 /// needs no body, nor does one whose template has none. With \p Resolved,
 /// for GetFunctionAddress, neither does any other instantiation whose symbol
 /// the JIT resolves, such as a member function of a class template
@@ -7170,16 +7170,44 @@ Result<std::string> ObjToString(const Box& V) {
 #endif
 }
 
+/// The InstantiationError of Specialization, which is not null and failed.
+/// Clang reports why only once, so the first one, with the diagnostics, is
+/// kept for the calls after it; cling undoes the input that failed, and
+/// reports again.
+static Error KeepInstantiationError(LLVMErrorCapture& Capture,
+                                    Decl* Specialization) {
+#ifdef CPPINTEROP_USE_CLING
+  return Capture.takeInstantiationError(Specialization);
+#else
+  auto [Kept, New] = Capture.info().FailedInstantiations.try_emplace(
+      Specialization->getCanonicalDecl(), Error::success());
+  if (!New) {
+    // The kept error has what Clang reported the first time. What this call
+    // captured, such as the end of its transaction failing again, says no
+    // more: dropped, so that it is not printed when the capture ends.
+    Capture.drop();
+    return RenewInstantiationError(Kept->second);
+  }
+  Kept->second = Capture.takeInstantiationError(Specialization);
+  return Kept->second;
+#endif
+}
+
 static Error Instantiate(LLVMErrorCapture& Capture, Decl* Specialization,
                          llvm::function_ref<void()> Work) {
+#ifndef CPPINTEROP_USE_CLING
+  const auto& Failed = Capture.info().FailedInstantiations;
+  if (auto Kept = Failed.find(Specialization->getCanonicalDecl());
+      Kept != Failed.end())
+    return RenewInstantiationError(Kept->second);
+#endif
   Work();
   // Before the transaction ends and emits a function (cling; clang-repl emits
   // it with the next input): one whose body recovered from an error becomes
-  // invalid first. Clang reports a failed instantiation once; then it is only
-  // invalid, and its error has no diagnostics.
+  // invalid first.
   if (!Capture.hasErrorDiags() && !Specialization->isInvalidDecl())
     return Error::success();
-  return Capture.takeInstantiationError(Specialization);
+  return KeepInstantiationError(Capture, Specialization);
 }
 
 /// Instantiates \p Specialization with \p Work, in a capture of its own.
@@ -7211,10 +7239,11 @@ InstantiateTemplate(TemplateDecl* TemplateD, TemplateArgumentListInfo& TLI,
     if (Result != TemplateDeductionResult::Success && Capture.hasErrorDiags())
       return Capture.takeInstantiationError(nullptr);
     // A specialization whose body failed before is invalid, and deduction
-    // fails on it: it is the instantiation that failed.
+    // fails on it: it is the instantiation that failed, whose first error is
+    // kept.
     if (Result != TemplateDeductionResult::Success && Specialization &&
         Specialization->isInvalidDecl())
-      return Capture.takeInstantiationError(Specialization);
+      return KeepInstantiationError(Capture, Specialization);
     if (Result != TemplateDeductionResult::Success)
       return MakeDeductionError(S, Result, Info, FunctionTemplate, &I);
     if (instantiate_body)
@@ -7312,7 +7341,7 @@ InstantiateTemplate(compat::Interpreter& I, DeclRef tmpl,
   // What the end of the transaction instantiates (cling), such as the
   // definition of a static data member, can fail too.
   if (Capture.hasErrorDiags() || unwrap<Decl>(*R)->isInvalidDecl())
-    return Capture.takeInstantiationError(*R);
+    return KeepInstantiationError(Capture, unwrap<Decl>(*R));
   return R;
 }
 
@@ -7533,7 +7562,7 @@ static bool IsTypeDerivedFromImpl(ConstTypeRef derived, ConstTypeRef base) {
   auto fakeLoc = GetValidSLoc(S);
 
   // A specialization is instantiated as for SizeOf; why one does not
-  // instantiate is dropped, as for IsComplete.
+  // instantiate is kept, as for IsComplete.
   if (const auto* CTSD = dyn_cast<ClassTemplateSpecializationDecl>(DerivedRD))
     if (RequireDefinition(CTSD))
       return false;
