@@ -392,9 +392,18 @@ DynamicLibraryManager::loadLibrary(StringRef libStem, bool permanent,
 
 void DynamicLibraryManager::unloadLibrary(StringRef libStem) {
 #define DEBUG_TYPE "Dyld::unloadLibrary:"
-  std::string canonicalLoadedLib = lookupLibrary(libStem);
-  if (!isLibraryLoaded(canonicalLoadedLib))
-    return;
+  // A name that m_LoadedLibraries holds, as loadLibrary inserted it, is that
+  // library. The lookup of any other name reads, for an absolute path, the
+  // header of the file and normalizes the path (stat, realpath), and
+  // isLibraryLoaded normalizes it again.
+  std::string canonicalLoadedLib;
+  if (m_LoadedLibraries.contains(libStem)) {
+    canonicalLoadedLib = libStem.str();
+  } else {
+    canonicalLoadedLib = lookupLibrary(libStem);
+    if (!isLibraryLoaded(canonicalLoadedLib))
+      return;
+  }
 
   DyLibHandle dyLibHandle = nullptr;
   for (DyLibs::const_iterator I = m_DyLibs.begin(), E = m_DyLibs.end(); I != E;
