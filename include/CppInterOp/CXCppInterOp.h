@@ -39,8 +39,10 @@ CPPINTEROP_API intptr_t cppinterop_Evaluate(const char* code, bool* HadError);
 CPPINTEROP_API CppInterOpArray
 cppinterop_GetClassTemplatedMethods(const char* name, CppConstDeclRef parent);
 
-/// C-ABI bridge for \c Cpp::LoadLibrary. The optional \c std::string*
-/// reason argument is C++-only, so the generated wrapper is suppressed.
+/// C-ABI bridge for \c Cpp::LoadLibrary: \returns true on success and prints
+/// the error otherwise (with cling, cling prints why a library does not load,
+/// and this function prints the other errors); written by hand, as no wrapper
+/// is generated for a \c Result<void, Error>.
 CPPINTEROP_API bool cppinterop_LoadLibrary(const char* lib_stem, bool lookup);
 
 #ifdef __cplusplus

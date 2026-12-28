@@ -36,6 +36,8 @@
 #ifndef CPPINTEROP_UNITTESTS_BENCHSUPPORT_H // NOLINT(llvm-header-guard)
 #define CPPINTEROP_UNITTESTS_BENCHSUPPORT_H
 
+#include "CppInterOp/CppInterOp.h"
+
 #include "gtest/gtest.h"
 
 #include "llvm/Support/Compiler.h"
@@ -254,9 +256,8 @@ struct IsSized<T, std::void_t<decltype(std::declval<T>().size())>>
 
 /// Keeps a call's result from being optimized away: a handle's pointer, a
 /// value's (Cpp::Box) kind, a string's or a container's size, or the value
-/// itself. A function that
-/// comes to return another kind of value, such as a Cpp::Result, needs an
-/// overload here.
+/// itself; a Cpp::Result has the overload below. A function that comes to
+/// return another kind of value needs an overload here.
 template <class T> void sink(const T& Got) {
   if constexpr (IsHandle<T>::value) {
     auto Data = Got.data;
@@ -271,6 +272,15 @@ template <class T> void sink(const T& Got) {
     auto Value = Got;
     doNotOptimize(Value);
   }
+}
+
+/// A Cpp::Result: whether it holds a value, and the value; it is checked.
+template <class T, class E> void sink(const Cpp::Result<T, E>& Got) {
+  bool Ok = Got.ok();
+  doNotOptimize(Ok);
+  if constexpr (!std::is_void_v<T>)
+    if (Ok)
+      sink(Got.value_or(T{}));
 }
 
 /// A result's outcome, as a test run compares it between two runs: whether
@@ -288,6 +298,11 @@ template <class T> bool isSet(const T& Got) {
     return static_cast<long long>(Got) != 0;
   else
     return static_cast<bool>(Got);
+}
+
+/// ... of a Cpp::Result: whether it holds a value (it is checked).
+template <class T, class E> bool isSet(const Cpp::Result<T, E>& Got) {
+  return Got.ok();
 }
 /// The outcome of the last call got() saw: a CPPINTEROP_MEASURE block's
 /// measured call, for the assertion after it.
@@ -308,6 +323,13 @@ template <class T> void keep(const T& Got) {
     GotValue = Got.getKind();
   else if constexpr (IsSized<T>::value)
     GotValue = static_cast<long long>(Got.size());
+}
+/// ... of a Cpp::Result: whether it holds a value, and the value's.
+template <class T, class E> void keep(const Cpp::Result<T, E>& Got) {
+  if constexpr (!std::is_void_v<T>)
+    if (Got.ok())
+      keep(Got.value_or(T{}));
+  GotSet = Got.ok();
 }
 /// Sinks a block's measured result and keeps its outcome.
 template <class T> void got(const T& Got) {

@@ -22,6 +22,8 @@ C++ to simpler, more interactive languages like Python.
   InstallationAndUsage
   Emscripten-build-instructions
   UsingCppInterOp
+  ErrorHandling
+  ErrorReference
   reference
   tutorials
   DebuggingCppInterOp

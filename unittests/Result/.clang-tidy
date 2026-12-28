@@ -1,0 +1,10 @@
+# The tests of Result.h are C++14 as the header is, and one compiles its C
+# part as C99; their programs print with printf. A configuration macro is what
+# they test.
+InheritParentConfig: true
+Checks: >
+  -modernize-type-traits,
+  -modernize-unary-static-assert,
+  -cppcoreguidelines-pro-type-vararg,
+  -cppcoreguidelines-macro-to-enum,
+  -modernize-macro-to-enum

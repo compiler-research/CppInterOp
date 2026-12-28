@@ -17,6 +17,7 @@
 
 #ifndef CPPINTEROP_USE_CLING
 #include "clang/Interpreter/Interpreter.h"
+#include "llvm/ExecutionEngine/Orc/LLJIT.h"
 #endif // CPPINTEROP_USE_REPL
 
 #include "clang/Basic/Diagnostic.h"
@@ -27,6 +28,7 @@
 #include "llvm/ADT/SmallString.h"
 #include "llvm/Config/llvm-config.h"
 #include "llvm/Support/BuryPointer.h"
+#include "llvm/Support/Error.h"
 #include "llvm/Support/FileSystem.h"
 #include "llvm/Support/Path.h"
 
@@ -38,6 +40,7 @@
 #include <csignal>
 #include <cstdlib>
 #include <string>
+#include <utility>
 
 #ifndef _WIN32
 #include <sys/resource.h>
@@ -1207,6 +1210,7 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, Interpreter_KeptGetsItsDiagConsumerBack) {
   for (bool Replaced : {false, true}) {
     SCOPED_TRACE(Replaced ? "host replaced ours" : "engine has ours");
     Cpp::InterpRef Ref = TestFixture::CreateInterpreter();
+    ASSERT_TRUE(Ref);
     auto* I = Cpp::unwrap<compat::Interpreter>(Ref);
     clang::DiagnosticsEngine& Diag = I->getCI()->getDiagnostics();
     clang::IgnoringDiagConsumer Host;
@@ -1218,6 +1222,35 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, Interpreter_KeptGetsItsDiagConsumerBack) {
     EXPECT_TRUE(Cpp::DeleteInterpreter(Ref));
     // Ours now; destroyed before Host, which the engine may still hold.
     std::unique_ptr<compat::Interpreter> Kept(I);
+    // Not on Emscripten: its loader checks every unresolved data symbol again
+    // at each later module load, so one that is missing makes every later
+    // interpreter fail to load its modules.
+#ifndef __EMSCRIPTEN__
+    // Nor where a failed link may hang (FailedLinkMayHang() in Utils.h).
+    if (!TestFixture::FailedLinkMayHang()) {
+      // Code that misses a symbol still fails, and is reported.
+      testing::internal::CaptureStderr();
+      const auto Ran =
+          I->process("extern int kept_missing; int kept_use = kept_missing;");
+      const std::string Err = testing::internal::GetCapturedStderr();
+      EXPECT_NE(Ran, compat::Interpreter::kSuccess);
+#ifndef CPPINTEROP_USE_CLING
+      // With clang-repl: CppInterOp's reporter outlives the registration; with
+      // no call that links, it prints what code misses, with ORC's prefix.
+      // cling names what fails to materialize, not the missing symbol.
+      EXPECT_NE(Err.find("kept_missing"), std::string::npos) << Err;
+      // process() prints "Failed to process:" once, also when the input parses
+      // but does not link.
+      size_t Prefixes = 0;
+      for (size_t At = Err.find("Failed to process:"); At != std::string::npos;
+           At = Err.find("Failed to process:", At + 1))
+        ++Prefixes;
+      EXPECT_EQ(Prefixes, 1U) << Err;
+#else
+      (void)Err;
+#endif
+    }
+#endif
     if (Replaced)
       EXPECT_EQ(Diag.getClient(), &Host);
     else
@@ -1243,6 +1276,17 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, Interpreter_UseExternalClangInterpreter) {
   clang::DiagnosticConsumer* Prev = Diag.getClient();
   ErrorCountingConsumer Host;
   Diag.setClient(&Host, /*ShouldOwnClient=*/false);
+#ifndef __EMSCRIPTEN__ // whose JIT is not ORC's
+  // The JIT session of the host's interpreter keeps the host's reporter.
+  // Static: the session outlives the test (BuryPointer below).
+  static unsigned HostReports;
+  HostReports = 0;
+  compat::getExecutionEngine(*I)->getExecutionSession().setErrorReporter(
+      [](llvm::Error E) {
+        ++HostReports;
+        llvm::consumeError(std::move(E));
+      });
+#endif
 
   // Pass the interpreter as the host created it: a clang::Interpreter, not
   // CppInterOp's wrapper around one. This also sets SkipShutDown, file-static
@@ -1263,6 +1307,21 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, Interpreter_UseExternalClangInterpreter) {
   EXPECT_TRUE(Cpp::DeleteInterpreter(I.get()));
   EXPECT_FALSE(Cpp::GetInterpreter());
   EXPECT_FALSE(llvm::errorToBool(I->ParseAndExecute("ext_x = ext::answer();")));
+#ifndef __EMSCRIPTEN__
+  // A symbol that code which runs does not find goes to the host's reporter,
+  // and the call fails with a SystemError, not a LinkError. Last: the input
+  // that fails to link stays, and fails what the host runs after it.
+  Cpp::UseExternalInterpreter(I.get());
+  EXPECT_EQ(Cpp::Declare("int ext_undefined();"), 0);
+  auto Missing = Cpp::InstantiateTemplateFunctionFromString("ext_undefined()");
+  EXPECT_TRUE(Missing.getAs<Cpp::SystemError>()) << Missing.message();
+  EXPECT_GT(HostReports, 0U);
+  EXPECT_TRUE(Cpp::DeleteInterpreter(I.get()));
+  // The host's reporter stays after DeleteInterpreter.
+  const unsigned ReportsBefore = HostReports;
+  EXPECT_TRUE(llvm::errorToBool(I->ParseAndExecute("ext_undefined();")));
+  EXPECT_GT(HostReports, ReportsBefore);
+#endif
   EXPECT_EQ(Diag.getClient(), &Host);
   EXPECT_TRUE(llvm::errorToBool(I->ParseAndExecute("int err = ;")));
   EXPECT_GT(Host.Errors, 0U);
@@ -1439,7 +1498,6 @@ MEASURED_TYPED_TEST(CPPINTEROP_TEST_MODE, Interpreter_DLMIsPerInterpreter) {
 MEASURED_TYPED_TEST(CPPINTEROP_TEST_MODE, Interpreter_NullString) {
   TestFixture::CreateInterpreter();
   int x = 5;
-  std::string err;
   std::vector<std::string> Paths;
   EXPECT_EQ(MEASURE(Declare, "E Declare(null)")(nullptr), 1);
   EXPECT_EQ(MEASURE(Process, "E Process(null)")(nullptr), 1);
@@ -1450,11 +1508,17 @@ MEASURED_TYPED_TEST(CPPINTEROP_TEST_MODE, Interpreter_NullString) {
   EXPECT_TRUE(Paths.empty());
   EXPECT_EQ(Cpp::GetFunctionAddress(static_cast<const char*>(nullptr)),
             nullptr);
+  const auto Invalid = Cpp::UsageError::InvalidArgument;
   EXPECT_TRUE(MEASURE(InsertOrReplaceJitSymbol,
-                      "E InsertOrReplaceJitSymbol(null)")(nullptr, 0));
-  EXPECT_FALSE(Cpp::InstantiateTemplateFunctionFromString(nullptr));
-  EXPECT_FALSE(Cpp::LoadLibrary(nullptr, /*lookup=*/true, &err));
-  EXPECT_FALSE(err.empty());
+                      "E InsertOrReplaceJitSymbol(null)")(nullptr, 0)
+                  .reason() == Invalid);
+  EXPECT_TRUE(Cpp::InstantiateTemplateFunctionFromString(nullptr).reason() ==
+              Invalid);
+  EXPECT_TRUE(Cpp::LoadLibrary(nullptr, /*lookup=*/true).reason() == Invalid);
+  // Nor is an empty one a library, whether looked up or not, on either
+  // backend.
+  EXPECT_TRUE(Cpp::LoadLibrary("", /*lookup=*/true).reason() == Invalid);
+  EXPECT_TRUE(Cpp::LoadLibrary("", /*lookup=*/false).reason() == Invalid);
   EXPECT_EQ(MEASURE(ObjToString, "E ObjToString(null)")(nullptr, &x), "");
   EXPECT_EQ(Cpp::SearchLibrariesForSymbol(nullptr), "");
   EXPECT_EQ(Cpp::Declare("int after_null = 1;"), 0);
@@ -1486,12 +1550,14 @@ MEASURED_TYPED_TEST(CPPINTEROP_TEST_MODE, Interpreter_MeasuredCalls) {
   }
   EXPECT_TRUE(bench::gotSet());
   EXPECT_TRUE(
-      MEASURE_N(LoadLibrary, "LoadLibrary(loaded)", 50)("libTestSharedLib"));
-  EXPECT_FALSE(
-      MEASURE_N(LoadLibrary, "E LoadLibrary(miss)", 50)("libno-such-benchlib"));
+      MEASURE_N(LoadLibrary, "LoadLibrary(loaded)", 50)("libTestSharedLib")
+          .ok());
+  EXPECT_TRUE(
+      MEASURE_N(LoadLibrary, "E LoadLibrary(miss)", 50)("libno-such-benchlib")
+          .reason() == Cpp::LookupError::NotFound);
   CPPINTEROP_MEASURE(UnloadLibrary, "UnloadLibrary", 20) {
     measured.pause();
-    Cpp::LoadLibrary("libTestSharedLib");
+    bench::sink(Cpp::LoadLibrary("libTestSharedLib"));
     measured.resume();
     Cpp::UnloadLibrary("libTestSharedLib");
   }
