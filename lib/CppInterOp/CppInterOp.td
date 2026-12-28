@@ -14,6 +14,102 @@
 
 include "CppInterOpAPI.td"
 
+// --- Errors: the kinds of Cpp::Errors, in its order ---
+
+def LookupError : ErrorKind<1,
+    "No single entity has the name, or it is of another kind than asked for.",
+    [ErrorReasons<"Cpp::LookupError", [
+      ErrorReason<"NotFound", "nothing has the name",
+                  "ErrorTest.cpp:lookup">,
+      ErrorReason<"Ambiguous",
+                  "several entities have it, and none hides the others">,
+      ErrorReason<"WrongKind",
+                  "not what was asked for, such as a variable for a scope or "
+                  "a function for a field",
+                  "ErrorTest.cpp:lookup-kind">]>],
+    "ErrorTest.cpp:load">;
+def UsageError : ErrorKind<2,
+    "The request makes no sense: the same arguments fail again.",
+    [ErrorReasons<"Cpp::UsageError", [
+      ErrorReason<"InvalidArgument",
+                  "such as a null handle, or a handle of another kind",
+                  "ErrorTest.cpp:usage">,
+      ErrorReason<"Unsupported",
+                  "not available with this build, backend or platform">]>]>;
+def CompileError : ErrorKind<3,
+    "The code does not compile; Diagnostics has what Clang reported.", [],
+    "ErrorTest.cpp:compile">;
+def SystemError : ErrorKind<4,
+    "Something outside of C++, such as a library that does not load. Every "
+    "function that returns a Result<T, Error> lists it.">;
+def OverloadError : ErrorKind<5,
+    "No best function for the call; Candidates tells why for each.",
+    [ErrorReasons<"Cpp::OverloadError::Reason", [
+      ErrorReason<"NoViable", "no candidate fits; Candidates has every one "
+                  "that overload resolution considered",
+                  "ErrorTest.cpp:no-viable">,
+      ErrorReason<"Ambiguous", "several candidates are equally good",
+                  "ErrorTest.cpp:ambiguous">,
+      ErrorReason<"Deleted", "the best candidate is deleted",
+                  "ErrorTest.cpp:deleted">]>,
+     ErrorReasons<"Cpp::OverloadError::Candidate::Reason", [
+      ErrorReason<"Other", "Clang has nothing more specific">,
+      ErrorReason<"Viable", "it fits; for Ambiguous and Deleted">,
+      ErrorReason<"TooFewArgs", "too few arguments for the call",
+                  "ErrorTest.cpp:number-of-arguments">,
+      ErrorReason<"TooManyArgs", "too many arguments for the call">,
+      ErrorReason<"NoConversion",
+                  "entry ArgIndex of arg_types does not convert From a type To "
+                  "that of the parameter",
+                  "ErrorTest.cpp:no-conversion">,
+      ErrorReason<"Deduction",
+                  "its template arguments do not fit; Deduced has a "
+                  "DeductionError">,
+      ErrorReason<"Constraint", "the constraints are not satisfied">], 0>]>;
+def DeductionError : ErrorKind<6,
+    "The arguments of a template cannot be deduced, or do not fit.",
+    [ErrorReasons<"Cpp::DeductionError::Reason", [
+      ErrorReason<"Other", "Clang has nothing more specific">,
+      ErrorReason<"Incomplete",
+                  "nothing determines ParamName; give the arguments up to it",
+                  "ErrorTest.cpp:incomplete">,
+      ErrorReason<"Conflicting",
+                  "ParamName was deduced as First and as Second",
+                  "ErrorTest.cpp:conflicting">,
+      ErrorReason<"Mismatch",
+                  "the parameter expects First, the argument has Second",
+                  "ErrorTest.cpp:mismatch">,
+      ErrorReason<"InvalidExplicitArg",
+                  "an explicitly given template argument does not fit its "
+                  "parameter",
+                  "ErrorTest.cpp:invalid-explicit-arg">,
+      ErrorReason<"Substitution",
+                  "the declaration is ill-formed with Deduced; Detail is what "
+                  "Clang says",
+                  "ErrorTest.cpp:substitution">,
+      ErrorReason<"Constraint",
+                  "Deduced does not satisfy a requires clause or a concept",
+                  "ErrorTest.cpp:constraint">]>],
+    "ErrorTest.cpp:deduction">;
+def InstantiationError : ErrorKind<7,
+    "The template does not compile with its arguments; the specialization "
+    "becomes invalid, and later calls for it fail too (with cling, which "
+    "undoes the input that failed, later calls instantiate and report "
+    "again). Specialization is null when the arguments do not fit the "
+    "template, as Diagnostics say.", [],
+    "ErrorTest.cpp:instantiation">;
+def LinkError : ErrorKind<8,
+    "The code compiles, but the JIT cannot link it. A symbol that code which "
+    "runs does not find is a SystemError instead with cling, and in an "
+    "interpreter that CppInterOp did not create, whose JIT session keeps its "
+    "own reporter; so is every link failure on Emscripten. Out of process, "
+    "the JIT may report a missing symbol after the call returned: it is "
+    "part of the LinkError of another call that fails meanwhile because a "
+    "symbol is missing, or is printed.",
+    [ErrorReasons<"Cpp::LinkError::Reason", [
+      ErrorReason<"Undefined", "a symbol is missing", "ErrorTest.cpp:link">,
+      ErrorReason<"Duplicate", "a symbol is defined twice">]>]>;
+
 // --- Interpreter management ---
 
 def CreateInterpreter : CppInterOpAPI {
@@ -48,7 +144,11 @@ def DeleteInterpreter : CppInterOpAPI {
   let Doc = [{Deletes an instance of an interpreter.
 \param[in] I - the interpreter to be deleted, if nullptr, deletes the last.
 Also accepts the interpreter given to UseExternalInterpreter.
-\returns false on failure or if \c I is not tracked in the stack.}];
+\returns false on failure, if \c I is not tracked in the stack, or while a
+call of InstantiateTemplate, InstantiateTemplateFunctionFromString or
+InsertOrReplaceJitSymbol on \c I has not returned, of any thread, as when
+code that \c I runs calls it. No thread may delete \c I while a call of
+another thread into it, of any function, has not returned.}];
 
   let ReturnType = "bool";
   let Args = [Arg<"InterpRef", "I", "nullptr">];
@@ -289,21 +389,21 @@ GetResourceDir() function.}];
 
 def LoadLibrary : CppInterOpAPI {
   let Doc = [{Finds \c lib_stem considering the list of search paths and loads it by
-calling dlopen.
-\param[out] error - if non-null, receives the reason a load failed (the
-           dlerror() text, or a not-found note when lookup fails). When it
-           is set the reason is not also written to stderr. The Cling
-           backend only reports a generic note.
-\returns true on success.}];
+calling dlopen.}];
+  let Errors = [
+    Returns<UsageError, "InvalidArgument for a null or empty lib_stem">,
+    Returns<LookupError, "NotFound if lookup does not find the library, not "
+            "on Emscripten">,
+    Returns<SystemError, "with the dlerror() text if it does not load, also "
+            "if it is not there on Emscripten; with cling a generic message, "
+            "and cling prints its own">];
 
-  // std::string* cannot cross the C ABI; CXCppInterOp.cpp keeps the
-  // two-argument cppinterop_LoadLibrary wrapper by hand.
+  // The C wrapper returns true on success; CXCppInterOp.cpp keeps it by hand.
   let NoCWrapper = true;
-  let ReturnType = "bool";
+  let ReturnType = "Result<void, Error>";
   let Args = [
     Arg<"const char*", "lib_stem">,
-    Arg<"bool", "lookup", "true">,
-    Arg<"std::string*", "error", "nullptr">
+    Arg<"bool", "lookup", "true">
   ];
   let Class = Generation;
 }
@@ -530,6 +630,16 @@ template the given declaration belongs to.}];
   let Class = Reflection;
 }
 
+defvar InstantiateTemplateErrors = [
+  Returns<UsageError, "InvalidArgument if tmpl is not a template or is an "
+          "alias template that does not name a class, or an argument has no "
+          "type, or a value that is not an optionally negative decimal "
+          "integer that its type, integral or an enumeration, holds, or "
+          "template_args is null with a non-zero template_args_size">,
+  Returns<DeductionError, "of a function template whose arguments do not fit">,
+  Returns<InstantiationError, "of a template that does not compile with them">,
+  Returns<SystemError, "for a failure that has no kind of its own">];
+
 def InstantiateTemplate : CppInterOpAPI {
   let Doc = [{Builds a template instantiation for a given templated declaration.
 Offers a single interface for instantiation of class, function and
@@ -542,9 +652,15 @@ variable templates
           passed as \c template_args
 \param[in] instantiate_body - also instantiate/define the body
 
-\returns Instantiated templated class/function/variable pointer}];
+\returns the instantiated class, function or variable.
 
-  let ReturnType = "DeclRef";
+A specialization that fails to instantiate becomes invalid: later calls for it
+fail too, without the diagnostics, which Clang reports once; with cling, which
+undoes the input that failed, later calls instantiate and report again. A class
+template without a definition gives an incomplete class, not an error.}];
+  let Errors = InstantiateTemplateErrors;
+  let ReturnType = "Result<DeclRef, Error>";
+  let NoCWrapper = true;
   let Args = [
     Arg<"DeclRef", "tmpl">,
     Arg<"const TemplateArgInfo*", "template_args">,
@@ -560,9 +676,10 @@ def InstantiateTemplateVec : CppInterOpAPI {
 template argument list by const reference. Equivalent to calling the
 pointer+size overload with \c template_args.data() and
 \c template_args.size().}];
-
+  let Errors = InstantiateTemplateErrors;
   let CppName = "InstantiateTemplate";
-  let ReturnType = "DeclRef";
+  let ReturnType = "Result<DeclRef, Error>";
+  let NoCWrapper = true;
   let Args = [
     Arg<"DeclRef", "tmpl">,
     Arg<"const std::vector<TemplateArgInfo>&", "template_args">,
@@ -1134,9 +1251,18 @@ def GetStaticDatamembers : CppInterOpAPI {
 }
 
 def LookupDatamember : CppInterOpAPI {
-  let Doc = "This is a Lookup function to be used specifically for data members.";
-
-  let ReturnType = "DeclRef";
+  let Doc = [{This is a Lookup function to be used specifically for data members.
+Only \c parent itself is searched, not its bases; a null \c parent is an
+unqualified lookup at global scope, which may be ambiguous through
+using-directives.
+\returns the data member.}];
+  let Errors = [
+    Returns<LookupError, "NotFound or Ambiguous for the name; WrongKind if it "
+            "is not a field of parent, also for static data members, member "
+            "functions and a member of an anonymous union">,
+    Returns<UsageError, "InvalidArgument if parent is not a scope">];
+  let ReturnType = "Result<DeclRef>";
+  let NoCWrapper = true;
   let Args = [
     Arg<"const std::string&", "name">,
     Arg<"ConstDeclRef", "parent">
@@ -1386,15 +1512,30 @@ namespace) is only considered if that class is an associated class of one of
 the types in \c arg_types, including the type of the object for a member
 function call.
 
-\returns the best match, or nullptr if there is none. If the call is
-ambiguous, the best viable candidates are appended to
-\c ambiguous_candidates.}];
-  let ReturnType = "FuncRef";
+Overload resolution does not consider, and an error does not list, a null
+candidate, one that is not a function or a function template, a hidden friend
+that argument-dependent lookup of \c arg_types would not find, or a non-static
+member function when the first entry of \c arg_types is not of a class type.
+
+A hard error that Clang reports while it matches, such as of a template nested
+too deep, is not captured: it goes to the diagnostic consumer, and the
+candidate does not fit.
+
+\returns the best match.}];
+  let Errors = [
+    Returns<OverloadError, "that tells for each candidate why it was not "
+            "chosen">,
+    Returns<UsageError, "InvalidArgument for an argument or a template "
+            "argument without a type, or with a value that is not an "
+            "optionally negative decimal integer that its type, integral or "
+            "an enumeration, holds">,
+    Returns<SystemError, "for a failure that has no kind of its own">];
+  let NoCWrapper = true;
+  let ReturnType = "Result<FuncRef, Error>";
   let Args = [
     Arg<"const std::vector<FuncRef>&", "candidates">,
     Arg<"const std::vector<TemplateArgInfo>&", "explicit_types">,
     Arg<"const std::vector<TemplateArgInfo>&", "arg_types">,
-    OutArg<"std::vector<FuncRef>&", "ambiguous_candidates">,
     Arg<"bool", "is_operator", "false">
   ];
   let Hot = true;
@@ -1708,10 +1849,23 @@ def HasDefaultConstructor : CppInterOpAPI {
 }
 
 def InsertOrReplaceJitSymbol : CppInterOpAPI {
-  let Doc = [{Inserts or replaces a symbol in the JIT with the one provided.
-This is useful for providing implementations for symbols not linked in.
-\returns true on failure.}];
-  let ReturnType = "bool";
+  let Doc = [{Replaces the address of a symbol of the process or of a loaded
+library that the JIT can already resolve with \c address. A null
+address removes nothing: the symbol is defined with it among the symbols of the
+process, which fails where it is defined there already. For a symbol that code
+which the JIT compiled defines, that succeeds and changes nothing that the code
+sees.}];
+  let Errors = [
+    Returns<LinkError, "Undefined if there is no such symbol to replace, "
+            "also, with a non-null address, for a symbol that code which the "
+            "JIT compiled defines; "
+            "Duplicate if, with a null address, it is defined among the "
+            "symbols of the process already">,
+    Returns<UsageError, "InvalidArgument if the name is null; Unsupported on "
+            "Emscripten, whose Wasm executor has no LLJIT to define it in">,
+    Returns<SystemError, "if the JIT does not take it">];
+  let ReturnType = "Result<void, Error>";
+  let NoCWrapper = true;
   let Args = [
     Arg<"const char*", "linker_mangled_name">,
     Arg<"uint64_t", "address">
@@ -1721,8 +1875,17 @@ This is useful for providing implementations for symbols not linked in.
 
 def InstantiateTemplateFunctionFromString : CppInterOpAPI {
   let Doc = [{Instantiates a function template from a given string representation.
-This function parses and instantiates a template function.}];
-  let ReturnType = "FuncRef";
+This function parses and instantiates a template function.
+\returns the function.}];
+  let Errors = [
+    Returns<CompileError, "of the code">,
+    Returns<LinkError, "of running it, not with cling">,
+    Returns<SystemError, "of running it, or of the code when a host replaced "
+            "the diagnostic consumer">,
+    Returns<UsageError, "InvalidArgument if it is null or does not name a "
+            "function">];
+  let ReturnType = "Result<FuncRef, Error>";
+  let NoCWrapper = true;
   let Args = [Arg<"const char*", "function_template">];
   let Class = Generation;
 }

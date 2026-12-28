@@ -88,7 +88,23 @@ inline Cpp::FuncRef FindMethod(Cpp::DeclRef scope, const std::string& name,
       return m;
   return nullptr;
 }
+
+// The value of \p R. If \p R has an error, fails the test at \p File and
+// \p Line with its message and returns a default T, which T must have (a
+// handle's is null; the test goes on without a value). Use VALUE_OF.
+template <typename T, typename E>
+T valueOf(cppinterop_result::Result<T, E>&& R, const char* File, int Line) {
+  if (!R.ok()) {
+    ADD_FAILURE_AT(File, Line) << "unexpected error: " << R.message();
+    return T();
+  }
+  return std::move(R).value();
+}
 } // end namespace TestUtils
+
+// The value of a Result that the test expects to succeed; an error fails the
+// test where VALUE_OF is used.
+#define VALUE_OF(...) TestUtils::valueOf((__VA_ARGS__), __FILE__, __LINE__)
 
 bool IsTargetX86();
 
@@ -173,6 +189,22 @@ public:
   bool IsOutOfProcess() {
     return Config::isOutOfProcess;
   }
+
+  /// Whether a link that fails can hang: out of process on ELF, where ORC's
+  /// ELFDebugObjectPlugin can deadlock, see FailedLinkMayHangReason. Only an
+  /// ELF target has that plugin.
+  static bool FailedLinkMayHang() {
+#ifdef __ELF__
+    return Config::isOutOfProcess;
+#else
+    return false;
+#endif
+  }
+  static constexpr const char* FailedLinkMayHangReason =
+      "Out of process, ORC's ELFDebugObjectPlugin can deadlock on a failed "
+      "link: notifyFailed holds PendingObjsLock while it waits on "
+      "FinalizeFuture, which the finalize callback fulfils after taking that "
+      "lock";
 };
 
 struct JITConfigNameGenerator {

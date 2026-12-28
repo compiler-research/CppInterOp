@@ -712,9 +712,8 @@ TEST(VTableOverlay, SetsExtraPrefixSlots) {
 TEST(VTableOverlay, DispatchesAcrossDSO) {
   Cpp::CreateInterpreter({"-include", "new"});
   Cpp::AddSearchPath(CPPINTEROP_BENCH_LIBDIR);
-  std::string Err;
-  ASSERT_TRUE(Cpp::LoadLibrary("libTestSharedLib", /*lookup=*/true, &Err))
-      << Err;
+  auto Loaded = Cpp::LoadLibrary("libTestSharedLib", /*lookup=*/true);
+  ASSERT_TRUE(Loaded.ok()) << Loaded.message();
   Cpp::Declare("struct OverlayBase {"
                "  OverlayBase();"
                "  virtual ~OverlayBase();"

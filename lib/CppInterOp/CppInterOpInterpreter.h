@@ -379,6 +379,9 @@ public:
   explicit Interpreter(clang::Interpreter& External)
       : inner(&External), outOfProcess(false) {}
 
+  /// Whether this wrapper borrows the clang::Interpreter of a host.
+  [[nodiscard]] bool isBorrowed() const { return !ownedInner; }
+
 public:
   static std::unique_ptr<Interpreter>
   create(int argc, const char* const* argv, const char* llvmdir = nullptr,
@@ -603,12 +606,20 @@ public:
   CompilationResult process(const std::string& input, clang::Value* V = 0,
                             clang::PartialTranslationUnit** PTU = nullptr,
                             bool disableValuePrinting = false) {
-    auto PTUOrErr = Parse(input);
-    if (!PTUOrErr) {
-      llvm::logAllUnhandledErrors(PTUOrErr.takeError(), llvm::errs(),
-                                  "Failed to parse via ::process:");
+    if (auto Err = processOrError(input, PTU)) {
+      llvm::logAllUnhandledErrors(std::move(Err), llvm::errs(),
+                                  "Failed to process: ");
       return Interpreter::kFailure;
     }
+    return Interpreter::kSuccess;
+  }
+
+  /// process() without printing: the error of the parse or of the execution.
+  llvm::Error processOrError(const std::string& input,
+                             clang::PartialTranslationUnit** PTU = nullptr) {
+    auto PTUOrErr = Parse(input);
+    if (!PTUOrErr)
+      return PTUOrErr.takeError();
 
     if (PTU)
       *PTU = &*PTUOrErr;
@@ -624,12 +635,7 @@ public:
       compat::bindProcessWeakGlobals(*PTUOrErr->TheModule);
 #endif
 
-    if (auto Err = Execute(*PTUOrErr)) {
-      llvm::logAllUnhandledErrors(std::move(Err), llvm::errs(),
-                                  "Failed to execute via ::process:");
-      return Interpreter::kFailure;
-    }
-    return Interpreter::kSuccess;
+    return Execute(*PTUOrErr);
   }
 
   CompilationResult evaluate(const std::string& input, clang::Value& V) {
@@ -758,6 +764,7 @@ public:
     if (library.empty()) {
       if (error)
         *error = filename + ": library not found";
+      // Nothing to load: Cpp::LoadLibrary takes it for LookupError::NotFound.
       return kMoreInputExpected;
     }
     {
