@@ -130,10 +130,7 @@ services and pushes it onto a stack.
 }
 
 def GetInterpreter : CppInterOpAPI {
-  let Doc = [{Checks which Interpreter backend was CppInterOp library built with (Cling,
-Clang-REPL, etcetera). In practice, the selected interpreter should not
-matter, since the library will function in the same way.
-\returns the current interpreter instance, if any.}];
+  let Doc = [{\returns the current interpreter instance, if any.}];
 
   let ReturnType = "InterpRef";
   let Class = Reflection;
@@ -609,8 +606,9 @@ def GetComplexType : CppInterOpAPI {
 }
 
 def GetUnderlyingScope : CppInterOpAPI {
-  let Doc = [{Strips the typedef and returns the underlying class, and if the
-underlying decl is not a class it returns the input unchanged.}];
+  let Doc = [{\returns the canonical declaration of what \c DRef names: through
+a typedef, the class or enum it names; through a using-declaration, its
+target; else \c DRef itself; null for null.}];
 
   let ReturnType = "DeclRef";
   let Args = [
@@ -620,8 +618,10 @@ underlying decl is not a class it returns the input unchanged.}];
 }
 
 def GetTemplatedDecl : CppInterOpAPI {
-  let Doc = [{Returns the templated (pattern) declaration of the
-template the given declaration belongs to.}];
+  let Doc = [{Returns the templated (pattern) declaration of a class or
+function template, or of the class template that a specialization
+specializes (canonical); any other declaration, such as a variable or alias
+template, comes back unchanged.}];
 
   let ReturnType = "DeclRef";
   let Args = [
@@ -851,10 +851,9 @@ each enum constant that is defined).}];
 }
 
 def IsAggregate : CppInterOpAPI {
-  let Doc = [{Checks if the given class represents an aggregate type).
-\returns true if \c scope is an array or a C++ tag (as per C++
-[dcl.init.aggr]) \returns true if the scope supports aggregate
-initialization; false for a class that is only declared.}];
+  let Doc = [{\returns true if \c DRef is an aggregate class
+([dcl.init.aggr]), or a variable or field of array type; false for a class
+that is only declared.}];
 
   let ReturnType = "bool";
   let Args = [
@@ -1376,7 +1375,7 @@ def GetEnumConstants : CppInterOpAPI {
 }
 
 def GetEnumConstantType : CppInterOpAPI {
-  let Doc = "Gets the enum name when an enum constant is passed.";
+  let Doc = "Gets the type of the enum constant that was passed.";
 
   let ReturnType = "TypeRef";
   let Args = [
