@@ -2181,8 +2181,15 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, ErrorKinds_ParentKinds) {
   Cpp::DeclRef FirstF = VALUE_OF(Cpp::GetNamed("F"));
   Cpp::DeclRef DefF = VALUE_OF(Cpp::GetOrForceDefinition(FirstF));
   ASSERT_NE(FirstF.data, DefF.data);
+  EXPECT_TRUE(Cpp::IsSubclass(FirstF, DefF));
+  EXPECT_FALSE(Cpp::IsSubclass(nullptr, nullptr));
+  EXPECT_FALSE(Cpp::IsSubclass(Var, Var));
   Cpp::DeclRef Y = VALUE_OF(Cpp::LookupDatamember("y", DefF));
   ASSERT_TRUE(Cpp::Declare("typedef F TF;").ok());
+  // A typedef of a class names the class.
+  EXPECT_TRUE(Cpp::IsSubclass(VALUE_OF(Cpp::GetNamed("TF")),
+                              VALUE_OF(Cpp::GetNamed("TF"))));
+  EXPECT_TRUE(Cpp::IsSubclass(VALUE_OF(Cpp::GetNamed("TF")), FirstF));
   EXPECT_EQ(VALUE_OF(Cpp::LookupDatamember("y", VALUE_OF(Cpp::GetNamed("TF")))),
             Y);
   EXPECT_EQ(VALUE_OF(Cpp::GetVariableOffset(Y, DefF)), 0);

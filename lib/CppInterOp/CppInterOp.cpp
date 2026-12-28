@@ -1857,27 +1857,37 @@ static CXXBasePaths MakeBasePaths() {
 #pragma GCC diagnostic pop
 #endif
 
-static bool IsTypeDerivedFromImpl(ConstTypeRef derived, ConstTypeRef base);
+static bool IsDerivedFromImpl(const CXXRecordDecl* Derived,
+                              const CXXRecordDecl* Base);
 
 // FIXME: Consider dropping this interface as it seems the same as
 // IsTypeDerivedFrom.
 bool IsSubclass(ConstDeclRef derived, ConstDeclRef base,
                 bool check_access /*=false*/) {
   INTEROP_TRACE(derived, base, check_access);
-  if (derived == base)
-    return INTEROP_RETURN(true);
-
   if (!derived || !base)
     return INTEROP_RETURN(false);
-
-  const auto* derived_D = unwrap<clang::Decl>(derived);
-  const auto* base_D = unwrap<clang::Decl>(base);
-
-  if (!isa<CXXRecordDecl>(derived_D) || !isa<CXXRecordDecl>(base_D))
+  const auto* Derived = dyn_cast<CXXRecordDecl>(unwrap<clang::Decl>(derived));
+  // The same handle, the common case of a conversion that changes nothing:
+  // a class is a subclass of itself.
+  if (derived == base && Derived)
+    return INTEROP_RETURN(true);
+  const auto* Base = dyn_cast<CXXRecordDecl>(unwrap<clang::Decl>(base));
+  // A typedef of a class, which a binding may hold, names the class, as does
+  // a using-declaration of one.
+  const auto ClassOf = [](ConstDeclRef DRef) {
+    return dyn_cast<CXXRecordDecl>(
+        GetUnderlyingScopeImpl(unwrap<clang::Decl>(DRef)));
+  };
+  if (!Derived)
+    Derived = ClassOf(derived);
+  if (!Base)
+    Base = ClassOf(base);
+  if (!Derived || !Base)
     return INTEROP_RETURN(false);
-
-  const auto* Derived = cast<CXXRecordDecl>(derived_D);
-  const auto* Base = cast<CXXRecordDecl>(base_D);
+  // Another declaration of the same class.
+  if (Derived->getCanonicalDecl() == Base->getCanonicalDecl())
+    return INTEROP_RETURN(true);
   if (check_access) {
     // Outside the class and its friends a derived-to-base conversion needs a
     // public path, and one base subobject [conv.ptr]p3. Of several paths to
@@ -1896,8 +1906,7 @@ bool IsSubclass(ConstDeclRef derived, ConstDeclRef base,
       return Path.Access == AS_public;
     }));
   }
-  return INTEROP_RETURN(
-      IsTypeDerivedFromImpl(GetTypeFromScope(Derived), GetTypeFromScope(Base)));
+  return INTEROP_RETURN(IsDerivedFromImpl(Derived, Base));
 }
 
 // Copied from VTableBuilder.cpp
@@ -7633,6 +7642,25 @@ std::vector<long int> GetDimensions(ConstTypeRef TyRef) {
   return INTEROP_RETURN(dims);
 }
 
+static bool IsDerivedFromImpl(const CXXRecordDecl* Derived,
+                              const CXXRecordDecl* Base) {
+  // A class is completed or instantiated as for SizeOf; with clang-repl, why
+  // a specialization or a member class of one does not instantiate is kept,
+  // as for IsComplete.
+  CXXRecordDecl* Def = GetCXXRecordDefinition(Derived);
+  if (!Def)
+    return false;
+  compat::SynthesizingCodeRAII RAII(&getInterp());
+  auto& S = getSema();
+  // Def is complete, or still being defined (IsTypeDerivedFrom called while
+  // its class is parsed or instantiated): Sema completes neither, and so
+  // reports nothing. Sema does not change Base.
+  return S.IsDerivedFrom(
+      GetValidSLoc(S), Def,
+      // NOLINTNEXTLINE(cppcoreguidelines-pro-type-const-cast)
+      const_cast<CXXRecordDecl*>(Base));
+}
+
 static bool IsTypeDerivedFromImpl(ConstTypeRef derived, ConstTypeRef base) {
   if (!derived || !base)
     return false;
@@ -7644,17 +7672,7 @@ static bool IsTypeDerivedFromImpl(ConstTypeRef derived, ConstTypeRef base) {
   if (!DerivedRD || !BaseRD)
     return false;
 
-  // A class is completed or instantiated as for SizeOf; why a specialization
-  // or a member class of one does not instantiate is kept, as for IsComplete.
-  CXXRecordDecl* Def = GetCXXRecordDefinition(DerivedRD);
-  if (!Def)
-    return false;
-  compat::SynthesizingCodeRAII RAII(&getInterp());
-  auto& S = getSema();
-  // Def is complete, or still being defined (IsTypeDerivedFrom called while
-  // its class is parsed or instantiated): Sema completes neither, and so
-  // reports nothing.
-  return S.IsDerivedFrom(GetValidSLoc(S), Def, BaseRD);
+  return IsDerivedFromImpl(DerivedRD, BaseRD);
 }
 
 bool IsTypeDerivedFrom(ConstTypeRef derived, ConstTypeRef base) {

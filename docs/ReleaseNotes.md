@@ -196,6 +196,9 @@ changes that a caller sees:
   the class of the field, where it aborted, and returns
   `LookupError::Ambiguous` for a `parent` with several subobjects of that
   class, where it picked one.
+- `IsSubclass` takes two declarations of a class for the same class, a
+  typedef or a using-declaration of a class for the class, and what is not
+  a class, such as a variable or a null handle, for no subclass.
 
 ## Introspection
 

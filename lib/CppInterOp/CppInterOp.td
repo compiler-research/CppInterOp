@@ -1130,7 +1130,8 @@ only a declaration is loaded.
 
 def IsSubclass : CppInterOpAPI {
   let Doc = [{Checks if the supplied Derived Class is a sub-class of the
-provided Base Class.
+provided Base Class. A class is a sub-class of itself, by any of its
+declarations; what is not a class is a sub-class of nothing.
 \param[in] check_access if true, the base must also be reachable through a
 public path and not be ambiguous, as a derived-to-base conversion outside the
 class and its friends requires. Access is ignored by default.}];
