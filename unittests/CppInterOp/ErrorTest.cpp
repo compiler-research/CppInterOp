@@ -1917,6 +1917,23 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, ErrorKinds_Strings) {
               Cpp::UsageError::InvalidArgument);
 }
 
+// A specialization whose body does not compile is why it gets no wrapper,
+// the second time too, when Clang no longer reports it.
+TYPED_TEST(CPPINTEROP_TEST_MODE, ErrorKinds_MakeFunctionCallableOfABadBody) {
+  ERROR_KINDS_SETUP();
+  ASSERT_TRUE(
+      Cpp::Declare("template <class T> int bad_body(T t) { return t.nope; }")
+          .ok());
+  auto Spec = VALUE_OF(Cpp::InstantiateTemplate(Template("bad_body"),
+                                                {Cpp::TemplateArgInfo(Int)}));
+  testing::internal::CaptureStderr();
+  auto First = Cpp::MakeFunctionCallable(Cpp::ConstFuncRef(Spec.data));
+  auto Again = Cpp::MakeFunctionCallable(Cpp::ConstFuncRef(Spec.data));
+  EXPECT_EQ(testing::internal::GetCapturedStderr(), "");
+  EXPECT_TRUE(First.getAs<Cpp::InstantiationError>()) << First.message();
+  EXPECT_TRUE(Again.getAs<Cpp::InstantiationError>()) << Again.message();
+}
+
 TYPED_TEST(CPPINTEROP_TEST_MODE, ErrorKinds_InstantiationErrorIsKept) {
   ERROR_KINDS_SETUP();
   ASSERT_TRUE(
@@ -2019,6 +2036,28 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, ErrorKinds_AddressOfBodilessTemplate) {
     auto* Address = VALUE_OF(Cpp::GetFunctionAddress(Cpp::FuncRef(Spec.data)));
     EXPECT_EQ(Address, Impl);
   }
+}
+
+// So is that of a member function of a class template specialization, as
+// from a library, whose body would not compile: it is not instantiated.
+TYPED_TEST(CPPINTEROP_TEST_MODE,
+           ErrorKinds_AddressOfLinkedMemberSpecialization) {
+  ERROR_KINDS_SETUP();
+  ASSERT_TRUE(Cpp::Declare("template <class T> struct LibMS {"
+                           "  int f() { return T::nope; } };"
+                           "LibMS<int> lib_ms;"
+                           "int lib_ms_impl() __asm__(\"_ZN5LibMSIiE1fEv\");"
+                           "int lib_ms_impl() { return 7; }")
+                  .ok());
+  Cpp::DeclRef Class = Cpp::GetScopeFromType(
+      Cpp::GetVariableType(VALUE_OF(Cpp::GetNamed("lib_ms"))));
+  ASSERT_TRUE(Class);
+  void* Impl = VALUE_OF(Cpp::GetFunctionAddress(
+      Cpp::FuncRef(VALUE_OF(Cpp::GetNamed("lib_ms_impl")).data)));
+  auto Address = Cpp::GetFunctionAddress(
+      Cpp::FuncRef(VALUE_OF(Cpp::GetNamed("f", Class)).data));
+  ASSERT_TRUE(Address.ok()) << Address.message();
+  EXPECT_EQ(VALUE_OF(std::move(Address)), Impl);
 }
 #endif
 
@@ -2138,7 +2177,9 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, ErrorKinds_CompileErrorsOfGeneratedCode) {
   auto Offset =
       Cpp::GetVariableOffset(VALUE_OF(Cpp::GetNamed("v", Scope("vh"))));
   std::string Err = testing::internal::GetCapturedStderr();
-  EXPECT_TRUE(Destroyed.getAs<Cpp::CompileError>()) << Destroyed.message();
+  // The body of the destructor first, as for MakeFunctionCallable.
+  EXPECT_TRUE(Destroyed.getAs<Cpp::InstantiationError>())
+      << Destroyed.message();
   EXPECT_TRUE(Offset.getAs<Cpp::InstantiationError>()) << Offset.message();
   EXPECT_EQ(Err, "");
   Cpp::Deallocate(BadDtor, Memory);

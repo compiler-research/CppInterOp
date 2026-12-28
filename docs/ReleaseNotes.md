@@ -125,7 +125,8 @@ changes that a caller sees:
   prints the error unless `silent` is set, and `cppinterop_GetNamed` returns
   null, also for a name with several declarations, and prints nothing.
 - `MakeFunctionCallable` returns why there is no wrapper instead of printing
-  it: a wrapper that does not compile is a `CompileError`.
+  it: an instantiation whose body does not compile is an
+  `InstantiationError`, a wrapper that does not compile a `CompileError`.
 - `UseExternalInterpreter` refuses a second interpreter.
 - `Construct` refuses, with `UsageError::InvalidArgument`, a `count` of 0, a
   constructor that needs arguments, and an inherited constructor that would

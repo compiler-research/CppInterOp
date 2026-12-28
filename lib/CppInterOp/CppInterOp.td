@@ -431,7 +431,8 @@ new is used.}];
                         "with a constructor that is not a default "
                         "constructor or that a using-declaration inherits; "
                         "as GetDefaultConstructor and MakeFunctionCallable">,
-    Returns<InstantiationError, "as GetDefaultConstructor">,
+    Returns<InstantiationError, "as GetDefaultConstructor and "
+                                "MakeFunctionCallable">,
     Returns<CompileError, "as MakeFunctionCallable">,
     Returns<LinkError, "as MakeFunctionCallable">,
     Returns<SystemError, "as MakeFunctionCallable, and when the constructor "
@@ -461,9 +462,9 @@ points to an array of objects}];
                         "class; Incomplete if the class has no definition; "
                         "Deleted if its destructor is deleted">,
     Returns<InstantiationError, "of a class template specialization that does "
-                                "not instantiate">,
-    Returns<CompileError, "of the wrapper that calls the destructor, also of "
-                          "a destructor whose body does not instantiate">,
+                                "not instantiate, or of a destructor whose body "
+                                "does not">,
+    Returns<CompileError, "of the wrapper that calls the destructor">,
     Returns<LinkError, "that kept the destructor from being linked">,
     Returns<SystemError, "for a failure that the compiler does not describe">];
   let ReturnType = "Result<void, Error>";
@@ -2251,8 +2252,8 @@ MakeFunctionCallable(func) does.}];
                         "Unsupported for a late-parsed template or a kind "
                         "of declaration it does not handle, such as a "
                         "function declared in the body of a template">,
-    Returns<CompileError, "that kept the wrapper from being made, also of a "
-                          "body that does not instantiate">,
+    Returns<InstantiationError, "of a template that does not instantiate">,
+    Returns<CompileError, "that kept the wrapper from being made">,
     Returns<LinkError, "that kept the wrapper from being made">,
     Returns<SystemError, "for a failure that the compiler does not describe">];
   // JitCall is a C++ class; no mechanical C mapping.
@@ -2332,7 +2333,8 @@ declarations).}];
 
 def MakeFunctionCallable : CppInterOpAPI {
   let Doc = [{Creates a trampoline function by using the interpreter and returns a
-uniform interface to call it from compiled code.}];
+uniform interface to call it from compiled code. The body of an implicit
+instantiation is instantiated first.}];
   let Errors = [
     Returns<UsageError, "InvalidArgument if func is null or not a function "
                         "(also the function of a template); Deleted for a "
@@ -2341,8 +2343,8 @@ uniform interface to call it from compiled code.}];
                         "late-parsed template or a kind of declaration it "
                         "does not handle, such as a function declared in the "
                         "body of a template">,
-    Returns<CompileError, "that kept the wrapper from being made, also of a "
-                          "body that does not instantiate">,
+    Returns<InstantiationError, "of a template that does not instantiate">,
+    Returns<CompileError, "that kept the wrapper from being made">,
     Returns<LinkError, "that kept the wrapper from being made">,
     Returns<SystemError, "for a failure that the compiler does not describe">];
   // JitCall is a C++ class; no mechanical C mapping.

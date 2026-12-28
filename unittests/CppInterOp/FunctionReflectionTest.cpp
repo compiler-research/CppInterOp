@@ -6145,9 +6145,9 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, FunctionReflection_FailingTest1) {
       VALUE_OF(Cpp::InstantiateTemplate(Cpp::DeclRef{fns[0].data}, args));
   EXPECT_TRUE(fn);
 
-  // The wrapper does not compile: there is no operator==.
+  // The body does not instantiate: there is no operator==.
   auto JC = Cpp::MakeFunctionCallable(Cpp::FuncRef{fn.data});
-  EXPECT_TRUE(JC.getAs<Cpp::CompileError>()) << JC.message();
+  EXPECT_TRUE(JC.getAs<Cpp::InstantiationError>()) << JC.message();
   EXPECT_TRUE(Cpp::Declare("int x = 1;").ok());
   EXPECT_TRUE(Cpp::Declare("int y = x;").ok());
 }

@@ -716,15 +716,20 @@ bool IsDebugOutputEnabled() {
   return INTEROP_RETURN(llvm::DebugFlag);
 }
 
-static void InstantiateFunctionDefinition(Decl* D) {
-  compat::SynthesizingCodeRAII RAII(&getInterp());
+static void InstantiateFunctionDefinition(compat::Interpreter& I, Decl* D) {
+  compat::SynthesizingCodeRAII RAII(&I);
   if (auto* FD = llvm::dyn_cast_or_null<FunctionDecl>(D)) {
-    getSema().InstantiateFunctionDefinition(SourceLocation(), FD,
-                                            /*Recursive=*/true,
-                                            /*DefinitionRequired=*/true);
-    compat::DiagnosticsEngineRAII diagsRAII(getSema().getDiagnostics(),
+    Sema& S = I.getCI()->getSema();
+    S.InstantiateFunctionDefinition(SourceLocation(), FD,
+                                    /*Recursive=*/true,
+                                    /*DefinitionRequired=*/true);
+    compat::DiagnosticsEngineRAII diagsRAII(S.getDiagnostics(),
                                             !FD->isDefined());
   }
+}
+
+static void InstantiateFunctionDefinition(Decl* D) {
+  InstantiateFunctionDefinition(getInterp(), D);
 }
 
 bool IsAggregate(ConstDeclRef DRef) {
@@ -856,7 +861,8 @@ protected:
 } // namespace
 
 static Error InstantiateOnce(const Decl* Specialization,
-                             llvm::function_ref<void()> Work);
+                             llvm::function_ref<void()> Work,
+                             InterpreterInfo* II = nullptr);
 static inline Error RequireDefinition(const RecordDecl* RD);
 
 // See TClingClassInfo::IsLoaded
@@ -3588,6 +3594,9 @@ bool IsConversionOperator(ConstFuncRef func) {
   return INTEROP_RETURN(llvm::isa_and_nonnull<CXXConversionDecl>(D));
 }
 
+static Error InstantiateBody(InterpreterInfo& II, const FunctionDecl* FD,
+                             void** Resolved = nullptr);
+
 /// The name of FD's symbol; not for a constructor or a destructor, which have
 /// one per kind of object.
 static std::string MangledName(const FunctionDecl* FD) {
@@ -3660,19 +3669,14 @@ Result<void*, Error> GetFunctionAddress(FuncRef method) {
     if (FD->isDeleted())
       return INTEROP_RETURN(UsageError::Deleted);
     // A body that does not instantiate says why. Without the body of its
-    // template, the symbol can still be there, such as from a library: its
-    // address is the answer then, with nothing to emit or look up again.
-    const FunctionDecl* Pattern = FD->getTemplateInstantiationPattern();
-    if ((IsTemplateInstantiationOrSpecialization(FD) ||
-         FD->getTemplatedKind() == FunctionDecl::TK_MemberSpecialization) &&
-        !FD->getDefinition() && Pattern && Pattern->hasBody()) {
-      if (void* Resolved = ResolvedSymbol(getInterp(), FD))
-        return INTEROP_RETURN(Resolved);
-      compat::DiagnosticsEngineRAII DiagsRAII(getSema().getDiagnostics());
-      if (Error E =
-              InstantiateOnce(FD, [&] { InstantiateFunctionDefinition(D); }))
-        return INTEROP_RETURN(std::move(E));
-    }
+    // template, the symbol can still be there, such as from a library. The
+    // JIT can resolve the symbol of an instantiation without a body here:
+    // its address is the answer, with nothing to emit or look up again.
+    void* Resolved = nullptr;
+    if (Error E = InstantiateBody(getInterpInfo(), FD, &Resolved))
+      return INTEROP_RETURN(std::move(E));
+    if (Resolved)
+      return INTEROP_RETURN(Resolved);
     ASTContext& C = getASTContext();
     Error CodeGenErr = Error::success();
     if (isDiscardableGVALinkage(C.GetGVALinkageForFunction(FD))) {
@@ -5753,9 +5757,8 @@ static Error get_wrapper_code(compat::Interpreter& I, const FunctionDecl* FD,
   //  Check to make sure that we can
   //  instantiate and codegen this function.
   //
-  bool needInstantiation = false;
   const FunctionDecl* Definition = 0;
-  compat::SynthesizingCodeRAII RAII(&getInterp());
+  compat::SynthesizingCodeRAII RAII(&I);
   if (!FD->isDefined(Definition)) {
     FunctionDecl::TemplatedKind TK = FD->getTemplatedKind();
     switch (TK) {
@@ -5803,46 +5806,24 @@ static Error get_wrapper_code(compat::Interpreter& I, const FunctionDecl* FD,
         //       header file.
         break;
       }
-      // A function template specialization whose symbol the JIT already
-      // resolves needs neither a body nor an instantiation.
-      if (TK == FunctionDecl::TK_FunctionTemplateSpecialization &&
-          HasSymbol(I, FD))
-        break;
       if (!Pattern->hasBody()) {
+        // A function template specialization whose symbol the JIT already
+        // resolves needs no body.
+        if (TK == FunctionDecl::TK_FunctionTemplateSpecialization &&
+            HasSymbol(I, FD))
+          break;
         return UsageError::Incomplete;
       }
-      needInstantiation = FD->isImplicitlyInstantiable();
+      // WrapOrExplain instantiated the body with InstantiateBody, unless the
+      // JIT resolves the symbol of a function template specialization.
+      if (TK != FunctionDecl::TK_FunctionTemplateSpecialization &&
+          FD->isImplicitlyInstantiable())
+        return UsageError::Incomplete;
     } break;
     default:
       // Will only happen if clang implementation changes.
       // Protect ourselves in case that happens.
       return UsageError::Unsupported;
-    }
-    // We do not set needInstantiation to true in these cases:
-    //
-    // isInvalidDecl()
-    // TSK_Undeclared
-    // TSK_ExplicitInstantiationDefinition
-    // TSK_ExplicitSpecialization && !getClassScopeSpecializationPattern()
-    // TSK_ExplicitInstantiationDeclaration &&
-    //    getTemplateInstantiationPattern() &&
-    //    PatternDecl->hasBody() &&
-    //    !PatternDecl->isInlined()
-    //
-    // Set it true in these cases:
-    //
-    // TSK_ImplicitInstantiation
-    // TSK_ExplicitInstantiationDeclaration && (!getPatternDecl() ||
-    //    !PatternDecl->hasBody() || PatternDecl->isInlined())
-    //
-  }
-  if (needInstantiation) {
-    clang::FunctionDecl* FDmod = const_cast<clang::FunctionDecl*>(FD);
-    InstantiateFunctionDefinition(FDmod);
-
-    if (!FD->isDefined(Definition)) {
-      LLVM_DEBUG(dbgs() << "Failed to force template instantiation!");
-      return UsageError::Incomplete;
     }
   }
   if (Definition) {
@@ -6216,12 +6197,50 @@ struct JitCallBuilder {
   }
 };
 
+/// Instantiates, in the interpreter of \p II, the body of FD if it is an
+/// instantiation without one, before its code is called or wrapped: a body
+/// that does not compile is FD's InstantiationError, and FD is invalid from
+/// then on. A function template specialization whose symbol the JIT resolves
+/// needs no body, nor does one whose template has none. With \p Resolved,
+/// for GetFunctionAddress, neither does any other instantiation whose symbol
+/// the JIT resolves, such as a member function of a class template
+/// specialization from a library, and *Resolved is set to its address; a
+/// wrapper's code instantiates those.
+static Error InstantiateBody(InterpreterInfo& II, const FunctionDecl* FD,
+                             void** Resolved /*=nullptr*/) {
+  if (!FD->isTemplateInstantiation())
+    return Error::success();
+  const FunctionDecl* Pattern = FD->getTemplateInstantiationPattern();
+  if (!Pattern || !Pattern->hasBody())
+    return Error::success();
+  compat::Interpreter& I = *II.Interpreter;
+  if (!FD->isInvalidDecl()) {
+    if (FD->isDefined() || !FD->isImplicitlyInstantiable())
+      return Error::success();
+    if (Resolved || FD->getTemplatedKind() ==
+                        FunctionDecl::TK_FunctionTemplateSpecialization)
+      if (void* Address = ResolvedSymbol(I, FD)) {
+        if (Resolved)
+          *Resolved = Address;
+        return Error::success();
+      }
+  }
+  compat::DiagnosticsEngineRAII DiagsRAII(
+      I.getCI()->getSema().getDiagnostics());
+  // NOLINTNEXTLINE(cppcoreguidelines-pro-type-const-cast)
+  auto* Mutable = const_cast<FunctionDecl*>(FD);
+  return InstantiateOnce(
+      FD, [&] { InstantiateFunctionDefinition(I, Mutable); }, &II);
+}
+
 /// The wrapper, if \p Make returns one, or why there is none.
 static Result<JitCall, Error>
 WrapOrExplain(InterpreterInfo* II, const FunctionDecl* FD,
               llvm::function_ref<JitCall(llvm::Error&, Error&)> Make) {
   if (FD->isDeleted())
     return UsageError::Deleted;
+  if (Error E = InstantiateBody(*II, FD))
+    return E;
 
   LLVMErrorCapture Capture(*II, LLVMErrorCapture::Links);
   llvm::Error Err = llvm::Error::success();
@@ -6232,14 +6251,15 @@ WrapOrExplain(InterpreterInfo* II, const FunctionDecl* FD,
     llvm::consumeError(std::move(Err));
     return JC;
   }
-  // What Clang reported says more, such as why an instantiation failed.
-  if (Why && !Capture.hasErrors()) {
+  // Why there is no wrapper to compile. What Clang reported in the attempt
+  // follows from it, and is dropped rather than printed.
+  if (Why) {
+    Capture.drop();
     llvm::consumeError(std::move(Err));
     return Why;
   }
-  // The body is there: what does not compile now is the wrapper, a
-  // CompileError, and FD stays valid. A failure takes what the session
-  // reported too.
+  // What is left is why the wrapper does not compile or link, which a
+  // failure takes from the session too; FD stays valid.
   if (!Err)
     Err = llvm::createStringError("the function cannot be wrapped");
   return Capture.take(std::move(Err));
@@ -7111,8 +7131,9 @@ static Error Instantiate(LLVMErrorCapture& Capture, Decl* Specialization,
 /// const_cast: instantiating is a lazy completion, and the handle stays
 /// logically const, as in GetCXXRecordDefinition.
 static Error InstantiateOnce(const Decl* Specialization,
-                             llvm::function_ref<void()> Work) {
-  LLVMErrorCapture Capture(*GetInterpInfo());
+                             llvm::function_ref<void()> Work,
+                             InterpreterInfo* II /*=nullptr*/) {
+  LLVMErrorCapture Capture(II ? *II : getInterpInfo());
   // NOLINTNEXTLINE(cppcoreguidelines-pro-type-const-cast)
   return Instantiate(Capture, const_cast<Decl*>(Specialization), Work);
 }
@@ -7745,9 +7766,13 @@ static Result<void, Error> Destruct(compat::Interpreter& interp, ObjectRef This,
   }
   if (Error E = RequireDefinition(RD))
     return E;
-  if (const CXXDestructorDecl* Dtor = RD->getDefinition()->getDestructor();
-      Dtor && Dtor->isDeleted())
-    return UsageError::Deleted;
+  if (const CXXDestructorDecl* Dtor = RD->getDefinition()->getDestructor()) {
+    if (Dtor->isDeleted())
+      return UsageError::Deleted;
+    // As for MakeFunctionCallable: the body first, then the wrapper.
+    if (Error E = InstantiateBody(II, Dtor))
+      return E;
+  }
 
   LLVMErrorCapture Capture(II, LLVMErrorCapture::Links);
   llvm::Error Err = llvm::Error::success();

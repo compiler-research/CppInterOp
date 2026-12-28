@@ -1616,6 +1616,36 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, Interpreter_WrapperCacheIsPerInterpreter) {
                        "not a stale cache from deleted I1";
 }
 
+// MakeFunctionCallable instantiates the body in the interpreter it is given,
+// not in the one that is active.
+TYPED_TEST(CPPINTEROP_TEST_MODE, Interpreter_WrapperOfAnInactiveInterpreter) {
+  if (TypeParam::isOutOfProcess)
+    GTEST_SKIP() << "A JitCall calls its wrapper in this process, not in the "
+                    "executor";
+  // The wrapper returns through placement new, which <new> declares.
+  auto I1 = TestFixture::CreateInterpreter({"-include", "new"});
+  ASSERT_TRUE(I1);
+  ASSERT_TRUE(
+      Cpp::Declare("template <class T> T twice(T x) { return 2 * x; }").ok());
+  std::vector<Cpp::FuncRef> Twice;
+  Cpp::GetClassTemplatedMethods("twice", Cpp::GetGlobalScope(), Twice);
+  ASSERT_EQ(Twice.size(), 1U);
+  std::vector<Cpp::TemplateArgInfo> Int = {VALUE_OF(Cpp::GetType("int")).data};
+  Cpp::DeclRef Spec = VALUE_OF(Cpp::InstantiateTemplate(
+      Cpp::DeclRef(Twice[0].data), Int, /*instantiate_body=*/false));
+
+  auto I2 = TestFixture::CreateInterpreter();
+  ASSERT_TRUE(I2);
+  ASSERT_EQ(Cpp::GetInterpreter().data, I2.data);
+  Cpp::JitCall JC =
+      VALUE_OF(Cpp::MakeFunctionCallable(I1, Cpp::FuncRef{Spec.data}));
+  int x = 21;
+  int r = 0;
+  void* args[] = {&x};
+  JC.Invoke(&r, {args, 1});
+  EXPECT_EQ(r, 42);
+}
+
 MEASURED_TYPED_TEST(CPPINTEROP_TEST_MODE, Interpreter_DLMIsPerInterpreter) {
   if (TypeParam::isOutOfProcess)
     GTEST_SKIP() << "Test fails for OOP JIT builds";
