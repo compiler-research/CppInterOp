@@ -1026,9 +1026,6 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, FunctionReflection_IsAllocator) {
   const bool has_modulemaps = TestUtils::HasRuntimeModulemaps();
 
   Cpp::DeleteInterpreter();
-#ifdef __EMSCRIPTEN__
-  GTEST_SKIP() << "Test fails for Emscipten builds";
-#endif
   std::string include_flag;
   // APINotes check
 #if defined(CPPINTEROP_USE_CLING) && !defined(__linux__)
@@ -1355,9 +1352,6 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, FunctionReflection_IsDeallocator) {
   }
 
   Cpp::DeleteInterpreter();
-#ifdef __EMSCRIPTEN__
-  GTEST_SKIP() << "Test fails for Emscipten builds";
-#endif
   // APINotes check
 #ifndef CPPINTEROP_USE_CLING
   std::string include_flag =
@@ -2307,12 +2301,8 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, FunctionReflection_GetAllocType) {
     )";
   std::string include_flag =
       "-I" + std::string(CPPINTEROP_SRC_DIR) + "/unittests/CppInterOp/APINotes";
-#ifndef __EMSCRIPTEN__
   TestFixture::CreateInterpreter(
       {"-std=c++17", include_flag.c_str(), "-include", "TestAttributeMerge.h"});
-#else
-  TestFixture::CreateInterpreter({"-std=c++17"});
-#endif
 
   Interp->declare(code);
 #define TESTAC(N, EXP)                                                         \
@@ -2381,9 +2371,7 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, FunctionReflection_GetAllocType) {
   TESTAC(58, OperatorNew);
   TESTAC(59, Malloc);
   TESTAC(70, Unknown);
-#ifndef __EMSCRIPTEN__
   TESTAC(71, Malloc);
-#endif
 #undef TESTAC
 
   Cpp::DeleteInterpreter();
@@ -5103,10 +5091,6 @@ TYPED_TEST(CPPINTEROP_TEST_MODE,
 
 TYPED_TEST(CPPINTEROP_TEST_MODE,
            FunctionReflection_FloatingDefaultPrinterCanary) {
-#ifdef __EMSCRIPTEN__
-  GTEST_SKIP() << "The wasm test binary does not link the raw clang printer "
-                  "symbols (printPretty, getDefaultArg) this test needs.";
-#else
   std::vector<Decl*> Decls;
   GetAllTopLevelDecls("void canary(double x = 3.14);", Decls);
 
@@ -5128,7 +5112,6 @@ TYPED_TEST(CPPINTEROP_TEST_MODE,
       << "llvm/llvm-project#218471 did not land in clang 24. Raise the "
          "version in this guard.";
 #endif
-#endif // EMSCRIPTEN
 }
 
 // A count of objects whose size in bytes does not fit in size_t gets no
@@ -5648,7 +5631,8 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, FunctionReflection_UndoTest) {
                   "clone-on-emit; skip until the cling-side fix lands.";
 #endif
 #ifdef __EMSCRIPTEN__
-  GTEST_SKIP() << "Test fails for Emscipten builds";
+  GTEST_SKIP() << "Not supported on Emscripten: the Wasm executor cannot "
+                  "remove modules";
 #else
   TestFixture::CreateInterpreter();
   EXPECT_EQ(Cpp::Process("int a = 5;"), 0);
