@@ -41,6 +41,7 @@
 #define CPPINTEROP_MSAN_UNPOISON_VALUE(v) ((void)0)
 #endif
 
+#include "clang/AST/AttrIterator.h"
 #include "clang/AST/Attrs.inc"
 #include "clang/AST/CXXInheritance.h"
 #include "clang/AST/Comment.h"
@@ -93,6 +94,7 @@
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringExtras.h"
 #include "llvm/ADT/StringRef.h"
+#include "llvm/ADT/iterator_range.h"
 #include "llvm/Config/llvm-config.h"
 #include "llvm/Demangle/Demangle.h"
 #include "llvm/ExecutionEngine/JITSymbol.h"
@@ -2124,9 +2126,14 @@ int GetAllocationSizeParamIndex(ConstFuncRef Fn) {
   if (!Fn)
     return INTEROP_RETURN(-1);
   const auto* FD = UnwrapToFunctionDecl(unwrap<clang::Decl>(Fn));
-  if (!FD)
+  if (!FD || !FD->hasAttrs())
     return INTEROP_RETURN(-1);
-  for (const auto* attr : FD->specific_attrs<OwnershipAttr>()) {
+  // The attributes looked up once: specific_attrs() looks them up for its
+  // begin and its end.
+  const AttrVec& Attrs = FD->getAttrs();
+  for (const auto* attr :
+       llvm::make_range(specific_attr_begin<OwnershipAttr>(Attrs),
+                        specific_attr_end<OwnershipAttr>(Attrs))) {
     if (attr->getOwnKind() != OwnershipAttr::Returns || attr->args().empty())
       continue;
     return INTEROP_RETURN(static_cast<int>(attr->args_begin()->getASTIndex()));
