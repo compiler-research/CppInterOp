@@ -1381,6 +1381,93 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, ErrorKinds_SizeOfThroughAForwardDeclaration) {
   EXPECT_TRUE(Cpp::SizeOf(Fwd).reason() == Cpp::UsageError::InvalidArgument);
 }
 
+// A class that depends on template parameters, such as the pattern of a
+// template, has no layout.
+TYPED_TEST(CPPINTEROP_TEST_MODE, ErrorKinds_SizeOfDependent) {
+  ERROR_KINDS_SETUP();
+  ASSERT_TRUE(
+      Cpp::Declare("template <class T> struct SD { T t; struct In { T i; }; };")
+          .ok());
+  Cpp::DeclRef Pattern = Cpp::GetTemplatedDecl(VALUE_OF(Cpp::GetNamed("SD")));
+  ASSERT_TRUE(Pattern);
+  EXPECT_TRUE(Cpp::SizeOf(Pattern).reason() ==
+              Cpp::UsageError::InvalidArgument);
+  // Nor does a class in it.
+  EXPECT_TRUE(Cpp::SizeOf(VALUE_OF(Cpp::GetNamed("In", Pattern))).reason() ==
+              Cpp::UsageError::InvalidArgument);
+  EXPECT_TRUE(Cpp::GetSizeOfType(Cpp::GetTypeFromScope(Pattern)).reason() ==
+              Cpp::UsageError::InvalidArgument);
+  // Nor a template parameter, which is no class.
+  Cpp::TypeRef T = Cpp::GetVariableType(VALUE_OF(Cpp::GetNamed("t", Pattern)));
+  ASSERT_TRUE(T);
+  EXPECT_TRUE(Cpp::GetSizeOfType(T).reason() ==
+              Cpp::UsageError::InvalidArgument);
+  // Nor does a type that is not deduced yet.
+  ASSERT_TRUE(Cpp::Declare("auto sd_undeduced();").ok());
+  Cpp::TypeRef Auto =
+      VALUE_OF(Cpp::GetFunctionReturnType(FunctionNamed("sd_undeduced")));
+  EXPECT_TRUE(Cpp::GetSizeOfType(Auto).reason() ==
+              Cpp::UsageError::InvalidArgument);
+  // Nor one that holds such a type.
+  ASSERT_TRUE(Cpp::Declare("auto* sd_undeduced_ptr();").ok());
+  Cpp::TypeRef AutoPtr =
+      VALUE_OF(Cpp::GetFunctionReturnType(FunctionNamed("sd_undeduced_ptr")));
+  EXPECT_TRUE(Cpp::GetSizeOfType(AutoPtr).reason() ==
+              Cpp::UsageError::InvalidArgument);
+  // A class template name as a placeholder is not deduced only where it
+  // depends on template parameters, as the type of a template parameter.
+  ASSERT_TRUE(Cpp::Declare("template <class T> struct SDC { constexpr SDC(T) "
+                           "{} }; template <SDC V> struct SDN { decltype(V) "
+                           "v; };")
+                  .ok());
+  Cpp::DeclRef SDN = Cpp::GetTemplatedDecl(VALUE_OF(Cpp::GetNamed("SDN")));
+  Cpp::TypeRef Ctad = Cpp::GetVariableType(VALUE_OF(Cpp::GetNamed("v", SDN)));
+  ASSERT_TRUE(Ctad);
+  EXPECT_TRUE(Cpp::GetSizeOfType(Ctad).reason() ==
+              Cpp::UsageError::InvalidArgument);
+  // Nor has such a class the layout that an offset comes from.
+  ASSERT_TRUE(Cpp::Declare("struct SDB {};"
+                           "template <class T> struct SDD : SDB { T t; };")
+                  .ok());
+  Cpp::DeclRef SDD = Cpp::GetTemplatedDecl(VALUE_OF(Cpp::GetNamed("SDD")));
+  EXPECT_TRUE(
+      Cpp::GetBaseClassOffset(SDD, VALUE_OF(Cpp::GetNamed("SDB"))).reason() ==
+      Cpp::UsageError::InvalidArgument);
+  // But a class is at offset 0 in itself, whatever its layout.
+  EXPECT_EQ(VALUE_OF(Cpp::GetBaseClassOffset(SDD, SDD)), 0);
+  EXPECT_TRUE(
+      Cpp::GetVariableOffset(VALUE_OF(Cpp::GetNamed("t", Pattern))).reason() ==
+      Cpp::UsageError::InvalidArgument);
+  // Nor has a static data member of a pattern an address, whose initializer
+  // depends on template parameters.
+  ASSERT_TRUE(Cpp::Declare("template <class T> struct SDS {"
+                           "  static inline int s = sizeof(T); };")
+                  .ok());
+  Cpp::DeclRef SDS = Cpp::GetTemplatedDecl(VALUE_OF(Cpp::GetNamed("SDS")));
+  EXPECT_TRUE(
+      Cpp::GetVariableOffset(VALUE_OF(Cpp::GetNamed("s", SDS))).reason() ==
+      Cpp::UsageError::InvalidArgument);
+}
+
+// A field of an anonymous union in an invalid class has no offset: the class
+// has no layout.
+TYPED_TEST(CPPINTEROP_TEST_MODE, ErrorKinds_OffsetInAnInvalidClass) {
+  ERROR_KINDS_SETUP();
+  // A silent input that fails is kept.
+  EXPECT_FALSE(Cpp::Declare("struct BadOuter { union { int a; }; nope b; };",
+                            /*silent=*/true)
+                   .ok());
+  auto Outer = Cpp::GetNamed("BadOuter");
+  ASSERT_TRUE(Outer.ok()) << Outer.message();
+  // valueOf takes an rvalue.
+  // NOLINTNEXTLINE(performance-move-const-arg)
+  auto A = Cpp::GetNamed("a", VALUE_OF(std::move(Outer)));
+  ASSERT_TRUE(A.ok()) << A.message();
+  // NOLINTNEXTLINE(performance-move-const-arg)
+  EXPECT_TRUE(Cpp::GetVariableOffset(VALUE_OF(std::move(A))).reason() ==
+              Cpp::UsageError::InvalidArgument);
+}
+
 TYPED_TEST(CPPINTEROP_TEST_MODE, ErrorKinds_Construct) {
   if (TestFixture::IsOutOfProcess())
     GTEST_SKIP() << "Construct uses memory of this process, which the executor "

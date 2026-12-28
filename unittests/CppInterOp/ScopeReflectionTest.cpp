@@ -590,6 +590,48 @@ MEASURED_TYPED_TEST(CPPINTEROP_TEST_MODE, ScopeReflection_SizeOf) {
   EXPECT_EQ(VALUE_OF(Cpp::SizeOf(Decls[7])), sizeof(B));
 }
 
+// A partial specialization and a class in it depend on template parameters,
+// as a pattern does; an explicit specialization, a class in it and a lambda
+// do not.
+TYPED_TEST(CPPINTEROP_TEST_MODE, ScopeReflection_SizeOfDependentShapes) {
+  std::vector<Decl*> Decls;
+  std::string code = R"(struct DB { int b; };
+                        template <class T> struct DP;
+                        template <class T> struct DP<T*> : DB {
+                          struct M { T m; }; T t; };
+                        template <> struct DP<int> : DB {
+                          struct M { int m; }; int i; };
+                        struct DN { struct In { int i; }; };
+                        inline auto DL = [](int) { return 1; };
+                       )";
+  GetAllTopLevelDecls(code, Decls);
+  Cpp::DeclRef Partial = Decls[2];
+  Cpp::DeclRef Explicit = Decls[3];
+  Cpp::DeclRef DN = Decls[4];
+  ASSERT_TRUE(Cpp::IsTemplateSpecialization(Explicit));
+  EXPECT_TRUE(Cpp::SizeOf(Partial).reason() ==
+              Cpp::UsageError::InvalidArgument);
+  EXPECT_TRUE(Cpp::SizeOf(VALUE_OF(Cpp::GetNamed("M", Partial))).reason() ==
+              Cpp::UsageError::InvalidArgument);
+  EXPECT_TRUE(Cpp::GetBaseClassOffset(Partial, Decls[0]).reason() ==
+              Cpp::UsageError::InvalidArgument);
+  EXPECT_TRUE(
+      Cpp::GetVariableOffset(VALUE_OF(Cpp::GetNamed("t", Partial))).reason() ==
+      Cpp::UsageError::InvalidArgument);
+  // Nor has a field of a class that does not, in one that does.
+  EXPECT_TRUE(
+      Cpp::GetVariableOffset(VALUE_OF(Cpp::GetNamed("b", Decls[0])), Partial)
+          .reason() == Cpp::UsageError::InvalidArgument);
+  EXPECT_EQ(VALUE_OF(Cpp::SizeOf(Explicit)), 2 * sizeof(int));
+  EXPECT_EQ(VALUE_OF(Cpp::SizeOf(VALUE_OF(Cpp::GetNamed("M", Explicit)))),
+            sizeof(int));
+  EXPECT_EQ(VALUE_OF(Cpp::GetBaseClassOffset(Explicit, Decls[0])), 0);
+  EXPECT_EQ(VALUE_OF(Cpp::SizeOf(VALUE_OF(Cpp::GetNamed("In", DN)))),
+            sizeof(int));
+  // A lambda at namespace scope does not depend on template parameters.
+  EXPECT_EQ(VALUE_OF(Cpp::GetSizeOfType(Cpp::GetVariableType(Decls[5]))), 1U);
+}
+
 // A built-in type has no parent that is not a scope, as any other type.
 TYPED_TEST(CPPINTEROP_TEST_MODE, ScopeReflection_GetTypeParentNotAScope) {
   TestFixture::CreateInterpreter();

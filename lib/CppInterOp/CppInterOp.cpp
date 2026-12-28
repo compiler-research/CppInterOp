@@ -1054,11 +1054,10 @@ static Error RequireDefinitionSlow(const RecordDecl* RD) {
 }
 
 LLVM_ATTRIBUTE_ALWAYS_INLINE static Result<size_t, Error>
-SizeOfImpl(ConstDeclRef DRef) {
-  if (!DRef)
-    return UsageError::InvalidArgument;
-  const auto* RD = dyn_cast<RecordDecl>(unwrap<Decl>(DRef));
-  if (!RD)
+SizeOfRecord(const RecordDecl* RD) {
+  // A class that depends on template parameters, such as the pattern of a
+  // class template, has no layout.
+  if (RD->isDependentType())
     return UsageError::InvalidArgument;
   if (Error E = RequireDefinition(RD))
     return E;
@@ -1067,6 +1066,16 @@ SizeOfImpl(ConstDeclRef DRef) {
   const ASTRecordLayout& Layout =
       Context.getASTRecordLayout(RD->getDefinition());
   return static_cast<size_t>(Layout.getSize().getQuantity());
+}
+
+LLVM_ATTRIBUTE_ALWAYS_INLINE static Result<size_t, Error>
+SizeOfImpl(ConstDeclRef DRef) {
+  if (!DRef)
+    return UsageError::InvalidArgument;
+  const auto* RD = dyn_cast<RecordDecl>(unwrap<Decl>(DRef));
+  if (!RD)
+    return UsageError::InvalidArgument;
+  return SizeOfRecord(RD);
 }
 
 Result<size_t, Error> SizeOf(ConstDeclRef DRef) {
@@ -1269,19 +1278,29 @@ Result<size_t, Error> GetSizeOfType(ConstTypeRef TyRef) {
   QualType QT = QualType::getFromOpaquePtr(TyRef.data);
   // Each QualType::operator-> is a call when LLVM has assertions.
   const clang::Type* Ty = QT.getTypePtr();
-  // A built-in type, the common case, is no class.
-  if (!Ty->isBuiltinType()) {
-    // A class, or an array of one, is instantiated or completed first, with
-    // its errors: an array has a layout only if its class has one.
-    if (const auto* TT = Ty->getBaseElementTypeUnsafe()->getAs<TagType>();
-        TT && isa<RecordDecl>(TT->getDecl())) {
-      Result<size_t, Error> Size = SizeOfImpl(TT->getDecl());
-      if (!Size || !Ty->isArrayType())
-        return INTEROP_RETURN(std::move(Size));
-    }
+  // A built-in type, the common case, has a layout unless it is dependent or
+  // a placeholder.
+  if (!Ty->isBuiltinType() || Ty->isDependentType() ||
+      Ty->isPlaceholderType()) {
+    // A type that depends on template parameters, or that holds a
+    // placeholder (auto, or a class template name) not deduced yet, has no
+    // layout, nor has a placeholder of an expression, such as of an overload
+    // set.
+    if (Ty->isDependentType() || Ty->isUndeducedType() ||
+        Ty->isPlaceholderType())
+      return INTEROP_RETURN(UsageError::InvalidArgument);
+    // A class, or a member class of one, or an array of either, is
+    // instantiated first, with its errors: an array has a layout only if its
+    // class has one.
+    if (const auto* TT = Ty->getBaseElementTypeUnsafe()->getAs<TagType>())
+      if (const auto* RD = dyn_cast<RecordDecl>(TT->getDecl())) {
+        Result<size_t, Error> Size = SizeOfRecord(RD);
+        if (!Size || !Ty->isArrayType())
+          return INTEROP_RETURN(std::move(Size));
+      }
   }
 
-  auto TI = getSema().getASTContext().getTypeInfo(Ty);
+  auto TI = getASTContext().getTypeInfo(Ty);
   size_t TypeSize = TI.Width;
   return INTEROP_RETURN(TypeSize / 8);
 }
@@ -2010,6 +2029,34 @@ static int64_t ComputeBaseOffset(ASTContext& Context,
   return NonVirtualOffset.getQuantity();
 }
 
+/// The offset of \p BCXXRD in \p DCXXRD, another class. Out of line, with
+/// the paths that it keeps on its stack, so that GetBaseClassOffset of the
+/// same class takes none of that.
+LLVM_ATTRIBUTE_NOINLINE static Result<int64_t, Error>
+BaseClassOffset(const CXXRecordDecl* DCXXRD, const CXXRecordDecl* BCXXRD,
+                const void* address) {
+  // A class that depends on template parameters has no layout.
+  if (DCXXRD->isDependentContext())
+    return UsageError::InvalidArgument;
+  if (Error E = RequireDefinition(DCXXRD))
+    return std::move(E);
+  compat::SynthesizingCodeRAII RAII(&getInterp());
+  CXXBasePaths Paths = MakeBasePaths();
+  // Not a base: there is no path to take the offset of.
+  if (!DCXXRD->isDerivedFrom(BCXXRD, Paths))
+    return UsageError::InvalidArgument;
+  // Several subobjects of that base, as in a diamond without virtual bases:
+  // there is no single offset.
+  ASTContext& Ctx = getSema().getASTContext();
+  // getCanonicalType(QualType) is static only from LLVM 22.
+  // NOLINTNEXTLINE(readability-static-accessed-through-instance)
+  if (Paths.isAmbiguous(Ctx.getCanonicalType(compat::GetTypeFromDecl(BCXXRD))))
+    return LookupError::Ambiguous;
+
+  // FIXME: We might want to cache these requests as they seem expensive.
+  return ComputeBaseOffset(Ctx, DCXXRD, Paths.front(), address);
+}
+
 Result<int64_t, Error> GetBaseClassOffset(ConstDeclRef derived,
                                           ConstDeclRef base,
                                           const void* address) {
@@ -2017,29 +2064,17 @@ Result<int64_t, Error> GetBaseClassOffset(ConstDeclRef derived,
   if (!derived || !base)
     return INTEROP_RETURN(UsageError::InvalidArgument);
   const auto* DCXXRD = dyn_cast<CXXRecordDecl>(unwrap<Decl>(derived));
+  // The same class, at offset 0 also if it depends on template parameters:
+  // the same handle, the common case, asks no more of the other handle.
+  if (derived == base && DCXXRD)
+    return INTEROP_RETURN(int64_t{0});
   const auto* BCXXRD = dyn_cast<CXXRecordDecl>(unwrap<Decl>(base));
   if (!DCXXRD || !BCXXRD)
     return INTEROP_RETURN(UsageError::InvalidArgument);
-  // The same class, possibly named by another of its declarations.
+  // Another of its declarations.
   if (DCXXRD->getCanonicalDecl() == BCXXRD->getCanonicalDecl())
     return INTEROP_RETURN(int64_t{0});
-  if (Error E = RequireDefinition(DCXXRD))
-    return INTEROP_RETURN(std::move(E));
-  compat::SynthesizingCodeRAII RAII(&getInterp());
-  CXXBasePaths Paths = MakeBasePaths();
-  // Not a base: there is no path to take the offset of.
-  if (!DCXXRD->isDerivedFrom(BCXXRD, Paths))
-    return INTEROP_RETURN(UsageError::InvalidArgument);
-  // Several subobjects of that base, as in a diamond without virtual bases:
-  // there is no single offset.
-  ASTContext& Ctx = getSema().getASTContext();
-  // getCanonicalType(QualType) is static only from LLVM 22.
-  // NOLINTNEXTLINE(readability-static-accessed-through-instance)
-  if (Paths.isAmbiguous(Ctx.getCanonicalType(compat::GetTypeFromDecl(BCXXRD))))
-    return INTEROP_RETURN(LookupError::Ambiguous);
-
-  // FIXME: We might want to cache these requests as they seem expensive.
-  return INTEROP_RETURN(ComputeBaseOffset(Ctx, DCXXRD, Paths.front(), address));
+  return INTEROP_RETURN(BaseClassOffset(DCXXRD, BCXXRD, address));
 }
 
 template <typename DeclType, typename HandleType>
@@ -4428,6 +4463,13 @@ static Result<intptr_t, Error>
 GetVariableOffset(compat::Interpreter& I, Decl* D, CXXRecordDecl* BaseCXXRD) {
   assert(D && (isa<FieldDecl, IndirectFieldDecl, VarDecl>(D)) &&
          "checked by caller");
+  // A member of what depends on template parameters, such as of the pattern
+  // of a class template, has no layout and no address: also a static data
+  // member, whose initializer can be value-dependent. Namespace scope never
+  // is.
+  const DeclContext* DC = D->getDeclContext();
+  if (!DC->isFileContext() && DC->isDependentContext())
+    return UsageError::InvalidArgument;
   // Compared with the canonical declarations of the classes below.
   if (BaseCXXRD)
     BaseCXXRD = BaseCXXRD->getCanonicalDecl();
@@ -4454,8 +4496,12 @@ GetVariableOffset(compat::Interpreter& I, Decl* D, CXXRecordDecl* BaseCXXRD) {
   }
 
   if (auto* FD = llvm::dyn_cast<FieldDecl>(D)) {
-    compat::SynthesizingCodeRAII RAII(&getInterp());
     clang::RecordDecl* FieldParentRecordDecl = FD->getParent();
+    // An invalid class has no layout (one that depends on template
+    // parameters is refused above).
+    if (FieldParentRecordDecl->isInvalidDecl())
+      return UsageError::InvalidArgument;
+    compat::SynthesizingCodeRAII RAII(&getInterp());
     intptr_t offset = C.toCharUnitsFromBits(C.getFieldOffset(FD)).getQuantity();
     while (FieldParentRecordDecl->isAnonymousStructOrUnion()) {
       clang::RecordDecl* anon = FieldParentRecordDecl;
@@ -4463,6 +4509,9 @@ GetVariableOffset(compat::Interpreter& I, Decl* D, CXXRecordDecl* BaseCXXRD) {
       // An anonymous union at namespace scope is a variable, not a field:
       // its members are found as such (IndirectFieldDecl).
       if (!FieldParentRecordDecl)
+        return UsageError::InvalidArgument;
+      // Nor has an invalid class that holds the anonymous one a layout.
+      if (FieldParentRecordDecl->isInvalidDecl())
         return UsageError::InvalidArgument;
       for (auto F = FieldParentRecordDecl->field_begin();
            F != FieldParentRecordDecl->field_end(); ++F) {
@@ -4479,6 +4528,9 @@ GetVariableOffset(compat::Interpreter& I, Decl* D, CXXRecordDecl* BaseCXXRD) {
     if (BaseCXXRD && BaseCXXRD != FieldParentRecordDecl->getCanonicalDecl()) {
       // FD belongs to some class C, and BaseCXXRD must derive from C: the
       // offset of the C subobject in it is added, along the one path there.
+      // A parent that depends on template parameters has no layout either.
+      if (BaseCXXRD->isDependentContext())
+        return UsageError::InvalidArgument;
       const auto* FieldClass = dyn_cast<CXXRecordDecl>(FieldParentRecordDecl);
       const CXXRecordDecl* Derived = GetCXXRecordDefinition(BaseCXXRD);
       if (!FieldClass || !Derived)

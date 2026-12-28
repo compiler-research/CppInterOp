@@ -982,6 +982,15 @@ MEASURED_TYPED_TEST(CPPINTEROP_TEST_MODE, TypeReflection_IsSameType) {
                               Cpp::GetVariableType(Decls[6])));
 }
 
+// The placeholder type of an expression, such as of an overload set, has no
+// size.
+TYPED_TEST(CPPINTEROP_TEST_MODE, TypeReflection_GetSizeOfPlaceholderType) {
+  TestFixture::CreateInterpreter();
+  ASTContext& C = Interp->getCI()->getASTContext();
+  EXPECT_TRUE(Cpp::GetSizeOfType(C.OverloadTy.getAsOpaquePtr()).reason() ==
+              Cpp::UsageError::InvalidArgument);
+}
+
 // Nothing derives from what is no class: the derived class is not even
 // instantiated to find out.
 TYPED_TEST(CPPINTEROP_TEST_MODE, TypeReflection_IsTypeDerivedFromNoClass) {

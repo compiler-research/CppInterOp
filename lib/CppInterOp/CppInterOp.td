@@ -357,8 +357,8 @@ def SizeOf : CppInterOpAPI {
   let Doc = [{Gets the size in bytes of the class \c DRef.}];
   let Errors = [
     Returns<UsageError, "Incomplete if it has no definition; InvalidArgument "
-                        "if DRef is not a class, or its definition is "
-                        "invalid">,
+                        "if DRef is not a class, or one that depends on "
+                        "template parameters, or its definition is invalid">,
     Returns<InstantiationError, "if it is a specialization, or a member "
                                 "class of one, that does not compile">,
     Returns<SystemError, "for a failure that has no kind of its own">];
@@ -869,8 +869,11 @@ def Demangle : CppInterOpAPI {
 def GetSizeOfType : CppInterOpAPI {
   let Doc = [{\returns the size in bytes of the type.}];
   let Errors = [
-    Returns<UsageError, "InvalidArgument for a null type; for a class or an "
-                        "array of one, as SizeOf">,
+    Returns<UsageError, "InvalidArgument for a null type, or one that depends "
+                        "on template parameters, is not deduced, or is the "
+                        "placeholder type of an expression, such as of an "
+                        "overload set; for a class or an array of one, as "
+                        "SizeOf">,
     Returns<InstantiationError, "for a class or an array of one, as SizeOf">,
     Returns<SystemError, "for a failure that has no kind of its own">];
 
@@ -1169,9 +1172,9 @@ the complete object's dynamic type is unknown to the interpreter.
 \returns the offset, 0 if derived and base are the same class.}];
   let Errors = [
     Returns<UsageError, "InvalidArgument if either is null or not a class, "
-                        "base is not a base of derived, or the definition "
-                        "of derived is invalid; Incomplete if derived has no "
-                        "definition">,
+                        "base is not a base of derived, derived depends on "
+                        "template parameters or its definition is invalid; "
+                        "Incomplete if derived has no definition">,
     Returns<LookupError, "Ambiguous if derived has several subobjects of base "
                          "(a non-virtual diamond)">,
     Returns<InstantiationError, "of derived, a class template specialization "
@@ -1480,10 +1483,11 @@ class.}];
     Returns<UsageError, "InvalidArgument if var is not a variable, or for a "
                         "field, parent is not a class (or a typedef of one) "
                         "or does not derive from the class of the field, or "
-                        "var is a field of an anonymous union that is a "
-                        "variable; Unsupported if the path from parent to "
-                        "that class goes through a virtual base, whose "
-                        "offset depends on the object">,
+                        "parent or that class depends on template parameters "
+                        "or is invalid, or var is a field of an anonymous "
+                        "union that is a variable; Unsupported if the path "
+                        "from parent to that class goes through a virtual "
+                        "base, whose offset depends on the object">,
     Returns<LookupError, "Ambiguous if parent has several subobjects of the "
                          "class of the field, as GetBaseClassOffset">,
     Returns<SystemError, "for a failure that the JIT does not describe">];

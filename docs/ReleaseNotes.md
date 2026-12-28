@@ -203,6 +203,10 @@ changes that a caller sees:
   and finds nothing in a `parent` that is not a scope.
 - `GetType` refuses a `parent` that is not a scope also for the name of a
   built-in type.
+- `SizeOf` and `GetSizeOfType` refuse a type that depends on template
+  parameters, such as the pattern of a class template, or that is not
+  deduced, which has no size; `GetBaseClassOffset` and `GetVariableOffset`
+  of a field refuse such a class, which has no layout.
 
 ## Introspection
 
