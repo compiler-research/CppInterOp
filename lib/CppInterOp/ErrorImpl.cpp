@@ -49,6 +49,7 @@
 #include "llvm/Support/Allocator.h"
 #include "llvm/Support/AllocatorBase.h"
 #include "llvm/Support/Casting.h"
+#include "llvm/Support/Compiler.h"
 #include "llvm/Support/Error.h"
 #include "llvm/Support/ErrorHandling.h"
 #include "llvm/Support/raw_ostream.h"
@@ -423,6 +424,15 @@ static void printLinkErrors(std::vector<StoredLinkError>& Links) {
   }
 }
 
+/// Prints the messages of what failed to materialize that no call takes, as
+/// printLinkErrors() does.
+static void printUnmaterialized(const std::vector<std::string>& Messages) {
+  for (const std::string& Msg : Messages) {
+    const std::string Line = "JIT session error: " + Msg + "\n";
+    std::fwrite(Line.data(), 1, Line.size(), stderr);
+  }
+}
+
 LLVMErrorCapture* LLVMErrorCapture::of(LLVMErrorCapture* C,
                                        const InterpreterInfo& Info) {
   // Mostly the first: a capture nests in one of another interpreter only if
@@ -432,20 +442,29 @@ LLVMErrorCapture* LLVMErrorCapture::of(LLVMErrorCapture* C,
   return C;
 }
 
+/// Prints what \p Chain keeps, not known to be of the call that takes \p Lock:
+/// moved out under the lock, printed after it. Out of line, as mostly nothing
+/// is kept: the common path of a capture of Links makes no vectors.
+LLVM_ATTRIBUTE_NOINLINE static void
+printKept(CaptureChain& Chain, std::unique_lock<CaptureChain::SpinLock>& Lock) {
+  std::vector<StoredLinkError> Links;
+  std::vector<std::string> Materializations;
+  Links.swap(Chain.Pending);
+  Materializations.swap(Chain.Unmaterialized);
+  Lock.unlock();
+  printLinkErrors(Links);
+  printUnmaterialized(Materializations);
+}
+
 void LLVMErrorCapture::startLinking() {
   CaptureChain& Chain = *II.Captures;
-  std::vector<StoredLinkError> Stray;
-  {
-    const std::scoped_lock<CaptureChain::SpinLock> Lock(Chain.Guard);
-    // Something is kept only while a call that links runs, so only if this
-    // one nests in or overlaps such a call (in another thread's turn).
-    // Reported before this call began, so not of this call, and the other
-    // call can no longer tell its own from this call's.
-    if (Chain.Linking++ != 0)
-      Stray.swap(Chain.Pending);
-  }
-  if (!Stray.empty())
-    printLinkErrors(Stray);
+  std::unique_lock<CaptureChain::SpinLock> Lock(Chain.Guard);
+  // Something is kept only while a call that links runs, so only if this
+  // one nests in or overlaps such a call (in another thread's turn).
+  // Reported before this call began, so not of this call, and the other
+  // call can no longer tell its own from this call's.
+  if (Chain.Linking++ != 0 && Chain.keepsAny())
+    printKept(Chain, Lock);
 }
 
 CaptureConsumer::~CaptureConsumer() {
@@ -455,14 +474,6 @@ CaptureConsumer::~CaptureConsumer() {
 }
 
 void LLVMErrorCapture::finish() {
-  CaptureChain& Chain = *II.Captures;
-  std::vector<StoredLinkError> Unreported;
-  if (Linking) {
-    const std::scoped_lock<CaptureChain::SpinLock> Lock(Chain.Guard);
-    // An enclosing call that links may still take them.
-    if (--Chain.Linking == 0)
-      Unreported.swap(Chain.Pending);
-  }
   if (Diags.empty()) {
     // Nothing to hand on.
   } else if (LLVMErrorCapture* Enclosing = of(Prev, II)) {
@@ -479,8 +490,15 @@ void LLVMErrorCapture::finish() {
       Engine.Report(D.Stored);
     Consumer->Replaying = false;
   }
-  if (!Unreported.empty())
-    printLinkErrors(Unreported);
+  // Last: what the session kept is printed after what Clang reported.
+  if (Linking) {
+    CaptureChain& Chain = *II.Captures;
+    std::unique_lock<CaptureChain::SpinLock> Lock(Chain.Guard);
+    // An enclosing call that links may still take them. Mostly there are
+    // none.
+    if (--Chain.Linking == 0 && Chain.keepsAny())
+      printKept(Chain, Lock);
+  }
 }
 
 bool LLVMErrorCapture::hasErrorDiagsSlow() const {
@@ -611,6 +629,12 @@ Error LLVMErrorCapture::take(llvm::Error E) {
   StoredLinkError Own = std::move(*L);
   Reported.erase(L);
   printLinkErrors(Reported);
+  {
+    // What failed to materialize follows from it: for want of a missing
+    // symbol, or as the module of a duplicate definition does not link.
+    const std::scoped_lock<CaptureChain::SpinLock> Lock(II.Captures->Guard);
+    II.Captures->Unmaterialized.clear();
+  }
   // The warnings of the code that compiled stay, to be reported.
   return MakeLinkError(std::move(Own));
 }
@@ -724,20 +748,30 @@ void InstallSessionReporter(InterpreterInfo& II) {
            II.Interpreter->getCI()->getTarget().getUserLabelPrefix())](
           llvm::Error E) {
         std::vector<StoredLinkError> Missing;
-        E = llvm::handleErrors(std::move(E),
-                               [&](const llvm::orc::SymbolsNotFound& N) {
-                                 Missing.push_back(undefinedSymbols(N, Prefix));
-                               });
-        if (!Missing.empty()) {
+        std::vector<std::string> Unmaterialized;
+        E = llvm::handleErrors(
+            std::move(E),
+            [&](const llvm::orc::SymbolsNotFound& N) {
+              Missing.push_back(undefinedSymbols(N, Prefix));
+            },
+            // Kept until it is known whether a missing symbol is the error.
+            [&](const llvm::orc::FailedToMaterialize& F) {
+              Unmaterialized.push_back(F.message());
+            });
+        if (!Missing.empty() || !Unmaterialized.empty()) {
           const std::scoped_lock<CaptureChain::SpinLock> Lock(Chain->Guard);
           if (Chain->Linking) {
             for (StoredLinkError& L : Missing)
               mergeLinkError(Chain->Pending, std::move(L));
             Missing.clear();
+            std::move(Unmaterialized.begin(), Unmaterialized.end(),
+                      std::back_inserter(Chain->Unmaterialized));
+            Unmaterialized.clear();
           }
         }
         // What no call may take is printed, as ORC's own reporter does.
         printLinkErrors(Missing);
+        printUnmaterialized(Unmaterialized);
         if (E) {
           // The text of logAllUnhandledErrors, in one write.
           const std::string Line =

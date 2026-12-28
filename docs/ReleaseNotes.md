@@ -108,9 +108,8 @@ functions.
 an object, `Box::AdoptObject(obj, nullptr, type)`.
 
 Errors are no longer printed, except what Clang reports during
-`BestOverloadFunctionMatch`, what ORC reports as failing to materialize for
-want of a missing symbol, what cling prints of what does not link, the errors
-of `cppinterop_Evaluate`, `cppinterop_LoadLibrary`,
+`BestOverloadFunctionMatch`, what cling prints of what does not link, the
+errors of `cppinterop_Evaluate`, `cppinterop_LoadLibrary`,
 `cppinterop_CreateInterpreter` and `cppinterop_Declare`, which return none, a
 symbol that `CreateInterpreter` fails to define in the JIT, and, once per
 process, what the first lookup of an address finds wrong in earlier input when

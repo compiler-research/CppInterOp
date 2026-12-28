@@ -1487,11 +1487,9 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, ErrorKinds_AddressOfDeferredVariable) {
   Cpp::DeclRef Spec = VALUE_OF(Cpp::InstantiateTemplate(
       VALUE_OF(Cpp::GetNamed("D")), {Cpp::TemplateArgInfo(Int)}));
   ASSERT_TRUE(Cpp::IsComplete(Spec));
-  // ORC prints what fails to materialize for want of the missing symbol:
-  // captured, as MSBuild takes such a line for an error of the step.
   testing::internal::CaptureStderr();
   auto Var = Cpp::GetVariableOffset(VALUE_OF(Cpp::GetNamed("v", Spec)));
-  testing::internal::GetCapturedStderr();
+  EXPECT_EQ(testing::internal::GetCapturedStderr(), "");
   const auto* E = Var.getAs<Cpp::LinkError>();
   ASSERT_TRUE(E) << Var.message();
   ASSERT_EQ(E->Symbols.size(), 1U);

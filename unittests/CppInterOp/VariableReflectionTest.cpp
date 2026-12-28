@@ -346,8 +346,7 @@ CODE
 
 #ifndef CPPINTEROP_USE_CLING
 // A deferred definition that needs a missing symbol fails to emit. The lookup
-// returns the error and prints none of CppInterOp's messages (the JIT session
-// still prints what fails to materialize). A variable looked up next is found,
+// returns the error and prints nothing. A variable looked up next is found,
 // although the JIT still fails to run the initializers of the failed input.
 TYPED_TEST(CPPINTEROP_TEST_MODE,
            VariableReflection_GetVariableOffset_Unlinked) {
@@ -385,9 +384,7 @@ TYPED_TEST(CPPINTEROP_TEST_MODE,
   testing::internal::CaptureStderr();
   Cpp::Result<intptr_t, Cpp::Error> Address =
       Cpp::GetVariableOffset(VALUE_OF(Cpp::GetNamed("v", Spec)));
-  std::string Err = testing::internal::GetCapturedStderr();
-  EXPECT_EQ(Err.find("Failed to GetVariableOffset"), std::string::npos) << Err;
-  EXPECT_EQ(Err.find("[ForceCodeGen]"), std::string::npos) << Err;
+  EXPECT_EQ(testing::internal::GetCapturedStderr(), "");
   EXPECT_TRUE(Address.getAs<Cpp::LinkError>()) << Address.message();
   EXPECT_NE(Address.message().find("deferred_missing"), std::string::npos)
       << Address.message();

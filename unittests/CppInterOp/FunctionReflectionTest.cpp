@@ -3888,9 +3888,7 @@ MEASURED_TYPED_TEST(CPPINTEROP_TEST_MODE, FunctionReflection_IsStaticMethod) {
 #ifndef CPPINTEROP_USE_CLING
 // Emitting the function template's specialization also emits an inline
 // variable whose initializer needs a missing symbol; a template keeps both
-// deferred until the lookup. The lookup returns the error and prints none of
-// CppInterOp's messages (the JIT session still prints what fails to
-// materialize).
+// deferred until the lookup. The lookup returns the error and prints nothing.
 TYPED_TEST(CPPINTEROP_TEST_MODE,
            FunctionReflection_GetFunctionAddress_Unlinked) {
 #ifdef _WIN32
@@ -3922,11 +3920,11 @@ TYPED_TEST(CPPINTEROP_TEST_MODE,
   ASSERT_TRUE(Fn);
   testing::internal::CaptureStderr();
   Cpp::Result<void*, Cpp::Error> Address = Cpp::GetFunctionAddress(Fn);
-  std::string Err = testing::internal::GetCapturedStderr();
-  EXPECT_EQ(Err.find("Failed to GetFunctionAddress"), std::string::npos) << Err;
-  EXPECT_EQ(Err.find("[ForceCodeGen]"), std::string::npos) << Err;
+  const std::string Err = testing::internal::GetCapturedStderr();
   EXPECT_FALSE(Address.ok());
-#ifndef __EMSCRIPTEN__ // whose JIT reports a link failure as a SystemError
+#ifndef __EMSCRIPTEN__ // whose JIT reports a link failure as a SystemError,
+                       // and whose loader prints the module it cannot load
+  EXPECT_EQ(Err, "");
   EXPECT_TRUE(Address.getAs<Cpp::LinkError>()) << Address.message();
   EXPECT_NE(Address.message().find("deferred_missing"), std::string::npos)
       << Address.message();

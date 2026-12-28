@@ -90,7 +90,7 @@ struct CaptureChain {
   /// a DeleteInterpreter that sees zero sees every capture done with the
   /// interpreter. Atomic, so that two calls that take turns lose no change.
   std::atomic<unsigned> Active{0};
-  /// Guards Linking and Pending.
+  /// Guards Linking, Pending and Unmaterialized.
   SpinLock Guard;
   /// How many captures of calls that link are active, of any thread.
   unsigned Linking = 0;
@@ -100,6 +100,16 @@ struct CaptureChain {
   /// one is active (nested in it, or in another thread's turn), is not known
   /// to be theirs, and is printed.
   std::vector<StoredLinkError> Pending;
+  /// What the session reported as failing to materialize while a call that
+  /// links was active. A symbol that another one needs and that is missing
+  /// makes it fail: when the call returns the LinkError of the missing one,
+  /// these follow from it and are dropped; else they are printed as Pending.
+  std::vector<std::string> Unmaterialized;
+
+  /// Whether the session kept anything. Under Guard.
+  [[nodiscard]] bool keepsAny() const {
+    return !Pending.empty() || !Unmaterialized.empty();
+  }
 };
 
 struct InterpreterInfo {
