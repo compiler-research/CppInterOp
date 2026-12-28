@@ -93,6 +93,22 @@ def F : CppInterOpAPI {
 }
 #endif
 
+#ifdef API_IN_A_CONTAINER
+def F : CppInterOpAPI {
+  let ReturnType = "std::vector<Result<int, Error>>";
+  let Errors = [Returns<LookupError>, Returns<SystemError>];
+  let NoCWrapper = true;
+}
+#endif
+
+#ifdef API_UNBALANCED
+def F : CppInterOpAPI {
+  let ReturnType = "Result<int>, Error>";
+  let Errors = [Returns<LookupError>];
+  let NoCWrapper = true;
+}
+#endif
+
 #ifdef API_RESULT_C_WRAPPER
 def F : CppInterOpAPI {
   let ReturnType = "Result<int>";

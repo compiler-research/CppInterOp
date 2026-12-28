@@ -43,18 +43,29 @@ add_tblgen_test(ErrorNoSystem api
   "F returns a Result<T, Error>: list SystemError" API API_ERROR_NO_SYSTEM)
 add_tblgen_test(ReasonSystem api
   "F returns a Result<T>, which holds no SystemError" API API_REASON_SYSTEM)
+add_tblgen_test(InAContainer api
+  "F: spell the ReturnType Result<\\.\\.\\.>, unqualified" API API_IN_A_CONTAINER)
+add_tblgen_test(Unbalanced api "F returns a type whose <> do not match" API
+  API_UNBALANCED)
 add_tblgen_test(ResultCWrapper api
   "ErrorRules\\.td.*error: F returns a Result: set NoCWrapper = true"
   API API_RESULT_C_WRAPPER)
-# A test that runs the generator on \p td, in this directory, and passes
-# when tblgen accepts it and writes the regular expression \p match
-# (Generates.cmake). A regular expression has no ';', which would make it a
-# list of two.
+# A test that runs the generator on \p td, in this directory, with the
+# DEFINES, and passes when tblgen accepts it and writes the regular
+# expression \p match, and not NO_MATCH (Generates.cmake). A regular
+# expression has no ';', which would make it a list of two.
 function(add_tblgen_output_test name gen td match)
+  cmake_parse_arguments(_t "" "NO_MATCH" "DEFINES" ${ARGN})
+  string(REPLACE ";" "|" _defines "${_t_DEFINES}")
+  set(_no_match)
+  if(DEFINED _t_NO_MATCH)
+    set(_no_match "-DNO_MATCH=${_t_NO_MATCH}")
+  endif()
   add_test(NAME tblgen-${name}
     COMMAND ${CMAKE_COMMAND} -DTBLGEN=$<TARGET_FILE:cppinterop-tblgen>
-      -DINCLUDE=${CMAKE_CURRENT_SOURCE_DIR}/../../lib/CppInterOp -DGEN=${gen}
-      -DTD=${CMAKE_CURRENT_SOURCE_DIR}/${td} "-DMATCH=${match}"
+      -DINCLUDE=${CMAKE_CURRENT_SOURCE_DIR}/../../lib/CppInterOp
+      -DDEFINES=${_defines} -DGEN=${gen}
+      -DTD=${CMAKE_CURRENT_SOURCE_DIR}/${td} "-DMATCH=${match}" ${_no_match}
       -P ${CMAKE_CURRENT_SOURCE_DIR}/Generates.cmake)
 endfunction()
 
@@ -69,6 +80,18 @@ add_tblgen_output_test(OverloadsOfAHandle api Overloads.td
 # The '.' after "handle" stands for the ';' that joins the two Whens.
 add_tblgen_output_test(OverloadsWhen error-docs Overloads.td
   "- ``ProbeOverload``: InvalidArgument for a null handle. InvalidArgument for a null\n")
+
+# The \returns of a function that returns a Result, generated unless its Doc
+# has one.
+add_tblgen_output_test(Returns decl Returns.td
+  "returns the Probe, or the error. see Errors")
+add_tblgen_output_test(ReturnsVoid decl Returns.td
+  "returns success, or why not. see Errors" DEFINES RESULT_VOID)
+add_tblgen_output_test(ReturnsReason decl Returns.td
+  "returns the Probe, or the reason there is none. see Errors"
+  DEFINES REASON_ONLY)
+add_tblgen_output_test(ReturnsHandwritten decl Returns.td "@return the probe"
+  NO_MATCH "the Probe, or the error" DEFINES HANDWRITTEN)
 
 add_tblgen_test(ExampleForm error-docs
   "example 'ErrorTest\\.cpp' is not File:marker" EXAMPLE_FORM)
