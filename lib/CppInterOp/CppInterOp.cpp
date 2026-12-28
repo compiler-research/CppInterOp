@@ -1636,6 +1636,22 @@ clang::NamedDecl* LookupUnqualified(clang::Sema& S,
 }
 } // namespace
 
+/// Sets \p Within to the scope that \p parent names, or to null for the
+/// global scope. False for a parent that is not a scope, such as a
+/// variable: searching the global scope instead would find what the caller
+/// did not ask for.
+static bool LookupScopeOf(ConstDeclRef parent, clang::DeclContext*& Within) {
+  Within = nullptr;
+  if (!parent)
+    return true;
+  // The lookups build their tables lazily, logically const.
+  // NOLINTNEXTLINE(cppcoreguidelines-pro-type-const-cast)
+  auto* D = const_cast<clang::Decl*>(
+      GetUnderlyingScopeImpl(unwrap<clang::Decl>(parent)));
+  Within = llvm::dyn_cast<clang::DeclContext>(D);
+  return Within != nullptr;
+}
+
 /// Why \p RD, which has no valid definition after GetCXXRecordDefinition,
 /// cannot be looked into: its definition is invalid, or it has none.
 static UsageError NoValidDefinition(const CXXRecordDecl* RD) {
@@ -1643,11 +1659,10 @@ static UsageError NoValidDefinition(const CXXRecordDecl* RD) {
                              : UsageError::Incomplete;
 }
 
-static Result<DeclRef> GetNamedImpl(const std::string& name,
-                                    ConstDeclRef parent) {
-  // Lookup finds nothing by an empty name: do not complete the parent.
-  if (name.empty())
-    return LookupError::NotFound;
+/// GetNamed of \p name, not empty, in \p Within, the global scope if null.
+static Result<DeclRef> GetNamedIn(const std::string& name,
+                                  clang::DeclContext* Within) {
+  assert(!name.empty() && "the callers refuse an empty name first");
   const auto Found = [](NamedDecl* ND) {
     return Result<DeclRef>(ND->getCanonicalDecl());
   };
@@ -1659,17 +1674,6 @@ static Result<DeclRef> GetNamedImpl(const std::string& name,
     return Result<DeclRef>(ND ? LookupError::Overloaded
                               : LookupError::NotFound);
   };
-  clang::DeclContext* Within = nullptr;
-  if (parent) {
-    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-const-cast)
-    auto* D = const_cast<clang::Decl*>(
-        GetUnderlyingScopeImpl(unwrap<clang::Decl>(parent)));
-    Within = llvm::dyn_cast_or_null<clang::DeclContext>(D);
-    // Not a scope, such as a variable: searching the global scope instead
-    // would find what the caller did not ask for.
-    if (!Within)
-      return UsageError::InvalidArgument;
-  }
   compat::SynthesizingCodeRAII RAII(&getInterp());
   if (Within)
     Within->getPrimaryContext()->buildLookup();
@@ -1723,6 +1727,17 @@ static Result<DeclRef> GetNamedImpl(const std::string& name,
   return NotSingle(ND);
 }
 
+static Result<DeclRef> GetNamedImpl(const std::string& name,
+                                    ConstDeclRef parent) {
+  // Lookup finds nothing by an empty name: do not complete the parent.
+  if (name.empty())
+    return Result<DeclRef>(LookupError::NotFound);
+  clang::DeclContext* Within;
+  if (!LookupScopeOf(parent, Within))
+    return Result<DeclRef>(UsageError::InvalidArgument);
+  return GetNamedIn(name, Within);
+}
+
 Result<DeclRef> GetNamed(const std::string& name,
                          ConstDeclRef parent /*= nullptr*/) {
   INTEROP_TRACE(name, parent);
@@ -1734,24 +1749,18 @@ bool IsVisibleName(const std::string& name, ConstDeclRef parent /*= nullptr*/) {
   // Lookup finds nothing by an empty name: do not complete the parent.
   if (name.empty())
     return INTEROP_RETURN(false);
-  clang::DeclContext* Within = nullptr;
-  if (parent) {
-    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-const-cast)
-    auto* D = const_cast<clang::Decl*>(
-        GetUnderlyingScopeImpl(unwrap<clang::Decl>(parent)));
-    Within = llvm::dyn_cast<clang::DeclContext>(D);
-    // Nothing is visible from a parent that is not a scope.
+  clang::DeclContext* Within;
+  // Nothing is visible from a parent that is not a scope.
+  if (!LookupScopeOf(parent, Within))
+    return INTEROP_RETURN(false);
+  // Lookup in a class or an enumeration needs its definition. Complete
+  // the class, instantiating it if needed, as GetNamed does. Why one has
+  // no valid definition is not reported: nothing is visible from it.
+  if (auto* TD = llvm::dyn_cast_or_null<clang::TagDecl>(Within)) {
+    Within = llvm::dyn_cast_or_null<clang::DeclContext>(
+        ForceDefinition(TD).value_or(nullptr));
     if (!Within)
       return INTEROP_RETURN(false);
-    // Lookup in a class or an enumeration needs its definition. Complete
-    // the class, instantiating it if needed, as GetNamed does. Why one has
-    // no valid definition is not reported: nothing is visible from it.
-    if (llvm::isa<clang::TagDecl>(D)) {
-      Within = llvm::dyn_cast_or_null<clang::DeclContext>(
-          ForceDefinition(D).value_or(nullptr));
-      if (!Within)
-        return INTEROP_RETURN(false);
-    }
   }
   compat::SynthesizingCodeRAII RAII(&getInterp());
   if (Within)
@@ -4286,14 +4295,10 @@ void GetEnumConstantDatamembers(ConstDeclRef DRef,
 
 Result<DeclRef> LookupDatamember(const std::string& name, ConstDeclRef parent) {
   INTEROP_TRACE(name, parent);
-  const clang::DeclContext* Within = nullptr;
-  if (parent) {
-    Within = llvm::dyn_cast_or_null<clang::DeclContext>(
-        GetUnderlyingScopeImpl(unwrap<clang::Decl>(parent)));
-    // As for GetNamed: not a scope, such as a variable.
-    if (!Within)
-      return INTEROP_RETURN(UsageError::InvalidArgument);
-  }
+  clang::DeclContext* Within;
+  // As for GetNamed: not a scope, such as a variable.
+  if (!LookupScopeOf(parent, Within))
+    return INTEROP_RETURN(UsageError::InvalidArgument);
 
   compat::SynthesizingCodeRAII RAII(&getInterp());
   Sema& S = getSema();
