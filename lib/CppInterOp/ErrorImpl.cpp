@@ -54,6 +54,7 @@
 #include "llvm/Support/raw_ostream.h"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cassert>
 #include <cstdint>
@@ -296,6 +297,27 @@ static DiagnosticSeverity MapClangSeverity(clang::DiagnosticsEngine::Level L) {
   llvm_unreachable("a Level without a case"); // LCOV_EXCL_LINE
 }
 
+namespace {
+/// A raw_string_ostream whose writes go through a buffer on the stack, which
+/// it flushes into the string: unbuffered, as raw_string_ostream is, each
+/// write appends to the string, and a buffer that SetBuffered() makes is
+/// allocated for each stream.
+class StackBufferedStringStream : public llvm::raw_string_ostream {
+  std::array<char, 512> Buffer;
+
+public:
+  explicit StackBufferedStringStream(std::string& S) : raw_string_ostream(S) {
+    SetBuffer(Buffer.data(), Buffer.size());
+  }
+  StackBufferedStringStream(const StackBufferedStringStream&) = delete;
+  StackBufferedStringStream&
+  operator=(const StackBufferedStringStream&) = delete;
+  StackBufferedStringStream(StackBufferedStringStream&&) = delete;
+  StackBufferedStringStream& operator=(StackBufferedStringStream&&) = delete;
+  ~StackBufferedStringStream() override { flush(); }
+};
+} // namespace
+
 static DiagnosticText Render(const clang::StoredDiagnostic& D,
                              const clang::CompilerInstance& CI) {
   DiagnosticText T;
@@ -311,7 +333,9 @@ static DiagnosticText Render(const clang::StoredDiagnostic& D,
       T.Column = PLoc.getColumn();
     }
   }
-  llvm::raw_string_ostream OS(T.Rendered);
+  // The printer writes a few characters at a time: through a buffer on the
+  // stack, not into a string that grows with each write.
+  StackBufferedStringStream OS(T.Rendered);
   // The text of an error is not for a terminal.
   clang::DiagnosticOptions Opts = CI.getDiagnostics().getDiagnosticOptions();
 #if CLANG_VERSION_MAJOR >= 23
