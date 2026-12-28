@@ -982,6 +982,22 @@ MEASURED_TYPED_TEST(CPPINTEROP_TEST_MODE, TypeReflection_IsSameType) {
                               Cpp::GetVariableType(Decls[6])));
 }
 
+// Nothing derives from what is no class: the derived class is not even
+// instantiated to find out.
+TYPED_TEST(CPPINTEROP_TEST_MODE, TypeReflection_IsTypeDerivedFromNoClass) {
+  TestFixture::CreateInterpreter();
+  ASSERT_TRUE(Cpp::Declare("template <class T> struct NC { T t; };"
+                           "NC<int>* nc_ptr;")
+                  .ok());
+  Cpp::TypeRef Spec = Cpp::GetPointeeType(
+      Cpp::GetVariableType(VALUE_OF(Cpp::GetNamed("nc_ptr"))));
+  Cpp::TypeRef Int = VALUE_OF(Cpp::GetType("int"));
+  EXPECT_FALSE(Cpp::IsTypeDerivedFrom(Spec, Int));
+  const auto* RD = QualType::getFromOpaquePtr(Spec.data)->getAsCXXRecordDecl();
+  ASSERT_TRUE(RD);
+  EXPECT_FALSE(RD->hasDefinition());
+}
+
 // A null type is of no kind and has no related type.
 MEASURED_TYPED_TEST(CPPINTEROP_TEST_MODE, TypeReflection_NullType) {
   TestFixture::CreateInterpreter();

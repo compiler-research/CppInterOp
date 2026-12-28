@@ -181,6 +181,9 @@ changes that a caller sees:
 - `DetectSystemCompilerIncludePaths` returns a `Result<void, Error>`, and a
   `SystemError` when the compiler reports no include paths;
   `UsageError::Unsupported` on Windows and under Emscripten.
+- `IsTypeDerivedFrom` instantiates a member class of a class template
+  specialization as `SizeOf` does, with clang-repl keeping its first error,
+  and refuses a base that is not a class before it instantiates anything.
 
 ## Introspection
 

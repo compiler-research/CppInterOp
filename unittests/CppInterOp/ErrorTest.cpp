@@ -2069,6 +2069,31 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, ErrorKinds_MemberClassQueries) {
   EXPECT_TRUE(Cpp::SizeOf(In).ok());
 }
 
+// As above, when IsTypeDerivedFrom instantiates the member class first.
+TYPED_TEST(CPPINTEROP_TEST_MODE,
+           ErrorKinds_DerivedFromKeepsInstantiationError) {
+  ERROR_KINDS_SETUP();
+  ASSERT_TRUE(Cpp::Declare("struct DB {};"
+                           "template <class T> struct DO {"
+                           "  struct In { typename T::nope x; }; };"
+                           "DO<int>::In* di;")
+                  .ok());
+  Cpp::DeclRef In = Cpp::GetScopeFromType(
+      Cpp::GetPointeeType(Cpp::GetVariableType(VALUE_OF(Cpp::GetNamed("di")))));
+  Cpp::TypeRef Base = Cpp::GetTypeFromScope(VALUE_OF(Cpp::GetNamed("DB")));
+  testing::internal::CaptureStderr();
+  EXPECT_FALSE(Cpp::IsTypeDerivedFrom(Cpp::GetTypeFromScope(In), Base));
+  auto Size = Cpp::SizeOf(In);
+  EXPECT_EQ(testing::internal::GetCapturedStderr(), "");
+  ASSERT_TRUE(Size.getAs<Cpp::InstantiationError>()) << Size.message();
+#ifndef CPPINTEROP_USE_CLING
+  // FIXME: with cling, the error has no diagnostics.
+  EXPECT_NE(Size.message().find("cannot be used prior to '::'"),
+            std::string::npos)
+      << Size.message();
+#endif
+}
+
 // A function template specialization whose body failed: InstantiateTemplate
 // returns its first error again, with Clang's diagnostics, although
 // deduction now fails on the invalid specialization.
@@ -2087,6 +2112,7 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, ErrorKinds_InstantiateTemplateOfAFailedBody) {
   EXPECT_EQ(Again.message(), First.message());
 #endif
 }
+
 TYPED_TEST(CPPINTEROP_TEST_MODE, ErrorKinds_InstantiationErrorIsKept) {
   ERROR_KINDS_SETUP();
   ASSERT_TRUE(

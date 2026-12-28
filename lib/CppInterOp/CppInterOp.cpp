@@ -7590,30 +7590,23 @@ static bool IsTypeDerivedFromImpl(ConstTypeRef derived, ConstTypeRef base) {
     return false;
   auto derivedType = clang::QualType::getFromOpaquePtr(derived.data);
   auto baseType = clang::QualType::getFromOpaquePtr(base.data);
-  // What is no class derives from nothing.
+  // What is no class derives from nothing, and nothing derives from it.
   auto* DerivedRD = derivedType->getAsCXXRecordDecl();
-  if (!DerivedRD)
+  auto* BaseRD = baseType->getAsCXXRecordDecl();
+  if (!DerivedRD || !BaseRD)
     return false;
-  auto& S = getSema();
-  auto fakeLoc = GetValidSLoc(S);
 
-  // A specialization is instantiated as for SizeOf; why one does not
-  // instantiate is kept, as for IsComplete.
-  if (const auto* CTSD = dyn_cast<ClassTemplateSpecializationDecl>(DerivedRD))
-    if (RequireDefinition(CTSD))
-      return false;
+  // A class is completed or instantiated as for SizeOf; why a specialization
+  // or a member class of one does not instantiate is kept, as for IsComplete.
+  CXXRecordDecl* Def = GetCXXRecordDefinition(DerivedRD);
+  if (!Def)
+    return false;
   compat::SynthesizingCodeRAII RAII(&getInterp());
-  // Sema completes nothing for a complete class, the common case, and so
+  auto& S = getSema();
+  // Def is complete, or still being defined (IsTypeDerivedFrom called while
+  // its class is parsed or instantiated): Sema completes neither, and so
   // reports nothing.
-  if (LLVM_LIKELY(DerivedRD->isCompleteDefinition()))
-    return S.IsDerivedFrom(fakeLoc, DerivedRD, baseType->getAsCXXRecordDecl());
-  // What else Sema reports, such as why a member class does not
-  // instantiate, is dropped: a predicate has no error to return.
-  compat::DiagnosticsEngineRAII DiagsRAII(S.getDiagnostics());
-  LLVMErrorCapture Capture(*GetInterpInfo());
-  const bool Derived = S.IsDerivedFrom(fakeLoc, derivedType, baseType);
-  Capture.drop();
-  return Derived;
+  return S.IsDerivedFrom(GetValidSLoc(S), Def, BaseRD);
 }
 
 bool IsTypeDerivedFrom(ConstTypeRef derived, ConstTypeRef base) {

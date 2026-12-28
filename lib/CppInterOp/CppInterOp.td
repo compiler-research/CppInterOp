@@ -2215,7 +2215,9 @@ def IsTemplateSpecialization : CppInterOpAPI {
 }
 
 def IsTypeDerivedFrom : CppInterOpAPI {
-  let Doc = "Checks if a C++ type derives from another.";
+  let Doc = [{Checks if a C++ type derives from another. A class is completed
+first, as by GetOrForceDefinition: a specialization, or a member class of
+one, is instantiated. A base that is not a class is no base.}];
   let ReturnType = "bool";
   let Args = [
     Arg<"ConstTypeRef", "derived">,
