@@ -119,6 +119,7 @@ To have `Out-of-Process JIT Execution` enabled, run following commands to build 
    Only for Linux x86_64 and MacOS arm64
 
 .. code:: bash
+
    mkdir build 
    cd build 
    cmake -DLLVM_ENABLE_PROJECTS="clang;compiler-rt"                   \
