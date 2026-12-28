@@ -358,8 +358,8 @@ def SizeOf : CppInterOpAPI {
     Returns<UsageError, "Incomplete if it has no definition; InvalidArgument "
                         "if DRef is not a class, or its definition is "
                         "invalid">,
-    Returns<InstantiationError, "if it is a specialization that does not "
-                                "compile">,
+    Returns<InstantiationError, "if it is a specialization, or a member "
+                                "class of one, that does not compile">,
     Returns<SystemError, "for a failure that has no kind of its own">];
   let ReturnType = "Result<size_t, Error>";
   let NoCWrapper = true;
@@ -893,8 +893,9 @@ def IsBuiltin : CppInterOpAPI {
 
 def IsComplete : CppInterOpAPI {
   let Doc = [{Checks if the class definition is present, or not. A class template
-specialization is instantiated if necessary; one that does not instantiate,
-or whose definition is invalid, is not complete.}];
+specialization, or a member class of one, is instantiated if necessary; one
+that does not instantiate is not complete, nor is a class whose definition is
+invalid.}];
 
   let ReturnType = "bool";
   let Args = [
@@ -915,7 +916,8 @@ resolves to its defining declaration.}];
                         "as a forward declaration whose header is absent; "
                         "InvalidArgument for a null DRef, an entity without a "
                         "definition concept, or an invalid definition">,
-    Returns<InstantiationError, "for a specialization that does not compile">,
+    Returns<InstantiationError, "for a specialization, or a member class of "
+                                "one, that does not compile">,
     Returns<CompileError, "of the definition of a class that Clang completes">,
     Returns<SystemError, "for a failure that has no kind of its own">];
   let ReturnType = "Result<DeclRef, Error>";

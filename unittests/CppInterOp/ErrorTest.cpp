@@ -2027,6 +2027,48 @@ TYPED_TEST(CPPINTEROP_TEST_MODE,
 #endif
 }
 
+// As above, for a member class of a specialization, which SizeOf instantiates
+// as it does a specialization.
+TYPED_TEST(CPPINTEROP_TEST_MODE,
+           ErrorKinds_MemberClassInstantiationErrorKeepsDiagnostics) {
+  ERROR_KINDS_SETUP();
+  ASSERT_TRUE(Cpp::Declare("template <class T> struct MO {"
+                           "  struct In { typename T::nope x; }; };"
+                           "MO<int>::In* mi;")
+                  .ok());
+  Cpp::DeclRef In = Cpp::GetScopeFromType(
+      Cpp::GetPointeeType(Cpp::GetVariableType(VALUE_OF(Cpp::GetNamed("mi")))));
+  testing::internal::CaptureStderr();
+  EXPECT_EQ(Cpp::GetNumBases(In), 0U);
+  auto Size = Cpp::SizeOf(In);
+  EXPECT_EQ(testing::internal::GetCapturedStderr(), "");
+  ASSERT_TRUE(Size.getAs<Cpp::InstantiationError>()) << Size.message();
+#ifndef CPPINTEROP_USE_CLING
+  // FIXME: with cling, the error has no diagnostics.
+  EXPECT_NE(Size.message().find("cannot be used prior to '::'"),
+            std::string::npos)
+      << Size.message();
+#endif
+}
+
+// A member class of a specialization that compiles is complete, and has its
+// members, before anything instantiated it.
+TYPED_TEST(CPPINTEROP_TEST_MODE, ErrorKinds_MemberClassQueries) {
+  ERROR_KINDS_SETUP();
+  ASSERT_TRUE(Cpp::Declare("template <class T> struct MQ {"
+                           "  struct In { T x; void m(); }; };"
+                           "MQ<int>::In* mq;")
+                  .ok());
+  Cpp::DeclRef In = Cpp::GetScopeFromType(
+      Cpp::GetPointeeType(Cpp::GetVariableType(VALUE_OF(Cpp::GetNamed("mq")))));
+  ASSERT_TRUE(In);
+  EXPECT_TRUE(Cpp::IsComplete(In));
+  std::vector<Cpp::FuncRef> Methods;
+  Cpp::GetClassMethods(In, Methods);
+  EXPECT_FALSE(Methods.empty());
+  EXPECT_TRUE(Cpp::SizeOf(In).ok());
+}
+
 // A function template specialization whose body failed: InstantiateTemplate
 // returns its first error again, with Clang's diagnostics, although
 // deduction now fails on the invalid specialization.
@@ -2045,7 +2087,6 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, ErrorKinds_InstantiateTemplateOfAFailedBody) {
   EXPECT_EQ(Again.message(), First.message());
 #endif
 }
-
 TYPED_TEST(CPPINTEROP_TEST_MODE, ErrorKinds_InstantiationErrorIsKept) {
   ERROR_KINDS_SETUP();
   ASSERT_TRUE(
@@ -2069,9 +2110,14 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, ErrorKinds_InstantiationErrorIsKept) {
   EXPECT_TRUE(Methods.empty());
   auto Size3 = Cpp::SizeOf(Spec("b3"));
   EXPECT_TRUE(Size3.getAs<Cpp::InstantiationError>()) << Size3.message();
-  // A member class of a specialization is instantiated too.
+  // A member class of a specialization is instantiated too, and says why it
+  // does not on every call.
   auto In = Cpp::GetOrForceDefinition(Spec("in"));
   EXPECT_TRUE(In.getAs<Cpp::InstantiationError>()) << In.message();
+  EXPECT_EQ(Cpp::GetNumBases(Spec("in")), 0U);
+  auto InAgain = Cpp::GetOrForceDefinition(Spec("in"));
+  EXPECT_TRUE(InAgain.getAs<Cpp::InstantiationError>()) << InAgain.message();
+  EXPECT_FALSE(Cpp::IsComplete(Spec("in")));
   EXPECT_EQ(testing::internal::GetCapturedStderr(), "");
   EXPECT_TRUE(Cpp::Declare("int after_bad = 1;").ok());
 }

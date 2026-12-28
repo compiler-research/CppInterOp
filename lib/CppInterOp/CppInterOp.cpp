@@ -863,6 +863,27 @@ protected:
 static Error InstantiateOnce(const Decl* Specialization,
                              llvm::function_ref<void()> Work,
                              InterpreterInfo* II = nullptr);
+static Error RequireDefinitionSlow(const RecordDecl* RD);
+
+/// The definition of \p RD, or null. CXXRecordDecl::getDefinition reads the
+/// definition data that all declarations of a class share, where
+/// TagDecl::getDefinition walks the redeclarations.
+static inline const RecordDecl* GetRecordDefinition(const RecordDecl* RD) {
+  if (const auto* CXXRD = dyn_cast<CXXRecordDecl>(RD))
+    return CXXRD->getDefinition();
+  return RD->getDefinition();
+}
+
+/// Whether \p RD has a valid definition with nothing to instantiate: it is
+/// one, or another declaration, such as the first, forward, one, of a class
+/// that has one.
+static inline bool HasValidDefinition(const RecordDecl* RD) {
+  if (LLVM_LIKELY(RD->isCompleteDefinition() && !RD->isInvalidDecl()))
+    return true;
+  const RecordDecl* Def = GetRecordDefinition(RD);
+  return Def && !RD->isInvalidDecl() && !Def->isInvalidDecl();
+}
+
 static inline Error RequireDefinition(const RecordDecl* RD);
 
 // See TClingClassInfo::IsLoaded
@@ -873,18 +894,29 @@ bool IsComplete(ConstDeclRef DRef) {
 
   const auto* D = unwrap<Decl>(DRef);
 
-  // A specialization is instantiated. Why one does not instantiate is not
-  // printed but kept: a later SizeOf returns that InstantiationError, with
-  // Clang's diagnostics.
-  if (const auto* CTSD = dyn_cast<ClassTemplateSpecializationDecl>(D)) {
-    Error E = RequireDefinition(CTSD);
-    return INTEROP_RETURN(!E);
+  // A class is complete if RequireDefinition finds a valid definition: a
+  // specialization, or a member class of one, is instantiated. Why one does
+  // not instantiate is not printed; with clang-repl it is kept, and a later
+  // SizeOf returns that InstantiationError, with Clang's diagnostics.
+  if (const auto* RD = dyn_cast<RecordDecl>(D)) {
+    if (LLVM_LIKELY(RD->isCompleteDefinition() && !RD->isInvalidDecl()))
+      return INTEROP_RETURN(true);
+    // The definition is looked up once: a forward declaration walks the
+    // redeclarations to find none.
+    const RecordDecl* Def = GetRecordDefinition(RD);
+    // A class that is neither a specialization nor a member class of one
+    // has nothing to instantiate: RequireDefinition only asks whether its
+    // definition is valid, as this does without making an error.
+    const auto* CXXRD = dyn_cast<CXXRecordDecl>(RD);
+    if (!CXXRD || !(isa<ClassTemplateSpecializationDecl>(CXXRD) ||
+                    CXXRD->getInstantiatedFromMemberClass()))
+      return INTEROP_RETURN(Def && !Def->isInvalidDecl());
+    if (Def && !RD->isInvalidDecl() && !Def->isInvalidDecl())
+      return INTEROP_RETURN(true);
+    return INTEROP_RETURN(!RequireDefinitionSlow(RD));
   }
-
-  if (const auto* CXXRD = dyn_cast<CXXRecordDecl>(D))
-    return INTEROP_RETURN(CXXRD->hasDefinition());
-  else if (const auto* TD = dyn_cast<TagDecl>(D))
-    return INTEROP_RETURN(TD->getDefinition());
+  if (const auto* TD = dyn_cast<TagDecl>(D))
+    return INTEROP_RETURN(TD->getDefinition() != nullptr);
 
   // Everything else is considered complete.
   return INTEROP_RETURN(true);
@@ -892,31 +924,27 @@ bool IsComplete(ConstDeclRef DRef) {
 
 static Result<Decl*, Error> ForceDefinition(Decl* D) {
   if (auto* TD = dyn_cast<TagDecl>(D)) {
-    // A specialization that does not compile says why.
-    if (const auto* CTSD = dyn_cast<ClassTemplateSpecializationDecl>(TD)) {
-      if (Error E = RequireDefinition(CTSD))
+    // A valid class or enum that is its own definition, the common case, is
+    // complete: it has nothing to instantiate and no error to keep.
+    if (LLVM_LIKELY(TD->isCompleteDefinition() && !TD->isInvalidDecl()))
+      return Result<Decl*, Error>(TD);
+    // A specialization, or a member class of one, that does not compile says
+    // why, also on a later call. Another class may be completed later, such
+    // as by loading a library, so why it is not now is not kept.
+    const auto* CXXRD = dyn_cast<CXXRecordDecl>(TD);
+    if (CXXRD && (isa<ClassTemplateSpecializationDecl>(CXXRD) ||
+                  CXXRD->getInstantiatedFromMemberClass())) {
+      if (Error E = RequireDefinition(CXXRD))
         return E;
     } else if (!TD->getDefinition()) {
       clang::Sema& S = getSema();
       QualType QT = compat::GetTypeFromDecl(TD);
       compat::DiagnosticsEngineRAII DiagsRAII(S.getDiagnostics());
       compat::SynthesizingCodeRAII RAII(&getInterp());
-      const auto Complete = [&] {
-        (void)S.isCompleteType(GetValidSLoc(S), QT);
-      };
-      // A member class of a specialization is instantiated, once. Another
-      // class may be completed later, such as by loading a library, so why
-      // it is not now is not kept.
-      const auto* RD = dyn_cast<CXXRecordDecl>(TD);
-      if (RD && RD->getInstantiatedFromMemberClass()) {
-        if (Error E = InstantiateOnce(TD, Complete))
-          return E;
-      } else {
-        LLVMErrorCapture Capture(getInterpInfo());
-        Complete();
-        if (Capture.hasErrors())
-          return Capture.takeCompileError();
-      }
+      LLVMErrorCapture Capture(getInterpInfo());
+      (void)S.isCompleteType(GetValidSLoc(S), QT);
+      if (Capture.hasErrors())
+        return Capture.takeCompileError();
     }
     if (TagDecl* Def = TD->getDefinition())
       return Def->isInvalidDecl()
@@ -953,7 +981,13 @@ Result<DeclRef, Error> GetOrForceDefinition(DeclRef DRef) {
   INTEROP_TRACE(DRef);
   if (!DRef)
     return INTEROP_RETURN(UsageError::InvalidArgument);
-  Result<Decl*, Error> Def = ForceDefinition(unwrap<Decl>(DRef));
+  Decl* D = unwrap<Decl>(DRef);
+  // As in ForceDefinition, without a call: a valid class or enum that is its
+  // own definition, the common case.
+  if (const auto* TD = dyn_cast<TagDecl>(D);
+      LLVM_LIKELY(TD && TD->isCompleteDefinition() && !TD->isInvalidDecl()))
+    return INTEROP_RETURN(DRef);
+  Result<Decl*, Error> Def = ForceDefinition(D);
   if (!Def)
     return INTEROP_RETURN(std::move(Def).error());
   return INTEROP_RETURN(DeclRef(*Def));
@@ -980,8 +1014,6 @@ static inline CXXRecordDecl* GetCXXRecordDefinition(const Decl* D) {
       ForceDefinition(const_cast<CXXRecordDecl*>(RD)).value_or(nullptr));
 }
 
-static Error RequireDefinitionSlow(const RecordDecl* RD);
-
 /// Success if \p RD has a valid definition, after instantiating it if needed.
 /// Inline for the common case, a valid class that \p RD itself defines.
 static inline Error RequireDefinition(const RecordDecl* RD) {
@@ -991,21 +1023,28 @@ static inline Error RequireDefinition(const RecordDecl* RD) {
 }
 
 static Error RequireDefinitionSlow(const RecordDecl* RD) {
-  const auto* CTSD = dyn_cast<ClassTemplateSpecializationDecl>(RD);
-  // An instantiation that failed is invalid; InstantiateOnce returns the
-  // InstantiationError it kept.
-  if (CTSD && (!RD->getDefinition() || RD->isInvalidDecl())) {
+  if (HasValidDefinition(RD))
+    return Error::success();
+  const RecordDecl* Def = RD->getDefinition();
+  // A specialization, or a member class of one, is instantiated. An
+  // instantiation that failed is invalid; with clang-repl, InstantiateOnce
+  // returns the InstantiationError it kept (cling instantiates again).
+  const auto* CXXRD = dyn_cast<CXXRecordDecl>(RD);
+  const bool Instantiated =
+      CXXRD && (isa<ClassTemplateSpecializationDecl>(CXXRD) ||
+                CXXRD->getInstantiatedFromMemberClass());
+  if (Instantiated && (!Def || RD->isInvalidDecl())) {
     Sema& S = getSema();
     // Errors from Sema calls outside an input would fail the next one.
     compat::DiagnosticsEngineRAII DiagsRAII(S.getDiagnostics());
     compat::SynthesizingCodeRAII RAII(&getInterp());
-    QualType QT = compat::GetTypeFromDecl(CTSD);
+    QualType QT = compat::GetTypeFromDecl(RD);
     // A template without a definition gives an incomplete class, below.
     if (Error E = InstantiateOnce(
-            CTSD, [&] { (void)S.isCompleteType(GetValidSLoc(S), QT); }))
+            RD, [&] { (void)S.isCompleteType(GetValidSLoc(S), QT); }))
       return E;
+    Def = RD->getDefinition();
   }
-  const RecordDecl* Def = RD->getDefinition();
   if (!Def)
     return Error(UsageError::Incomplete);
   // Clang marks the definition invalid, not the declarations before it.
@@ -1997,16 +2036,13 @@ static void GetClassDecls(ConstDeclRef DRef, std::vector<HandleType>& methods) {
   if (!D || !isa<CXXRecordDecl>(D))
     return;
 
-  auto* CXXRD = dyn_cast<CXXRecordDecl>(D);
   compat::SynthesizingCodeRAII RAII(&getInterp());
-  // A specialization that does not instantiate has none; why is kept, as
-  // for IsComplete.
-  if (auto* CTSD = dyn_cast<ClassTemplateSpecializationDecl>(CXXRD))
-    if (RequireDefinition(CTSD))
-      return;
-
-  if (CXXRD->hasDefinition())
-    CXXRD = CXXRD->getDefinition();
+  // The definition, completed as by the other class queries. A
+  // specialization, or a member class of one, that does not instantiate has
+  // none; with clang-repl, why is kept, as for IsComplete.
+  CXXRecordDecl* CXXRD = GetCXXRecordDefinition(D);
+  if (!CXXRD)
+    return;
   getSema().ForceDeclarationOfImplicitMembers(CXXRD);
   for (Decl* DI : CXXRD->decls()) {
     if (auto* MD = dyn_cast<DeclType>(DI))

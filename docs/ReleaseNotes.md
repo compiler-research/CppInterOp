@@ -173,6 +173,11 @@ changes that a caller sees:
   `LookupError::WrongKind` instead of a null class.
 - `CreateInterpreter` with cling fails when cling cannot start with the
   arguments.
+- `IsComplete` is false for a class whose definition is invalid, and
+  instantiates a member class of a class template specialization, as `SizeOf`
+  does; `GetClassMethods` and the other queries of the members of a class
+  force its definition, as for an autoload declaration, and instantiate such
+  a member class, and list nothing of a class whose definition is invalid.
 - `DetectSystemCompilerIncludePaths` returns a `Result<void, Error>`, and a
   `SystemError` when the compiler reports no include paths;
   `UsageError::Unsupported` on Windows and under Emscripten.
