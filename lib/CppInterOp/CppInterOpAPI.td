@@ -138,10 +138,10 @@ def CMap_OperatorArity  : CTypeMap<"OperatorArity", "unsigned char",
 def CMap_CaptureStream  : CTypeMap<"CaptureStreamKind", "unsigned char",
     /*ArgConv=*/"static_cast<Cpp::CaptureStreamKind>($name)">;
 def CMap_InterpLang     : CTypeMap<"InterpreterLanguage", "unsigned char",
-    /*ArgConv=*/"",
+    /*ArgConv=*/"static_cast<Cpp::InterpreterLanguage>($name)",
     /*RetConv=*/"static_cast<unsigned char>($result)">;
 def CMap_InterpLangStd  : CTypeMap<"InterpreterLanguageStandard", "unsigned char",
-    /*ArgConv=*/"",
+    /*ArgConv=*/"static_cast<Cpp::InterpreterLanguageStandard>($name)",
     /*RetConv=*/"static_cast<unsigned char>($result)">;
 def CMap_ValueKind      : CTypeMap<"ValueKind", "unsigned char",
     /*ArgConv=*/"",
