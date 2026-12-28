@@ -599,9 +599,6 @@ TYPED_TEST(CPPINTEROP_TEST_MODE,
 
 TYPED_TEST(CPPINTEROP_TEST_MODE,
            VariableReflection_GetVariableOffset_ConstexprTemplateNoAutoload) {
-#ifdef __EMSCRIPTEN__
-  GTEST_SKIP() << "This test observes native ORC symbol lookup";
-#endif
   TestFixture::CreateInterpreter({"-std=c++17"});
   // A literal class type stands in for podio's std::string_view typeName.
   ASSERT_EQ(Cpp::Declare(R"(
@@ -621,8 +618,11 @@ TYPED_TEST(CPPINTEROP_TEST_MODE,
   )"),
             0);
 
+  // There is no LLJIT on Emscripten, so no lookups to record there.
   auto* Jit = compat::getExecutionEngine(*Interp);
+#ifndef __EMSCRIPTEN__
   ASSERT_TRUE(Jit);
+#endif
   auto CountAnchors = [] {
     unsigned Count = 0;
     while (Cpp::GetNamed("__cppinterop_odr_use_v" + std::to_string(Count)))
@@ -644,15 +644,18 @@ TYPED_TEST(CPPINTEROP_TEST_MODE,
     std::string MangledName;
     compat::maybeMangleDeclName(GlobalDecl(Cpp::unwrap<VarDecl>(Member)),
                                 MangledName);
-    auto& Recorder = Jit->getMainJITDylib().addGenerator(
-        std::make_unique<MemberLookupRecorder>(
-            Jit->mangleAndIntern(MangledName)));
+    MemberLookupRecorder* Recorder = nullptr;
+    if (Jit)
+      Recorder = &Jit->getMainJITDylib().addGenerator(
+          std::make_unique<MemberLookupRecorder>(
+              Jit->mangleAndIntern(MangledName)));
+    auto Misses = [&] { return Recorder ? Recorder->getMisses() : 0U; };
     intptr_t Address = Cpp::GetVariableOffset(Member);
     ASSERT_NE(Address, 0);
-    EXPECT_EQ(Recorder.getMisses(), 0U);
+    EXPECT_EQ(Misses(), 0U);
     const unsigned Anchors = CountAnchors();
     EXPECT_EQ(Cpp::GetVariableOffset(Member), Address);
-    EXPECT_EQ(Recorder.getMisses(), 0U);
+    EXPECT_EQ(Misses(), 0U);
     EXPECT_EQ(CountAnchors(), Anchors);
 
     // Taking this member's address must not instantiate the other, deliberately
@@ -677,9 +680,6 @@ TYPED_TEST(CPPINTEROP_TEST_MODE,
 
 TYPED_TEST(CPPINTEROP_TEST_MODE,
            VariableReflection_GetVariableOffset_ConstexprFloatNoAutoload) {
-#ifdef __EMSCRIPTEN__
-  GTEST_SKIP() << "This test observes native ORC symbol lookup";
-#endif
   // Non-template, non-integral in-class constexpr members, initialized from
   // namespace-scope constants (the shape of dd4hep::dd4hep_units). They are
   // exported by no binary and are not served by the integral fast path.
@@ -703,8 +703,11 @@ TYPED_TEST(CPPINTEROP_TEST_MODE,
   Cpp::DeclRef Klass = Cpp::GetNamed("FloatUnitsProbe");
   ASSERT_TRUE(Klass);
 
+  // There is no LLJIT on Emscripten, so no lookups to record there.
   auto* Jit = compat::getExecutionEngine(*Interp);
+#ifndef __EMSCRIPTEN__
   ASSERT_TRUE(Jit);
+#endif
   // GetVariableOffset returns addresses as intptr_t; dereferencing them is
   // the point of these assertions.
   // NOLINTBEGIN(cppcoreguidelines-pro-type-reinterpret-cast,
@@ -716,19 +719,22 @@ TYPED_TEST(CPPINTEROP_TEST_MODE,
     std::string MangledName;
     compat::maybeMangleDeclName(GlobalDecl(Cpp::unwrap<VarDecl>(Member)),
                                 MangledName);
-    auto& Recorder = Jit->getMainJITDylib().addGenerator(
-        std::make_unique<MemberLookupRecorder>(
-            Jit->mangleAndIntern(MangledName)));
+    MemberLookupRecorder* Recorder = nullptr;
+    if (Jit)
+      Recorder = &Jit->getMainJITDylib().addGenerator(
+          std::make_unique<MemberLookupRecorder>(
+              Jit->mangleAndIntern(MangledName)));
+    auto Misses = [&] { return Recorder ? Recorder->getMisses() : 0U; };
     intptr_t Address = Cpp::GetVariableOffset(Member);
     ASSERT_NE(Address, 0);
-    EXPECT_EQ(Recorder.getMisses(), 0U);
+    EXPECT_EQ(Misses(), 0U);
     // Out of process, the address belongs to the executor.
     if (!TypeParam::isOutOfProcess) {
       EXPECT_EQ(*reinterpret_cast<const decltype(Expected)*>(Address),
                 Expected);
     }
     EXPECT_EQ(Cpp::GetVariableOffset(Member), Address);
-    EXPECT_EQ(Recorder.getMisses(), 0U);
+    EXPECT_EQ(Misses(), 0U);
     EXPECT_FALSE(Cpp::unwrap<Decl>(Member)->hasAttr<clang::UsedAttr>());
   };
   // NOLINTEND(cppcoreguidelines-pro-type-reinterpret-cast,

@@ -12,9 +12,6 @@ static int printf_jit(const char* format, ...) {
 }
 
 TYPED_TEST(CPPINTEROP_TEST_MODE, Jit_InsertOrReplaceJitSymbol) {
-#ifdef __EMSCRIPTEN__
-  GTEST_SKIP() << "Test fails for Emscipten builds";
-#endif
 #ifdef _WIN32
   GTEST_SKIP() << "Disabled on Windows. Needs fixing.";
 #endif
@@ -27,6 +24,14 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, Jit_InsertOrReplaceJitSymbol) {
 
   GetAllTopLevelDecls(code, Decls);
 
+#ifdef __EMSCRIPTEN__
+  // The Wasm executor has no LLJIT to define the symbol in.
+  testing::internal::CaptureStderr();
+  EXPECT_TRUE(Cpp::InsertOrReplaceJitSymbol("printf", (uint64_t)&printf_jit));
+  EXPECT_NE(testing::internal::GetCapturedStderr().find("no LLJIT"),
+            std::string::npos);
+  return;
+#endif
   EXPECT_FALSE(Cpp::InsertOrReplaceJitSymbol("printf", (uint64_t)&printf_jit));
 
   testing::internal::CaptureStderr();

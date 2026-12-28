@@ -390,7 +390,7 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, Interpreter_StaticDtorsRunOnDelete) {
 TYPED_TEST(CPPINTEROP_TEST_MODE,
            Interpreter_ShutdownDoesNotMaterializeAgainstDestroyedGlobals) {
 #ifdef __EMSCRIPTEN__
-  GTEST_SKIP() << "Test fails for Emscripten builds";
+  GTEST_SKIP() << "Not applicable on Emscripten: checks ORC's shutdown order";
 #endif
   if (TypeParam::isOutOfProcess)
     GTEST_SKIP() << "Test fails for OOP JIT builds";
@@ -742,8 +742,8 @@ TYPED_TEST(CPPINTEROP_TEST_MODE,
 }
 
 TYPED_TEST(CPPINTEROP_TEST_MODE, Interpreter_DeclareSilent) {
-#if CLANG_VERSION_MAJOR > 21
-  GTEST_SKIP() << "Test crashes gtest for llvm 22 based build";
+#if CLANG_VERSION_MAJOR == 22
+  GTEST_SKIP() << "clang 22 crashes emitting the invalid top-level statement";
 #endif
   TestFixture::CreateInterpreter();
 
@@ -765,9 +765,6 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, Interpreter_DeclareReportsParseErrors) {
   // result.
   GTEST_SKIP()
       << "non-silent diagnostic trips MSBuild error scanning on Windows";
-#endif
-#if CLANG_VERSION_MAJOR > 21
-  GTEST_SKIP() << "Test crashes gtest for llvm 22 based build";
 #endif
   TestFixture::CreateInterpreter();
 
@@ -864,7 +861,7 @@ TEST(InterpreterTest, OutOfProcessWriteOnlyStdout) {
 #ifdef LLVM_BINARY_DIR
 TYPED_TEST(CPPINTEROP_TEST_MODE, Interpreter_DetectResourceDir) {
 #ifdef __EMSCRIPTEN__
-  GTEST_SKIP() << "Test fails for Emscipten builds";
+  GTEST_SKIP() << "Not applicable on Emscripten: no host clang to run";
 #endif
 #else
 TYPED_TEST(CPPINTEROP_TEST_MODE, Interpreter_DISABLED_DetectResourceDir) {
@@ -898,7 +895,7 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, Interpreter_DISABLED_DetectResourceDir) {
 
 TYPED_TEST(CPPINTEROP_TEST_MODE, Interpreter_DetectSystemCompilerIncludePaths) {
 #ifdef __EMSCRIPTEN__
-  GTEST_SKIP() << "Test fails for Emscipten builds";
+  GTEST_SKIP() << "Not applicable on Emscripten: no host compiler to run";
 #endif
 #ifdef _WIN32
   GTEST_SKIP() << "Disabled on Windows. Needs fixing.";

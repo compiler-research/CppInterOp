@@ -813,8 +813,16 @@ inline void dedupeWeakEmulatedTLS(llvm::Module& M, llvm::StringSet<>& Defined) {
 
 // Clang 18 - Add new Interpreter methods: CodeComplete
 
+/// Returns the LLJIT that runs the interpreter's code, or null if there is
+/// none: on Emscripten, clang-repl runs it through its Wasm executor. The
+/// check mirrors clang-repl's choice of executor (`#ifdef __EMSCRIPTEN__` in
+/// IncrementalExecutor.cpp picks WasmIncrementalExecutor) and must change once
+/// a native build can select an executor other than the ORC one.
 inline llvm::orc::LLJIT* getExecutionEngine(clang::Interpreter& I) {
-#if CLANG_VERSION_MAJOR < 22
+#ifdef __EMSCRIPTEN__
+  (void)I;
+  return nullptr;
+#elif CLANG_VERSION_MAJOR < 22
   auto* engine = &llvm::cantFail(I.getExecutionEngine());
   return const_cast<llvm::orc::LLJIT*>(engine);
 #else

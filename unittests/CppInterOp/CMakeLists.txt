@@ -84,8 +84,21 @@ if(TARGET CppInterOpTableGen)
   add_dependencies(CAPITestC CppInterOpTableGen)
 endif()
 target_link_libraries(CppInterOpTests PRIVATE CAPITestC)
+# The tests pass the headers in APINotes/ to the interpreter by path. On
+# Emscripten the interpreter reads them from the virtual file system, so
+# preload them there at a fixed path, which also holds on Windows hosts.
+# Only APINotes/ is mounted under /CppInterOp on Emscripten.
+if (EMSCRIPTEN)
+  set(CPPINTEROP_TEST_SRC_DIR "/CppInterOp")
+  string(REPLACE "@" "@@" ESCAPED_APINOTES_DIR "${CMAKE_CURRENT_SOURCE_DIR}/APINotes")
+  target_link_options(CppInterOpTests PRIVATE
+    "SHELL:--preload-file ${ESCAPED_APINOTES_DIR}@${CPPINTEROP_TEST_SRC_DIR}/unittests/CppInterOp/APINotes"
+  )
+else()
+  set(CPPINTEROP_TEST_SRC_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../..")
+endif()
 target_compile_definitions(CppInterOpTests PRIVATE
-  "CPPINTEROP_SRC_DIR=\"${CMAKE_CURRENT_SOURCE_DIR}/../..\""
+  "CPPINTEROP_SRC_DIR=\"${CPPINTEROP_TEST_SRC_DIR}\""
 )
 
 # cling reads its runtime modulemaps from the directory that holds

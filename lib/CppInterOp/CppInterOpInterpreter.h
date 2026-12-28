@@ -678,7 +678,9 @@ public:
   clang::Sema& getSema() const { return getCI()->getSema(); }
 
   const DynamicLibraryManager* getDynamicLibraryManager() const {
+#ifndef __EMSCRIPTEN__ // The Wasm executor has no LLJIT.
     assert(compat::getExecutionEngine(*inner) && "We must have an executor");
+#endif
     // Replaces the C++11 magic-static thread-safe init the previous
     // function-local DLM had for free.
     std::call_once(sDLMInit, [this] {
