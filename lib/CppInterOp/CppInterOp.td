@@ -43,7 +43,9 @@ def UsageError : ErrorKind<2,
       ErrorReason<"Deleted", "a deleted function",
                   "ErrorTest.cpp:construct">,
       ErrorReason<"Incomplete",
-                  "a class, function or variable without a definition",
+                  "a class, function or variable without a definition, or "
+                  "another incomplete type, such as void or an array of "
+                  "unknown bound",
                   "ErrorTest.cpp:construct">,
       ErrorReason<"Abstract", "a class with a pure virtual function",
                   "ErrorTest.cpp:construct">]>]>;
@@ -869,10 +871,12 @@ def Demangle : CppInterOpAPI {
 def GetSizeOfType : CppInterOpAPI {
   let Doc = [{\returns the size in bytes of the type.}];
   let Errors = [
-    Returns<UsageError, "InvalidArgument for a null type, or one that depends "
-                        "on template parameters, is not deduced, or is the "
+    Returns<UsageError, "InvalidArgument for a null type, a function type, an "
+                        "array of variable length, or one that depends on "
+                        "template parameters, is not deduced, or is the "
                         "placeholder type of an expression, such as of an "
-                        "overload set; for a class or an array of one, as "
+                        "overload set; Incomplete for void or an array of "
+                        "unknown bound; for a class or an array of one, as "
                         "SizeOf">,
     Returns<InstantiationError, "for a class or an array of one, as SizeOf">,
     Returns<SystemError, "for a failure that has no kind of its own">];

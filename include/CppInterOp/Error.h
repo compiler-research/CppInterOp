@@ -99,7 +99,9 @@ enum class UsageError : uint8_t {
   InvalidArgument = 1, ///< such as a null handle, or a handle of another kind
   Unsupported,         ///< not available with this build, backend or platform
   Deleted,             ///< a deleted function
-  Incomplete,          ///< a class, function or variable without a definition
+  Incomplete,          ///< a class, function or variable without a
+                       ///< definition, or another incomplete type, such as
+                       ///< void or an array of unknown bound
   Abstract,            ///< a class with a pure virtual function
 };
 /// The text of \p E; a reason that a later version added reads as unknown, with

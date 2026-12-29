@@ -1381,6 +1381,33 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, ErrorKinds_SizeOfThroughAForwardDeclaration) {
   EXPECT_TRUE(Cpp::SizeOf(Fwd).reason() == Cpp::UsageError::InvalidArgument);
 }
 
+// A function has no size, nor has an incomplete type, nor an array of
+// variable length, which has one only at run time; an array of 0 elements
+// has size 0.
+TYPED_TEST(CPPINTEROP_TEST_MODE, ErrorKinds_SizeOfTypeWithoutSize) {
+  ERROR_KINDS_SETUP();
+  ASSERT_TRUE(Cpp::Declare("using sz_fn = void(int); using sz_unbound = int[];"
+                           "using sz_zero = int[0];"
+                           "void sz_vla(int n, int (*p)[n]);")
+                  .ok());
+  EXPECT_TRUE(Cpp::GetSizeOfType(VALUE_OF(Cpp::GetType("sz_fn"))).reason() ==
+              Cpp::UsageError::InvalidArgument);
+  EXPECT_TRUE(Cpp::GetSizeOfType(VALUE_OF(Cpp::GetType("void"))).reason() ==
+              Cpp::UsageError::Incomplete);
+  EXPECT_TRUE(
+      Cpp::GetSizeOfType(VALUE_OF(Cpp::GetType("sz_unbound"))).reason() ==
+      Cpp::UsageError::Incomplete);
+  Cpp::TypeRef Vla =
+      Cpp::GetPointeeType(Cpp::GetFunctionArgType(FunctionNamed("sz_vla"), 1));
+  ASSERT_TRUE(Vla);
+  EXPECT_TRUE(Cpp::GetSizeOfType(Vla).reason() ==
+              Cpp::UsageError::InvalidArgument);
+  EXPECT_EQ(VALUE_OF(Cpp::GetSizeOfType(VALUE_OF(Cpp::GetType("sz_zero")))),
+            0U);
+  EXPECT_EQ(VALUE_OF(Cpp::GetSizeOfType(VALUE_OF(Cpp::GetType("int")))),
+            sizeof(int));
+}
+
 // A class that depends on template parameters, such as the pattern of a
 // template, has no layout.
 TYPED_TEST(CPPINTEROP_TEST_MODE, ErrorKinds_SizeOfDependent) {

@@ -100,7 +100,8 @@ reasons are `LookupError::Overloaded`, for a name of several declarations,
 such as functions, where one is wanted, `UsageError::Deleted`, for a deleted
 function that a call cannot call or take the address of, and
 `UsageError::Incomplete`, for a class, function or variable without a
-definition. Lookups (`GetNamed`, `GetScope`, `GetType`) tell a name that is
+definition, or another incomplete type, such as void or an array of unknown
+bound. Lookups (`GetNamed`, `GetScope`, `GetType`) tell a name that is
 not found from one with several declarations (`Overloaded`); within a class
 or namespace, they also tell an ambiguous name (`Ambiguous`) from a set of
 functions.
@@ -207,6 +208,9 @@ changes that a caller sees:
   parameters, such as the pattern of a class template, or that is not
   deduced, which has no size; `GetBaseClassOffset` and `GetVariableOffset`
   of a field refuse such a class, which has no layout.
+- `GetSizeOfType` refuses a function type and an array of variable length,
+  as `UsageError::InvalidArgument`, and void or an array of unknown bound, as
+  `UsageError::Incomplete`, which it sized 0.
 
 ## Introspection
 

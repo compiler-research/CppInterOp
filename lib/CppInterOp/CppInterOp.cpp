@@ -1302,6 +1302,16 @@ Result<size_t, Error> GetSizeOfType(ConstTypeRef TyRef) {
 
   auto TI = getASTContext().getTypeInfo(Ty);
   size_t TypeSize = TI.Width;
+  // A function has no size, nor has void or an array of unknown bound, which
+  // are incomplete (a class is above), nor an array of variable length, whose
+  // size is known only at run time: Clang gives them 0, as it does an array
+  // of 0 elements. Asked only then, off the path of the other types.
+  if (LLVM_UNLIKELY(!TypeSize)) {
+    if (Ty->isFunctionType() || Ty->isVariablyModifiedType())
+      return INTEROP_RETURN(UsageError::InvalidArgument);
+    if (Ty->isVoidType() || Ty->isIncompleteArrayType())
+      return INTEROP_RETURN(UsageError::Incomplete);
+  }
   return INTEROP_RETURN(TypeSize / 8);
 }
 
