@@ -24,6 +24,14 @@ if (EMSCRIPTEN)
   #
   # --emrun:
   # Makes emrun drive the .html shell and pipe stdout back to the terminal.
+  #
+  # --pre-js emrun_sync_output.js:
+  # Sends that output to emrun in batches of lines, with synchronous requests.
+  # emrun's own asynchronous request per line piles up in the browser while
+  # the tests hold the main thread, until headless Chromium runs out of
+  # resources; see the file. It takes effect only if preRun runs after emrun's
+  # --post-js, which holds without MODULARIZE and with asynchronous
+  # compilation; otherwise it prints a warning before main.
   set(CPPINTEROP_COMMON_WASM_TEST_COMPILE_FLAGS
     "SHELL:${CPPINTEROP_EXTRA_WASM_FLAGS}"
   )
@@ -35,6 +43,10 @@ if (EMSCRIPTEN)
     "SHELL:-s INITIAL_MEMORY=64mb"
     "SHELL:--preload-file ${ESCAPED_SYSROOT_PATH}/include@/include"
     "SHELL:--emrun"
+    "SHELL:--pre-js ${CMAKE_CURRENT_SOURCE_DIR}/emrun_sync_output.js"
+  )
+  set(CPPINTEROP_COMMON_WASM_TEST_LINK_DEPENDS
+    "${CMAKE_CURRENT_SOURCE_DIR}/emrun_sync_output.js"
   )
 endif()
 
