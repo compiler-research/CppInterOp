@@ -1,6 +1,7 @@
 #include "CppInterOp/CppInterOp.h"
 #include "CppInterOp/CppInterOpTypes.h"
 
+#include "BenchSupport.h"
 #include "Utils.h"
 #include "gtest/gtest.h"
 
@@ -146,7 +147,7 @@ TEST(VTableOverlay, PreservesPrefixAndUnrelatedSlots) {
   Cpp::Destruct(inst, B);
 }
 
-TEST(VTableOverlay, RestoresOnDestroy) {
+MEASURED_TEST(VTableOverlay, RestoresOnDestroy) {
   auto B = DeclareBase();
   void* inst = Cpp::Construct(B).data;
   ASSERT_NE(inst, nullptr);
@@ -159,6 +160,31 @@ TEST(VTableOverlay, RestoresOnDestroy) {
   }
   EXPECT_EQ(*reinterpret_cast<void**>(inst), aot);
   EXPECT_EQ(call_slot(inst, kBeta, 5), 25); // original beta restored: x+20
+  Cpp::ConstFuncRef beta = FindMethod(B, "beta");
+  void* fn = MethodAddr(&Repl::negate);
+  CPPINTEROP_MEASURE_SCENARIO(Generation,
+                              "MakeVTableOverlay+DestroyVTableOverlay", 200) {
+    Cpp::DestroyVTableOverlay(Cpp::MakeVTableOverlay(inst, B, &beta, &fn, 1));
+  }
+  EXPECT_EQ(*static_cast<void**>(inst), aot);
+  Cpp::VTableOverlay* OV = nullptr;
+  CPPINTEROP_MEASURE(MakeVTableOverlay, "MakeVTableOverlay", 100) {
+    OV = Cpp::MakeVTableOverlay(inst, B, &beta, &fn, 1);
+    bench::got(OV != nullptr);
+    measured.pause();
+    Cpp::DestroyVTableOverlay(OV);
+    measured.resume();
+  }
+  EXPECT_TRUE(bench::gotSet());
+  CPPINTEROP_MEASURE(DestroyVTableOverlay, "DestroyVTableOverlay", 100) {
+    measured.pause();
+    OV = Cpp::MakeVTableOverlay(inst, B, &beta, &fn, 1);
+    measured.resume();
+    Cpp::DestroyVTableOverlay(OV);
+  }
+  EXPECT_EQ(*static_cast<void**>(inst), aot);
+  MEASURE(DestroyVTableOverlay, "E DestroyVTableOverlay(null)")(nullptr);
+  EXPECT_EQ(*static_cast<void**>(inst), aot);
   Cpp::Destruct(inst, B); // overlay already released by the inner scope
 }
 
@@ -177,7 +203,7 @@ TEST(VTableOverlay, ReplacesMultipleSlots) {
   Cpp::Destruct(inst, B);
 }
 
-TEST(VTableOverlay, RejectsInvalidInput) {
+MEASURED_TEST(VTableOverlay, RejectsInvalidInput) {
   auto B = DeclareBase();
   void* inst = Cpp::Construct(B).data;
   ASSERT_NE(inst, nullptr);
@@ -185,7 +211,9 @@ TEST(VTableOverlay, RejectsInvalidInput) {
   Cpp::ConstFuncRef none = nullptr;
   void* fn = MethodAddr(&Repl::negate);
 
-  EXPECT_EQ(Cpp::MakeVTableOverlay(nullptr, B, &beta, &fn, 1), nullptr); // inst
+  EXPECT_EQ(MEASURE(MakeVTableOverlay,
+                    "E MakeVTableOverlay(null)")(nullptr, B, &beta, &fn, 1),
+            nullptr); // inst
   EXPECT_EQ(Cpp::MakeVTableOverlay(inst, nullptr, &beta, &fn, 1),
             nullptr);                                                 // base
   EXPECT_EQ(Cpp::MakeVTableOverlay(inst, B, &none, &fn, 1), nullptr); // method
