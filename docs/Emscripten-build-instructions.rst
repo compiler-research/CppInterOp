@@ -238,17 +238,17 @@ We will run our tests in a fresh installed browser. Installing the browsers, and
 
 .. code:: bash
 
-   wget "https://download.mozilla.org/?product=firefox-latest&os=osx&lang=en-US" -O Firefox-latest.dmg
-   hdiutil attach Firefox-latest.dmg
+   wget "https://ftp.mozilla.org/pub/firefox/releases/162.0/mac-EME-free/en-GB/Firefox%20162.0.dmg" -O Firefox.dmg
+   hdiutil attach Firefox.dmg
    cp -r /Volumes/Firefox/Firefox.app $PWD
    hdiutil detach /Volumes/Firefox
    cd ./Firefox.app/Contents/MacOS/
    export PATH="$PWD:$PATH"
    cd -
 
-   wget https://dl.google.com/chrome/mac/stable/accept_tos%3Dhttps%253A%252F%252Fwww.google.com%252Fintl%252Fen_ph%252Fchrome%252Fterms%252F%26_and_accept_tos%3Dhttps%253A%252F%252Fpolicies.google.com%252Fterms/googlechrome.pkg
-   pkgutil --expand-full googlechrome.pkg google-chrome
-   cd ./google-chrome/GoogleChrome.pkg/Payload/Google\ Chrome.app/Contents/MacOS/
+   wget https://storage.googleapis.com/chrome-for-testing-public/159.0.8154.112/mac-arm64/chrome-mac-arm64.zip
+   unzip chrome-mac-arm64.zip
+   cd chrome-mac-arm64/Google\ Chrome\ for\ Testing.app/Contents/MacOS
    export PATH="$PWD:$PATH"
    cd -
 

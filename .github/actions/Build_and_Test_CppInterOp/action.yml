@@ -367,8 +367,8 @@ runs:
           echo "Browser tests skipped on the self-hosted Mac"
         elif [[ "${os}" == "macos"* ]]; then
           # Install Firefox
-          wget -q "https://download.mozilla.org/?product=firefox-latest&os=osx&lang=en-US" -O Firefox-latest.dmg
-          hdiutil attach Firefox-latest.dmg
+          wget -q "https://ftp.mozilla.org/pub/firefox/releases/162.0/mac-EME-free/en-GB/Firefox%20162.0.dmg" -O Firefox.dmg
+          hdiutil attach Firefox.dmg
           cp -r /Volumes/Firefox/Firefox.app $PWD
           hdiutil detach /Volumes/Firefox
           cd ./Firefox.app/Contents/MacOS/
@@ -376,9 +376,9 @@ runs:
           cd -
 
           # Install Google Chrome
-          wget -q https://dl.google.com/chrome/mac/stable/accept_tos%3Dhttps%253A%252F%252Fwww.google.com%252Fintl%252Fen_ph%252Fchrome%252Fterms%252F%26_and_accept_tos%3Dhttps%253A%252F%252Fpolicies.google.com%252Fterms/googlechrome.pkg
-          pkgutil --expand-full googlechrome.pkg google-chrome
-          cd ./google-chrome/GoogleChrome.pkg/Payload/Google\ Chrome.app/Contents/MacOS/
+          wget https://storage.googleapis.com/chrome-for-testing-public/159.0.8154.112/mac-arm64/chrome-mac-arm64.zip
+          unzip chrome-mac-arm64.zip
+          cd chrome-mac-arm64/Google\ Chrome\ for\ Testing.app/Contents/MacOS
           export PATH="$PWD:$PATH"
           cd -
 
@@ -388,9 +388,9 @@ runs:
           echo "Running DynamicLibraryManagerTests in Firefox"
           emrun --browser="firefox" --kill_exit --timeout 90 --browser-args="--headless"  DynamicLibraryManagerTests.html
           echo "Running CppInterOpTests in Google Chrome"
-          emrun --browser="Google Chrome" --kill_exit --timeout 90 --browser-args="--headless --no-sandbox"  CppInterOpTests.html
+          emrun --browser="Google Chrome for Testing" --kill_exit --timeout 90 --browser-args="--headless --no-sandbox"  CppInterOpTests.html
           echo "Running DynamicLibraryManagerTests in Google Chrome"          
-          emrun --browser="Google Chrome" --kill_exit --timeout 90 --browser-args="--headless --no-sandbox"  DynamicLibraryManagerTests.html
+          emrun --browser="Google Chrome for Testing" --kill_exit --timeout 90 --browser-args="--headless --no-sandbox"  DynamicLibraryManagerTests.html
           sudo safaridriver --enable
           python -m pip install selenium
           echo "Running CppInterOpTests in Safari"
