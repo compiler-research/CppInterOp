@@ -4,15 +4,15 @@ name: CI status
 # the push before (with a rebase left out), the cppjit branch it is built
 # with, where its macOS jobs ran, Codecov's results, whether ci-workflows
 # was rebuilding its caches, which jobs waited for a self-hosted runner,
-# what the change costs (the benchmarks' Perf line), and whether the tests
-# observe the change. See
+# what the change costs (the benchmarks' Perf line), whether the tests
+# observe the change, and whether CI was cancelled or found no runner. See
 # compiler-research/ci-workflows docs/ci-status.md.
 
 on:
   # CI, which runs on every push to a pull request into main: on
   # workflow_run, as GitHub blocks pull_request_target here by default.
-  # Requested: the push's notes; completed: the benchmarks' Perf line and
-  # whether the tests observe the change.
+  # Requested: the push's notes; completed: the benchmarks' Perf line,
+  # whether the tests observe the change, and how the run ended.
   workflow_run:
     workflows: [CI]
     types: [requested, completed]
@@ -56,7 +56,7 @@ jobs:
       # perf: the benchmarks job's Perf line; vars.BENCHMARKS_DISABLED
       # leaves it out.
       show: >-
-        changes,linked,macos,codecov,infra,waiting,observes${{
+        changes,linked,macos,codecov,infra,waiting,observes,runs${{
         vars.BENCHMARKS_DISABLED != '1' && ',perf' || '' }}
       # The finished run's artifacts are read from runs of this file only.
       run-workflow: .github/workflows/main.yml
