@@ -1,0 +1,4 @@
+{"category": {"reflection": {"ir": 1, "allocs": 0},
+              "lookup": {"ir": 1, "allocs": 0},
+              "AST mutation": {"ir": 2},
+              "generation": {"ir": 2}}}

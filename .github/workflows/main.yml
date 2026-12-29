@@ -371,6 +371,36 @@ jobs:
           if-no-files-found: ignore
           overwrite: true
 
+  # The cost of each API function, the pull request against its base: the
+  # measured regions of the unit tests (benchmarks/README.md), run by
+  # ci-workflows' reusable benchmarks workflow, which builds each side with
+  # the benchmarks CMake preset (CMakePresets.json).
+  # ci-status shows the comparison as the status comment's Perf line.
+  # Report only: .github/benchmarks/thresholds.json gates nothing yet, and
+  # all-passed ignores the job, which it would otherwise wait for and fail
+  # on.
+  benchmarks:
+    if: github.event_name == 'pull_request'
+    uses: compiler-research/ci-workflows/.github/workflows/benchmarks.yml@main
+    permissions:
+      contents: read
+      pull-requests: read    # the rows the CI users accepted (/ci perf)
+    with:
+      # The Dell's runner, the only one labelled bench, so that every run
+      # is measured on the same machine.
+      runs-on: '["self-hosted","bench"]'
+      env-label: dell-bench-u24.04-r1
+      llvm-version: '23'
+      cmake-preset: benchmarks
+      bench-command: build-benchmarks/unittests/CppInterOp/bin/Release/CppInterOpTests --bench
+      startup-args: --startup
+      hot-args: --hot=50
+      watch-file: build-benchmarks/bench-watch.json
+      text-of: build-benchmarks/lib/libCppInterOp.so
+      # #1251's Config.h; until it is generated, both sides read "off".
+      check-mode-file: build-benchmarks/include/CppInterOp/Config.h
+      check-mode-macro: CPPINTEROP_ENABLE_ABI_BREAKING_CHECKS
+
   # The check of this workflow to require, for example for auto-merge. Not
   # `!cancelled()`: a skipped required check counts as passed. After a cancel
   # it only reports the cancellation.
@@ -384,3 +414,6 @@ jobs:
     timeout-minutes: 5
     steps:
       - uses: compiler-research/ci-workflows/actions/all-passed@main
+        with:
+          # The report-only benchmarks job: neither waited for nor checked.
+          ignore: benchmarks / *
