@@ -602,7 +602,7 @@ runs:
         # curl.exe and tar.exe, not Invoke-WebRequest and Expand-Archive:
         # PowerShell redraws a progress bar per chunk downloaded and per file
         # extracted, which can slow these down many times.
-        curl.exe -o chrome-win64.zip "https://storage.googleapis.com/chrome-for-testing-public/159.0.8154.59/win64/chrome-win64.zip"
+        curl.exe -fsSL -o chrome-win64.zip "https://storage.googleapis.com/chrome-for-testing-public/159.0.8154.59/win64/chrome-win64.zip"
         # Windows' own bsdtar, which reads zip: the tar.exe first on PATH
         # is Git's GNU tar, which does not.
         & "$env:SystemRoot\System32\tar.exe" -xf chrome-win64.zip
