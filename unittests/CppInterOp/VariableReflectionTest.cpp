@@ -16,6 +16,7 @@
 #include "llvm/ExecutionEngine/Orc/Core.h"
 #include "llvm/ExecutionEngine/Orc/LLJIT.h"
 #include "llvm/ExecutionEngine/Orc/SymbolStringPool.h"
+#include "llvm/Support/DynamicLibrary.h"
 #include "llvm/Support/Error.h"
 
 // LLVM 23 split SymbolLookupSet out of Core.h.
@@ -461,6 +462,22 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, VariableReflection_GetVariableOffset) {
     // NOLINTNEXTLINE(performance-no-int-to-ptr)
     EXPECT_EQ(*reinterpret_cast<const int*>(const_addr), 43);
   }
+}
+
+TYPED_TEST(CPPINTEROP_TEST_MODE,
+           VariableReflection_GetVariableOffset_InternalLinkage) {
+  std::vector<Decl*> Decls;
+  GetAllTopLevelDecls("constexpr int InternalKonst = 4;", Decls);
+  ASSERT_EQ(1U, Decls.size());
+
+  int decoy = 99;
+  // Itanium and Microsoft manglings of InternalKonst.
+  llvm::sys::DynamicLibrary::AddSymbol("_ZL13InternalKonst", &decoy);
+  llvm::sys::DynamicLibrary::AddSymbol("InternalKonst", &decoy);
+
+  intptr_t offset = Cpp::GetVariableOffset(Decls[0]);
+  ASSERT_TRUE(offset);
+  EXPECT_EQ(4, *(int*)offset);
 }
 
 TYPED_TEST(CPPINTEROP_TEST_MODE,

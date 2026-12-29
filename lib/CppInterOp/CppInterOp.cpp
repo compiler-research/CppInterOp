@@ -3985,9 +3985,14 @@ intptr_t GetVariableOffset(compat::Interpreter& I, Decl* D,
   if (auto* VD = llvm::dyn_cast<VarDecl>(D)) {
     auto GD = GlobalDecl(VD);
     std::string mangledName;
-    compat::maybeMangleDeclName(GD, mangledName);
-    void* address = llvm::sys::DynamicLibrary::SearchForAddressOfSymbol(
-        mangledName.c_str());
+    // No loaded binary defines a variable without external linkage. A symbol
+    // of the same spelling that one exports is not this variable.
+    void* address = nullptr;
+    if (VD->hasExternalFormalLinkage()) {
+      compat::maybeMangleDeclName(GD, mangledName);
+      address = llvm::sys::DynamicLibrary::SearchForAddressOfSymbol(
+          mangledName.c_str());
+    }
 
     // Instantiate an available inline definition before a lookup falls back
     // to the heavier library symbol resolution. Leave externally supplied
@@ -4094,6 +4099,8 @@ intptr_t GetVariableOffset(compat::Interpreter& I, Decl* D,
         return ForceCodeGen(VD, I);
       return llvm::Error::success();
     }();
+    if (mangledName.empty())
+      compat::maybeMangleDeclName(GD, mangledName);
     // The emission also fails for what earlier input left behind; the
     // variable can still be there.
     auto VDAorErr = compat::getSymbolAddress(I, StringRef(mangledName));
