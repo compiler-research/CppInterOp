@@ -3636,6 +3636,46 @@ HOT_MEASURED_TYPED_TEST(
   EXPECT_EQ(Match({SubDecls[5]}, {}), "int BOKinds::get()");
 }
 
+TYPED_TEST(CPPINTEROP_TEST_MODE, FunctionReflection_MemberTemplateAccess) {
+  std::vector<Decl*> Decls;
+  const std::string code = R"(
+    class Base {
+    protected:
+      template <class T> void f(T);
+      template <class T> void g(T);
+      template <class T> void g(T, T);
+    };
+    class Derived : public Base {
+    public:
+      using Base::f;
+    private:
+      using Base::g;
+    };
+  )";
+  GetAllTopLevelDecls(code, Decls);
+  ASSERT_EQ(Decls.size(), 2u);
+
+  std::vector<Cpp::FuncRef> methods;
+  Cpp::GetClassTemplatedMethods("f", Decls[0], methods);
+  ASSERT_EQ(methods.size(), 1u);
+  EXPECT_TRUE(Cpp::IsProtectedMethod(methods[0]));
+  EXPECT_FALSE(Cpp::IsPublicMethod(methods[0]));
+
+  methods.clear();
+  Cpp::GetClassTemplatedMethods("f", Decls[1], methods);
+  ASSERT_EQ(methods.size(), 1u);
+  EXPECT_TRUE(Cpp::IsPublicMethod(methods[0]));
+  EXPECT_FALSE(Cpp::IsProtectedMethod(methods[0]));
+
+  methods.clear();
+  Cpp::GetClassTemplatedMethods("g", Decls[1], methods);
+  ASSERT_EQ(methods.size(), 2u);
+  for (auto method : methods) {
+    EXPECT_TRUE(Cpp::IsPrivateMethod(method));
+    EXPECT_FALSE(Cpp::IsProtectedMethod(method));
+  }
+}
+
 MEASURED_TYPED_TEST(CPPINTEROP_TEST_MODE, FunctionReflection_IsPublicMethod) {
   std::vector<Decl *> Decls, SubDecls;
   std::string code = R"(
