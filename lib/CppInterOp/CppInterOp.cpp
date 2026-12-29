@@ -1621,6 +1621,26 @@ DeclRef GetBaseClass(ConstDeclRef DRef, size_t ibase) {
   return INTEROP_RETURN(nullptr);
 }
 
+// Paths to a base that also find ambiguities. GCC's -Wmaybe-uninitialized
+// false-positives on its construction only under ASan:
+// -fsanitize=address keeps the SmallDenseMap's union storage live across
+// poison/unpoison calls and blocks the SROA pass that normally folds away
+// the LargeRep read on the Small==true branch. The load survives into the
+// IR the uninit pass sees, and it can no longer prove the `Small` guard.
+// Clang's analyzer does not false-positive here; plain-O2 GCC does not
+// either. Narrow the suppression to GCC + ASan.
+#if defined(__GNUC__) && !defined(__clang__) && defined(__SANITIZE_ADDRESS__)
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wmaybe-uninitialized"
+#endif
+static CXXBasePaths MakeBasePaths() {
+  return CXXBasePaths(/*FindAmbiguities=*/true, /*RecordPaths=*/true,
+                      /*DetectVirtual=*/false);
+}
+#if defined(__GNUC__) && !defined(__clang__) && defined(__SANITIZE_ADDRESS__)
+#pragma GCC diagnostic pop
+#endif
+
 // FIXME: Consider dropping this interface as it seems the same as
 // IsTypeDerivedFrom.
 bool IsSubclass(ConstDeclRef derived, ConstDeclRef base,
@@ -1645,16 +1665,7 @@ bool IsSubclass(ConstDeclRef derived, ConstDeclRef base,
     // public path, and one base subobject [conv.ptr]p3. Of several paths to
     // the base the most accessible counts.
     auto& S = getSema();
-    // GCC + ASan -Wmaybe-uninitialized false positive, see GetBaseClassOffset.
-#if defined(__GNUC__) && !defined(__clang__) && defined(__SANITIZE_ADDRESS__)
-#pragma GCC diagnostic push
-#pragma GCC diagnostic ignored "-Wmaybe-uninitialized"
-#endif
-    CXXBasePaths Paths(/*FindAmbiguities=*/true, /*RecordPaths=*/true,
-                       /*DetectVirtual=*/false);
-#if defined(__GNUC__) && !defined(__clang__) && defined(__SANITIZE_ADDRESS__)
-#pragma GCC diagnostic pop
-#endif
+    CXXBasePaths Paths = MakeBasePaths();
     compat::SynthesizingCodeRAII RAII(&getInterp());
     QualType BaseTy = QualType::getFromOpaquePtr(GetTypeFromScope(Base).data);
     if (!S.IsDerivedFrom(
@@ -1777,22 +1788,7 @@ int64_t GetBaseClassOffset(ConstDeclRef derived, ConstDeclRef base,
     return INTEROP_RETURN(0);
   const auto* DCXXRD = cast<CXXRecordDecl>(DD);
   const auto* BCXXRD = cast<CXXRecordDecl>(BD);
-  // GCC's -Wmaybe-uninitialized false-positives here only under ASan:
-  // -fsanitize=address keeps the SmallDenseMap's union storage live across
-  // poison/unpoison calls and blocks the SROA pass that normally folds away
-  // the LargeRep read on the Small==true branch. The load survives into the
-  // IR the uninit pass sees, and it can no longer prove the `Small` guard.
-  // Clang's analyzer does not false-positive here; plain-O2 GCC does not
-  // either. Narrow the suppression to GCC + ASan.
-#if defined(__GNUC__) && !defined(__clang__) && defined(__SANITIZE_ADDRESS__)
-#pragma GCC diagnostic push
-#pragma GCC diagnostic ignored "-Wmaybe-uninitialized"
-#endif
-  CXXBasePaths Paths(/*FindAmbiguities=*/true, /*RecordPaths=*/true,
-                     /*DetectVirtual=*/false);
-#if defined(__GNUC__) && !defined(__clang__) && defined(__SANITIZE_ADDRESS__)
-#pragma GCC diagnostic pop
-#endif
+  CXXBasePaths Paths = MakeBasePaths();
   ASTContext& C = getSema().getASTContext();
   // There is no offset of a class that is not a base, nor of a base that
   // occurs more than once, as in a diamond without virtual inheritance.
