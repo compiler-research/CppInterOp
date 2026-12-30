@@ -94,7 +94,7 @@ CPPINTEROP_API InterpreterInfo* GetInterpInfo(InterpRef I = nullptr);
 /// Wire CppInterOp's DiagnosticConsumer into the interpreter's
 /// DiagnosticsEngine so parser/sema diagnostics flow into II->StoredDiags
 /// and continue forwarding to whatever consumer Clang already had.
-CPPINTEROP_API void InstallDiagConsumer(InterpreterInfo* II);
+void InstallDiagConsumer(InterpreterInfo* II);
 
 /// Give the engine back the consumer that InstallDiagConsumer chained to, if
 /// the engine still has ours. If the host has replaced or wrapped ours, the

@@ -316,7 +316,7 @@ void CppInteropDiagConsumer::HandleDiagnostic(
   II->StoredDiags.push_back(std::move(Dv));
 }
 
-CPPINTEROP_API void InstallDiagConsumer(InterpreterInfo* II) {
+void InstallDiagConsumer(InterpreterInfo* II) {
   // Chain to whatever consumer Clang already installed so existing
   // stderr behaviour is preserved. takeClient transfers ownership when
   // the engine owns it (clang-REPL); cling installs its consumer with
