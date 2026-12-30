@@ -756,6 +756,41 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, ScopeReflection_GetCompleteName) {
   EXPECT_EQ(Cpp::GetCompleteName(fn), "fn<int, double>");
 }
 
+TYPED_TEST(CPPINTEROP_TEST_MODE,
+           ScopeReflection_GetCompleteNamePlatformIndependent) {
+  std::vector<Decl*> Decls;
+  std::string code = R"(
+    namespace Outer {
+      inline namespace v1 { struct T {}; int i; }
+      inline namespace v2 { struct T {}; int i; }
+    }
+    Outer::v1::T t;
+    template <typename T> struct BS;
+    typedef BS<char> MyStr;
+    template <typename T> struct [[clang::preferred_name(MyStr)]] BS {};
+    BS<char> v;
+  )";
+  GetAllTopLevelDecls(code, Decls);
+  // Before clang 22, the type printer keeps an inline namespace that is not
+  // redundant.
+#if CLANG_VERSION_MAJOR < 22
+  const char* outer_T = "Outer::v1::T";
+#else
+  const char* outer_T = "Outer::T";
+#endif
+  EXPECT_EQ(Cpp::GetQualifiedCompleteName(
+                Cpp::GetScopeFromType(Cpp::GetVariableType(Decls[1]))),
+            outer_T);
+  EXPECT_EQ(Cpp::GetQualifiedCompleteName(
+                Cpp::GetNamed("i", Cpp::GetNamed("v1", Decls[0]))),
+            "Outer::i");
+  EXPECT_EQ(Cpp::GetTypeAsString(Cpp::GetVariableType(Decls[1])), outer_T);
+  EXPECT_EQ(Cpp::GetQualifiedCompleteName(
+                Cpp::GetScopeFromType(Cpp::GetVariableType(Decls[5]))),
+            "BS<char>");
+  EXPECT_EQ(Cpp::GetTypeAsString(Cpp::GetVariableType(Decls[5])), "BS<char>");
+}
+
 TYPED_TEST(CPPINTEROP_TEST_MODE, ScopeReflection_GetQualifiedName) {
   std::vector<Decl*> Decls;
   std::string code = R"(namespace N {
