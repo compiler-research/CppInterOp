@@ -1,5 +1,8 @@
 InheritParentConfig: true
+# gtest registers each TEST, and MEASURED_TEST a test that has regions,
+# with a static initializer: bugprone-throwing-static-initialization.
 Checks: >
+  -bugprone-throwing-static-initialization,
   -misc-use-internal-linkage,
   -modernize-pass-by-value,
   -cppcoreguidelines-macro-usage,

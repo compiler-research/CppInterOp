@@ -34,8 +34,11 @@ jobs:
           os: ubuntu-24.04
           cmake-args: -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=ON
           # The headers the sources include that the build makes: the
-          # tablegen'd API and those of googletest and Google Benchmark.
-          build-targets: CppInterOpTableGen googletest googlebenchmark
+          # tablegen'd API and the measured tests' view of it, and those of
+          # googletest and Google Benchmark.
+          build-targets: >-
+            CppInterOpTableGen CppInterOpBenchInc googletest
+            googlebenchmark
           # The recipes of the same ci-workflows commit.
           ref: 716b12e591fa74aa9fd59674bd486e214bbde6fc
 
