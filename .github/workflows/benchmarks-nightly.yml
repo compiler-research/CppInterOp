@@ -39,12 +39,15 @@ jobs:
       # starts its two builds.
       timeout-minutes: 240
       runs-on: '["self-hosted","bench"]'
-      env-label: dell-bench-u24.04-r1    # also publish's, below
+      env-label: dell-bench-u24.04-r2    # also publish's, below
+      llvm-flavor: noasserts
       llvm-version: '23'
       cmake-preset: benchmarks
       bench-command: build-benchmarks/unittests/CppInterOp/bin/Release/CppInterOpTests --bench
       startup-args: --startup
       text-of: build-benchmarks/lib/libCppInterOp.so
+      # Its categories are the dashboard's classes.
+      watch-file: build-benchmarks/bench-watch.json
 
   # The only job that can write: on a hosted runner, it runs none of
   # this repository's code, and checks the records before it appends them.
@@ -65,4 +68,4 @@ jobs:
       - uses: compiler-research/ci-workflows/actions/benchmark-publish@main
         with:
           records: ${{ runner.temp }}/benchmark-records
-          env-label: dell-bench-u24.04-r1    # the benchmarks job's
+          env-label: dell-bench-u24.04-r2    # the benchmarks job's

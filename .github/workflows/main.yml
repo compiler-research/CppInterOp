@@ -389,7 +389,10 @@ jobs:
       # The Dell's runner, the only one labelled bench, so that every run
       # is measured on the same machine.
       runs-on: '["self-hosted","bench"]'
-      env-label: dell-bench-u24.04-r1
+      env-label: dell-bench-u24.04-r2
+      # LLVM without assertions: they add cost to every row and code
+      # that only checking builds run.
+      llvm-flavor: noasserts
       llvm-version: '23'
       cmake-preset: benchmarks
       bench-command: build-benchmarks/unittests/CppInterOp/bin/Release/CppInterOpTests --bench
