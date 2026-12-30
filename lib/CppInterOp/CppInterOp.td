@@ -767,12 +767,16 @@ only a declaration is loaded.}];
 
 def IsSubclass : CppInterOpAPI {
   let Doc = [{Checks if the supplied Derived Class is a sub-class of the
-provided Base Class.}];
+provided Base Class.
+\param[in] check_access if true, the base must also be reachable through a
+public path and not be ambiguous, as a derived-to-base conversion outside the
+class and its friends requires. Access is ignored by default.}];
 
   let ReturnType = "bool";
   let Args = [
     Arg<"ConstDeclRef", "derived">,
-    Arg<"ConstDeclRef", "base">
+    Arg<"ConstDeclRef", "base">,
+    Arg<"bool", "check_access", "false">
   ];
 }
 
