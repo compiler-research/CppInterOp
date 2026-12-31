@@ -1,0 +1,25 @@
+{
+  "version": 3,
+  "configurePresets": [
+    {
+      "name": "benchmarks",
+      "displayName": "CppInterOpTests for the benchmarks (benchmarks/README.md)",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build-benchmarks",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "BUILD_SHARED_LIBS": "ON",
+        "CPPINTEROP_ENABLE_TESTING": "ON",
+        "LLVM_DIR": "$env{LLVM_DIR}",
+        "Clang_DIR": "$env{Clang_DIR}"
+      }
+    }
+  ],
+  "buildPresets": [
+    {
+      "name": "benchmarks",
+      "configurePreset": "benchmarks",
+      "targets": ["CppInterOpTests", "cppinterop-bench-watch"]
+    }
+  ]
+}

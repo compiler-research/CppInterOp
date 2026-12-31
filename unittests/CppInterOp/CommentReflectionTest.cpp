@@ -1,3 +1,4 @@
+#include "BenchSupport.h"
 #include "Utils.h"
 
 #include "CppInterOp/CppInterOp.h"
@@ -10,7 +11,8 @@ using namespace TestUtils;
 using namespace llvm;
 using namespace clang;
 
-TYPED_TEST(CPPINTEROP_TEST_MODE, CommentReflection_DoxygenBlockAndLine) {
+MEASURED_TYPED_TEST(CPPINTEROP_TEST_MODE,
+                    CommentReflection_DoxygenBlockAndLine) {
   std::vector<Decl*> Decls;
   std::string code = R"(
     /** Adds two integers.
@@ -26,7 +28,8 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, CommentReflection_DoxygenBlockAndLine) {
   GetAllTopLevelDecls(code, Decls);
   ASSERT_GE(Decls.size(), 2U);
 
-  const std::string addDoc = Cpp::GetDoxygenComment(Decls[0], /*strip=*/true);
+  const std::string addDoc =
+      MEASURE(GetDoxygenComment)(Decls[0], /*strip=*/true);
   EXPECT_NE(addDoc.find("Adds two integers."), std::string::npos);
   EXPECT_NE(addDoc.find("\\param x first"), std::string::npos);
   EXPECT_NE(addDoc.find("\\return sum"), std::string::npos);
@@ -39,8 +42,10 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, CommentReflection_DoxygenBlockAndLine) {
   EXPECT_EQ(sDoc, "A simple struct.");
 }
 
-TYPED_TEST(CPPINTEROP_TEST_MODE, CommentReflection_DoxygenNullPtr) {
-  EXPECT_EQ(Cpp::GetDoxygenComment(nullptr, /*strip=*/true), "");
+MEASURED_TYPED_TEST(CPPINTEROP_TEST_MODE, CommentReflection_DoxygenNullPtr) {
+  EXPECT_EQ(MEASURE(GetDoxygenComment,
+                    "E GetDoxygenComment(null)")(nullptr, /*strip=*/true),
+            "");
 }
 
 TYPED_TEST(CPPINTEROP_TEST_MODE, CommentReflection_DoxygenNoComment) {

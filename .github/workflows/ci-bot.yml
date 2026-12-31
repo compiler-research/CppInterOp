@@ -1,0 +1,30 @@
+name: CI bot
+
+# /ci commands in pull-request comments. See compiler-research/ci-workflows
+# docs/bot-commands.md. A comment always runs this file as it is on the
+# default branch, so a pull request cannot add its author to ci-users.
+
+on:
+  issue_comment:
+    types: [created]
+
+jobs:
+  commands:
+    uses: compiler-research/ci-workflows/.github/workflows/bot-commands.yml@main
+    with:
+      # Who may run /ci rerun and /ci baseline; /ci help is for anyone.
+      ci-users: |
+        aaronj0
+        anutosh491
+        conrade-ctc
+        guitargeek
+        keremsahn
+        mcbarton
+        vgvassilev
+        Vipul-Cariappa
+    # What the called job asks for; a called workflow gets no more.
+    permissions:
+      actions: write
+      contents: read
+      issues: write
+      pull-requests: write

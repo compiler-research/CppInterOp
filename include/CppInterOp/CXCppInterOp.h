@@ -53,7 +53,7 @@ extern "C" {
 /// C-ABI overload of Cpp::Evaluate. Returns the execution result as
 /// a raw \c intptr_t bit pattern; on parse error or no-value-after-
 /// success writes \c true to \c *HadError (if non-null) and returns
-/// \c ~0UL. The Box-returning C++ overload is marked NoCWrapper.
+/// \c -1 (all bits set). The Box-returning C++ overload is marked NoCWrapper.
 CPPINTEROP_API intptr_t cppinterop_Evaluate(const char* code, bool* HadError);
 
 /// Returns the templated method scopes inside \c parent matching

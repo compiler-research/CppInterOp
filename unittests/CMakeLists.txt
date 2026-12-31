@@ -78,6 +78,8 @@ function(add_cppinterop_unittest name)
     endif()
     target_compile_options(${name} PRIVATE ${CPPINTEROP_COMMON_WASM_TEST_COMPILE_FLAGS})
     target_link_options(${name} PRIVATE ${CPPINTEROP_COMMON_WASM_TEST_LINK_FLAGS})
+    set_property(TARGET ${name} APPEND PROPERTY
+      LINK_DEPENDS ${CPPINTEROP_COMMON_WASM_TEST_LINK_DEPENDS})
     # Without this cmake will try and get node to run the html file.
     # This guarantees that it runs the js file, and uses emsdks node.
     add_test(NAME cppinterop-${name} COMMAND $ENV{EMSDK_NODE} ${name}.js)

@@ -1,3 +1,4 @@
+#include "BenchSupport.h"
 #include "Utils.h"
 
 #include "../../lib/CppInterOp/Compatibility.h"
@@ -16,6 +17,7 @@
 #include "llvm/ExecutionEngine/Orc/Core.h"
 #include "llvm/ExecutionEngine/Orc/LLJIT.h"
 #include "llvm/ExecutionEngine/Orc/SymbolStringPool.h"
+#include "llvm/Support/DynamicLibrary.h"
 #include "llvm/Support/Error.h"
 
 // LLVM 23 split SymbolLookupSet out of Core.h.
@@ -62,7 +64,7 @@ public:
 };
 } // namespace
 
-TYPED_TEST(CPPINTEROP_TEST_MODE, VariableReflection_GetDatamembers) {
+MEASURED_TYPED_TEST(CPPINTEROP_TEST_MODE, VariableReflection_GetDatamembers) {
   std::vector<Decl*> Decls;
   std::string code = R"(
     class C {
@@ -89,7 +91,7 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, VariableReflection_GetDatamembers) {
   std::vector<Cpp::DeclRef> datamembers1;
   std::vector<Cpp::DeclRef> datamembers2;
   GetAllTopLevelDecls(code, Decls);
-  Cpp::GetDatamembers(Decls[0], datamembers);
+  MEASURE(GetDatamembers)(Decls[0], bench::out(datamembers));
   Cpp::GetDatamembers(Decls[1], datamembers1);
   Cpp::GetDatamembers(Decls[2], datamembers2);
 
@@ -104,7 +106,8 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, VariableReflection_GetDatamembers) {
   datamembers.clear();
   datamembers1.clear();
 
-  Cpp::GetStaticDatamembers(Decls[0], datamembers);
+  MEASURE(GetStaticDatamembers)
+  (Decls[0], bench::out(datamembers));
   Cpp::GetStaticDatamembers(Decls[1], datamembers1);
 
   EXPECT_EQ(Cpp::GetQualifiedName(datamembers[0]), "C::b");
@@ -237,7 +240,7 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, VariableReflection_GetTypeAsString) {
             "my_namespace::Container");
 }
 
-TYPED_TEST(CPPINTEROP_TEST_MODE, VariableReflection_LookupDatamember) {
+MEASURED_TYPED_TEST(CPPINTEROP_TEST_MODE, VariableReflection_LookupDatamember) {
   std::vector<Decl*> Decls;
   std::string code = R"(
     class C {
@@ -255,13 +258,16 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, VariableReflection_LookupDatamember) {
 
   GetAllTopLevelDecls(code, Decls);
 
-  EXPECT_EQ(Cpp::GetQualifiedName(Cpp::LookupDatamember("a", Decls[0])), "C::a");
+  EXPECT_EQ(Cpp::GetQualifiedName(MEASURE(LookupDatamember)("a", Decls[0])),
+            "C::a");
   EXPECT_EQ(Cpp::GetQualifiedName(Cpp::LookupDatamember("c", Decls[0])), "C::c");
   EXPECT_EQ(Cpp::GetQualifiedName(Cpp::LookupDatamember("e", Decls[0])), "C::e");
-  EXPECT_EQ(Cpp::GetQualifiedName(Cpp::LookupDatamember("k", Decls[0])), "<unnamed>");
+  EXPECT_EQ(Cpp::GetQualifiedName(MEASURE(
+                LookupDatamember, "E LookupDatamember(miss)")("k", Decls[0])),
+            "<unnamed>");
 }
 
-TYPED_TEST(CPPINTEROP_TEST_MODE, VariableReflection_GetVariableType) {
+MEASURED_TYPED_TEST(CPPINTEROP_TEST_MODE, VariableReflection_GetVariableType) {
   std::vector<Decl*> Decls;
   std::string code = R"(
     class C {};
@@ -283,7 +289,7 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, VariableReflection_GetVariableType) {
 
   GetAllTopLevelDecls(code, Decls);
 
-  EXPECT_EQ(Cpp::GetTypeAsString(Cpp::GetVariableType(Decls[2])), "int");
+  EXPECT_EQ(Cpp::GetTypeAsString(MEASURE(GetVariableType)(Decls[2])), "int");
   EXPECT_EQ(Cpp::GetTypeAsString(Cpp::GetVariableType(Decls[3])), "char");
   EXPECT_EQ(Cpp::GetTypeAsString(Cpp::GetVariableType(Decls[4])), "C");
   EXPECT_EQ(Cpp::GetTypeAsString(Cpp::GetVariableType(Decls[5])), "C *");
@@ -371,7 +377,8 @@ TYPED_TEST(CPPINTEROP_TEST_MODE,
 }
 #endif // !CPPINTEROP_USE_CLING
 
-TYPED_TEST(CPPINTEROP_TEST_MODE, VariableReflection_GetVariableOffset) {
+MEASURED_TYPED_TEST(CPPINTEROP_TEST_MODE,
+                    VariableReflection_GetVariableOffset) {
   std::vector<Decl *> Decls;
 #define Stringify(s) Stringifyx(s)
 #define Stringifyx(...) #__VA_ARGS__
@@ -385,22 +392,24 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, VariableReflection_GetVariableOffset) {
   std::vector<Cpp::DeclRef> datamembers;
   Cpp::GetDatamembers(Decls[4], datamembers);
 
-  EXPECT_TRUE((bool)Cpp::GetVariableOffset(Decls[0])); // a
+  EXPECT_TRUE((bool)MEASURE(GetVariableOffset)(Decls[0])); // a
   EXPECT_TRUE((bool)Cpp::GetVariableOffset(Decls[1])); // N
   EXPECT_TRUE((bool)Cpp::GetVariableOffset(Decls[2])); // S
   EXPECT_TRUE((bool)Cpp::GetVariableOffset(Decls[3])); // SN
 
   EXPECT_EQ(Cpp::GetVariableOffset(datamembers[0]), 0);
 
-  EXPECT_EQ(Cpp::GetVariableOffset(datamembers[1]),
-            ((intptr_t) & (c.b)) - ((intptr_t) & (c.a)));
+  EXPECT_EQ(
+      MEASURE(GetVariableOffset, "GetVariableOffset(field)")(datamembers[1]),
+      ((intptr_t) & (c.b)) - ((intptr_t) & (c.a)));
   EXPECT_EQ(Cpp::GetVariableOffset(datamembers[2]),
             ((intptr_t) & (c.c)) - ((intptr_t) & (c.a)));
   EXPECT_EQ(Cpp::GetVariableOffset(datamembers[3]),
             ((intptr_t) & (c.d)) - ((intptr_t) & (c.a)));
 
   auto VD_C_s_a = Cpp::GetNamed("s_a", Decls[4]); // C::s_a
-  EXPECT_TRUE((bool)Cpp::GetVariableOffset(VD_C_s_a));
+  EXPECT_TRUE((bool)MEASURE(GetVariableOffset,
+                            "GetVariableOffset(static member)")(VD_C_s_a));
 
   struct K {
     int x;
@@ -461,6 +470,22 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, VariableReflection_GetVariableOffset) {
     // NOLINTNEXTLINE(performance-no-int-to-ptr)
     EXPECT_EQ(*reinterpret_cast<const int*>(const_addr), 43);
   }
+}
+
+TYPED_TEST(CPPINTEROP_TEST_MODE,
+           VariableReflection_GetVariableOffset_InternalLinkage) {
+  std::vector<Decl*> Decls;
+  GetAllTopLevelDecls("constexpr int InternalKonst = 4;", Decls);
+  ASSERT_EQ(1U, Decls.size());
+
+  int decoy = 99;
+  // Itanium and Microsoft manglings of InternalKonst.
+  llvm::sys::DynamicLibrary::AddSymbol("_ZL13InternalKonst", &decoy);
+  llvm::sys::DynamicLibrary::AddSymbol("InternalKonst", &decoy);
+
+  intptr_t offset = Cpp::GetVariableOffset(Decls[0]);
+  ASSERT_TRUE(offset);
+  EXPECT_EQ(4, *(int*)offset);
 }
 
 TYPED_TEST(CPPINTEROP_TEST_MODE,
@@ -599,9 +624,6 @@ TYPED_TEST(CPPINTEROP_TEST_MODE,
 
 TYPED_TEST(CPPINTEROP_TEST_MODE,
            VariableReflection_GetVariableOffset_ConstexprTemplateNoAutoload) {
-#ifdef __EMSCRIPTEN__
-  GTEST_SKIP() << "This test observes native ORC symbol lookup";
-#endif
   TestFixture::CreateInterpreter({"-std=c++17"});
   // A literal class type stands in for podio's std::string_view typeName.
   ASSERT_EQ(Cpp::Declare(R"(
@@ -621,8 +643,11 @@ TYPED_TEST(CPPINTEROP_TEST_MODE,
   )"),
             0);
 
+  // There is no LLJIT on Emscripten, so no lookups to record there.
   auto* Jit = compat::getExecutionEngine(*Interp);
+#ifndef __EMSCRIPTEN__
   ASSERT_TRUE(Jit);
+#endif
   auto CountAnchors = [] {
     unsigned Count = 0;
     while (Cpp::GetNamed("__cppinterop_odr_use_v" + std::to_string(Count)))
@@ -644,15 +669,18 @@ TYPED_TEST(CPPINTEROP_TEST_MODE,
     std::string MangledName;
     compat::maybeMangleDeclName(GlobalDecl(Cpp::unwrap<VarDecl>(Member)),
                                 MangledName);
-    auto& Recorder = Jit->getMainJITDylib().addGenerator(
-        std::make_unique<MemberLookupRecorder>(
-            Jit->mangleAndIntern(MangledName)));
+    MemberLookupRecorder* Recorder = nullptr;
+    if (Jit)
+      Recorder = &Jit->getMainJITDylib().addGenerator(
+          std::make_unique<MemberLookupRecorder>(
+              Jit->mangleAndIntern(MangledName)));
+    auto Misses = [&] { return Recorder ? Recorder->getMisses() : 0U; };
     intptr_t Address = Cpp::GetVariableOffset(Member);
     ASSERT_NE(Address, 0);
-    EXPECT_EQ(Recorder.getMisses(), 0U);
+    EXPECT_EQ(Misses(), 0U);
     const unsigned Anchors = CountAnchors();
     EXPECT_EQ(Cpp::GetVariableOffset(Member), Address);
-    EXPECT_EQ(Recorder.getMisses(), 0U);
+    EXPECT_EQ(Misses(), 0U);
     EXPECT_EQ(CountAnchors(), Anchors);
 
     // Taking this member's address must not instantiate the other, deliberately
@@ -677,9 +705,6 @@ TYPED_TEST(CPPINTEROP_TEST_MODE,
 
 TYPED_TEST(CPPINTEROP_TEST_MODE,
            VariableReflection_GetVariableOffset_ConstexprFloatNoAutoload) {
-#ifdef __EMSCRIPTEN__
-  GTEST_SKIP() << "This test observes native ORC symbol lookup";
-#endif
   // Non-template, non-integral in-class constexpr members, initialized from
   // namespace-scope constants (the shape of dd4hep::dd4hep_units). They are
   // exported by no binary and are not served by the integral fast path.
@@ -703,8 +728,11 @@ TYPED_TEST(CPPINTEROP_TEST_MODE,
   Cpp::DeclRef Klass = Cpp::GetNamed("FloatUnitsProbe");
   ASSERT_TRUE(Klass);
 
+  // There is no LLJIT on Emscripten, so no lookups to record there.
   auto* Jit = compat::getExecutionEngine(*Interp);
+#ifndef __EMSCRIPTEN__
   ASSERT_TRUE(Jit);
+#endif
   // GetVariableOffset returns addresses as intptr_t; dereferencing them is
   // the point of these assertions.
   // NOLINTBEGIN(cppcoreguidelines-pro-type-reinterpret-cast,
@@ -716,19 +744,22 @@ TYPED_TEST(CPPINTEROP_TEST_MODE,
     std::string MangledName;
     compat::maybeMangleDeclName(GlobalDecl(Cpp::unwrap<VarDecl>(Member)),
                                 MangledName);
-    auto& Recorder = Jit->getMainJITDylib().addGenerator(
-        std::make_unique<MemberLookupRecorder>(
-            Jit->mangleAndIntern(MangledName)));
+    MemberLookupRecorder* Recorder = nullptr;
+    if (Jit)
+      Recorder = &Jit->getMainJITDylib().addGenerator(
+          std::make_unique<MemberLookupRecorder>(
+              Jit->mangleAndIntern(MangledName)));
+    auto Misses = [&] { return Recorder ? Recorder->getMisses() : 0U; };
     intptr_t Address = Cpp::GetVariableOffset(Member);
     ASSERT_NE(Address, 0);
-    EXPECT_EQ(Recorder.getMisses(), 0U);
+    EXPECT_EQ(Misses(), 0U);
     // Out of process, the address belongs to the executor.
     if (!TypeParam::isOutOfProcess) {
       EXPECT_EQ(*reinterpret_cast<const decltype(Expected)*>(Address),
                 Expected);
     }
     EXPECT_EQ(Cpp::GetVariableOffset(Member), Address);
-    EXPECT_EQ(Recorder.getMisses(), 0U);
+    EXPECT_EQ(Misses(), 0U);
     EXPECT_FALSE(Cpp::unwrap<Decl>(Member)->hasAttr<clang::UsedAttr>());
   };
   // NOLINTEND(cppcoreguidelines-pro-type-reinterpret-cast,
@@ -741,8 +772,8 @@ TYPED_TEST(CPPINTEROP_TEST_MODE,
   Check("outOfLine", 2.5);
 }
 
-TYPED_TEST(CPPINTEROP_TEST_MODE,
-           VariableReflection_GetVariableOffset_OdrUseAfterUndo) {
+MEASURED_TYPED_TEST(CPPINTEROP_TEST_MODE,
+                    VariableReflection_GetVariableOffset_OdrUseAfterUndo) {
 #ifdef __EMSCRIPTEN__
   GTEST_SKIP() << "This test requires native JIT module removal";
 #endif
@@ -767,18 +798,21 @@ TYPED_TEST(CPPINTEROP_TEST_MODE,
                                   .c_str())
                     .unbox<bool>());
   }
+  // A new declaration to undo each call.
+  long Seq = 0;
+  std::string Buf;
+  CPPINTEROP_MEASURE(Undo, "Undo", 10) {
+    measured.pause();
+    Buf = "int undo_" + std::to_string(++Seq) + ";";
+    Cpp::Declare(Buf.c_str());
+    measured.resume();
+    bench::got(Cpp::Undo(1));
+  }
+  EXPECT_FALSE(bench::gotSet());
 }
 
 TYPED_TEST(CPPINTEROP_TEST_MODE,
            VariableReflection_GetVariableOffset_NoStaleUsedHandle) {
-#ifdef __EMSCRIPTEN__
-  // The stale-handle crash this test pins is native-JIT mechanics (ORC
-  // freeing materialized IR), and a single failed module load poisons
-  // Emscripten's process-global dynamic-linking state for every test that
-  // follows (issue #1071) — not worth the fragility for a native-only
-  // scenario.
-  GTEST_SKIP() << "Stale-used-handle scenario is native-JIT specific";
-#endif
   // Emitting a discardable-ODR variable through the UsedAttr route records
   // the global as a weak handle in codegen's llvm.used list. If the global
   // is later replaced/erased (weak-def discard when a later PTU re-emits
@@ -1012,9 +1046,6 @@ TYPED_TEST(CPPINTEROP_TEST_MODE,
 CODE
 
 TYPED_TEST(CPPINTEROP_TEST_MODE, VariableReflection_VariableOffsetsWithInheritance) {
-#ifdef __EMSCRIPTEN__
-  GTEST_SKIP() << "This test crashes for Emscripten builds of CppInterOp";
-#endif
   std::vector<const char*> interpreter_args = {"-include", "new"};
   TestFixture::CreateInterpreter(interpreter_args);
 
@@ -1063,7 +1094,97 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, VariableReflection_VariableOffsetsWithInheritan
             ((intptr_t)&(my_k.s)) - ((intptr_t)&(my_k)));
 }
 
-TYPED_TEST(CPPINTEROP_TEST_MODE, VariableReflection_IsPublicVariable) {
+TYPED_TEST(CPPINTEROP_TEST_MODE,
+           VariableReflection_GetVariableOffsetAnonymous) {
+  TestFixture::CreateInterpreter();
+  Cpp::Declare(R"(
+    struct A {
+      int a;
+      union { int x; union { char y; }; struct { char c; int z; }; };
+    };
+    struct B { int b; };
+    struct D : B, A {};
+    static union { int u1; struct { char c; int u3; }; };
+  )");
+  struct S3 {
+    char c;
+    int z;
+  };
+  struct AH {
+    int a;
+    union {
+      int x;
+      S3 s;
+    };
+  };
+  const auto Off = [](size_t O) { return static_cast<intptr_t>(O); };
+  Cpp::DeclRef ClassA = Cpp::GetNamed("A");
+  Cpp::DeclRef ClassD = Cpp::GetNamed("D");
+  ASSERT_TRUE(ClassA && ClassD);
+  // Lookup finds a member of an anonymous union as an IndirectFieldDecl.
+  Cpp::DeclRef x = Cpp::GetNamed("x", ClassA);
+  Cpp::DeclRef y = Cpp::GetNamed("y", ClassA);
+  Cpp::DeclRef z = Cpp::GetNamed("z", ClassA);
+  ASSERT_TRUE(x && y && z);
+  EXPECT_EQ(Cpp::GetVariableOffset(x), Off(offsetof(AH, x)));
+  EXPECT_EQ(Cpp::GetVariableOffset(y), Off(offsetof(AH, x)));
+  EXPECT_EQ(Cpp::GetVariableOffset(z),
+            Off(offsetof(AH, s)) + Off(offsetof(S3, z)));
+  int64_t AInD = Cpp::GetBaseClassOffset(ClassD, ClassA);
+  EXPECT_NE(AInD, 0);
+  EXPECT_EQ(Cpp::GetVariableOffset(z, ClassD),
+            AInD + Off(offsetof(AH, s)) + Off(offsetof(S3, z)));
+  // At namespace scope the anonymous union is a variable with an address.
+  Cpp::DeclRef u1 = Cpp::GetNamed("u1");
+  intptr_t U1 = Cpp::GetVariableOffset(u1);
+  EXPECT_NE(U1, 0);
+  EXPECT_EQ(Cpp::GetVariableOffset(Cpp::GetNamed("u3")),
+            U1 + Off(offsetof(S3, z)));
+  // Its own fields have no offset in an enclosing class.
+  const auto* IFD = Cpp::unwrap<clang::IndirectFieldDecl>(u1);
+  ASSERT_TRUE(IFD);
+  std::vector<Cpp::DeclRef> Fields;
+  Cpp::GetDatamembers(IFD->getAnonField()->getParent(), Fields);
+  ASSERT_FALSE(Fields.empty());
+  EXPECT_EQ(Cpp::GetVariableOffset(Fields[0]), 0);
+}
+
+TYPED_TEST(CPPINTEROP_TEST_MODE,
+           VariableReflection_GetVariableOffsetVirtualBase) {
+  TestFixture::CreateInterpreter();
+  Cpp::Declare(R"(
+    struct VB { int v; union { int vu; }; };
+    struct VD : virtual VB { int d; };
+    struct VX { virtual void f() {} int x; };
+    struct VE : VX, VD {};
+    struct VF : virtual VD {};
+    struct VG : virtual VE {};
+  )");
+  Cpp::DeclRef ClassVB = Cpp::GetNamed("VB");
+  Cpp::DeclRef ClassVD = Cpp::GetNamed("VD");
+  Cpp::DeclRef ClassVE = Cpp::GetNamed("VE");
+  ASSERT_TRUE(ClassVB && ClassVD && ClassVE);
+  Cpp::DeclRef v = Cpp::GetNamed("v", ClassVB);
+  Cpp::DeclRef vu = Cpp::GetNamed("vu", ClassVB);
+  Cpp::DeclRef d = Cpp::GetNamed("d", ClassVD);
+  Cpp::DeclRef x = Cpp::GetNamed("x", Cpp::GetNamed("VX"));
+  ASSERT_TRUE(v && vu && d && x);
+  // A member of a virtual base has no offset fixed by the derived class,
+  // whether the virtual edge is the first step from the field's class or
+  // a later one.
+  EXPECT_EQ(Cpp::GetVariableOffset(v, ClassVD), 0);
+  EXPECT_EQ(Cpp::GetVariableOffset(vu, ClassVD), 0);
+  EXPECT_EQ(Cpp::GetVariableOffset(v, ClassVE), 0);
+  EXPECT_EQ(Cpp::GetVariableOffset(d, Cpp::GetNamed("VF")), 0);
+  EXPECT_EQ(Cpp::GetVariableOffset(x, Cpp::GetNamed("VG")), 0);
+  // The non-virtual path still adds the offset of the base.
+  int64_t VDInVE = Cpp::GetBaseClassOffset(ClassVE, ClassVD);
+  EXPECT_NE(VDInVE, 0);
+  EXPECT_EQ(Cpp::GetVariableOffset(d, ClassVE),
+            VDInVE + Cpp::GetVariableOffset(d));
+}
+
+MEASURED_TYPED_TEST(CPPINTEROP_TEST_MODE, VariableReflection_IsPublicVariable) {
   std::vector<Decl *> Decls, SubDecls;
   std::string code = R"(
     class C {
@@ -1080,13 +1201,14 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, VariableReflection_IsPublicVariable) {
   GetAllTopLevelDecls(code, Decls);
   GetAllSubDecls(Decls[0], SubDecls);
 
-  EXPECT_TRUE(Cpp::IsPublicVariable(SubDecls[2]));
+  EXPECT_TRUE(MEASURE(IsPublicVariable)(SubDecls[2]));
   EXPECT_FALSE(Cpp::IsPublicVariable(SubDecls[4]));
   EXPECT_FALSE(Cpp::IsPublicVariable(SubDecls[6]));
   EXPECT_FALSE(Cpp::IsPublicVariable(SubDecls[7]));
 }
 
-TYPED_TEST(CPPINTEROP_TEST_MODE, VariableReflection_IsProtectedVariable) {
+MEASURED_TYPED_TEST(CPPINTEROP_TEST_MODE,
+                    VariableReflection_IsProtectedVariable) {
   std::vector<Decl *> Decls, SubDecls;
   std::string code = R"(
     class C {
@@ -1104,10 +1226,11 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, VariableReflection_IsProtectedVariable) {
 
   EXPECT_FALSE(Cpp::IsProtectedVariable(SubDecls[2]));
   EXPECT_FALSE(Cpp::IsProtectedVariable(SubDecls[4]));
-  EXPECT_TRUE(Cpp::IsProtectedVariable(SubDecls[6]));
+  EXPECT_TRUE(MEASURE(IsProtectedVariable)(SubDecls[6]));
 }
 
-TYPED_TEST(CPPINTEROP_TEST_MODE, VariableReflection_IsPrivateVariable) {
+MEASURED_TYPED_TEST(CPPINTEROP_TEST_MODE,
+                    VariableReflection_IsPrivateVariable) {
   std::vector<Decl *> Decls, SubDecls;
   std::string code = R"(
     class C {
@@ -1124,11 +1247,11 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, VariableReflection_IsPrivateVariable) {
   GetAllSubDecls(Decls[0], SubDecls);
 
   EXPECT_FALSE(Cpp::IsPrivateVariable(SubDecls[2]));
-  EXPECT_TRUE(Cpp::IsPrivateVariable(SubDecls[4]));
+  EXPECT_TRUE(MEASURE(IsPrivateVariable)(SubDecls[4]));
   EXPECT_FALSE(Cpp::IsPrivateVariable(SubDecls[6]));
 }
 
-TYPED_TEST(CPPINTEROP_TEST_MODE, VariableReflection_IsStaticVariable) {
+MEASURED_TYPED_TEST(CPPINTEROP_TEST_MODE, VariableReflection_IsStaticVariable) {
   std::vector<Decl *> Decls, SubDecls;
   std::string code =  R"(
     class C {
@@ -1141,10 +1264,10 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, VariableReflection_IsStaticVariable) {
   GetAllSubDecls(Decls[0], SubDecls);
 
   EXPECT_FALSE(Cpp::IsStaticVariable(SubDecls[1]));
-  EXPECT_TRUE(Cpp::IsStaticVariable(SubDecls[2]));
+  EXPECT_TRUE(MEASURE(IsStaticVariable)(SubDecls[2]));
 }
 
-TYPED_TEST(CPPINTEROP_TEST_MODE, VariableReflection_IsConstVariable) {
+MEASURED_TYPED_TEST(CPPINTEROP_TEST_MODE, VariableReflection_IsConstVariable) {
   std::vector<Decl *> Decls, SubDecls;
   std::string code =  R"(
     class C {
@@ -1158,7 +1281,7 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, VariableReflection_IsConstVariable) {
 
   EXPECT_FALSE(Cpp::IsConstVariable(Decls[0]));
   EXPECT_FALSE(Cpp::IsConstVariable(SubDecls[1]));
-  EXPECT_TRUE(Cpp::IsConstVariable(SubDecls[2]));
+  EXPECT_TRUE(MEASURE(IsConstVariable)(SubDecls[2]));
 }
 
 TYPED_TEST(CPPINTEROP_TEST_MODE,
@@ -1260,8 +1383,8 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, VariableReflection_StaticConstExprDatamember) {
   EXPECT_EQ(2, *(size_t*)offset);
 }
 
-TYPED_TEST(CPPINTEROP_TEST_MODE,
-           VariableReflection_GetEnumConstantDatamembers) {
+MEASURED_TYPED_TEST(CPPINTEROP_TEST_MODE,
+                    VariableReflection_GetEnumConstantDatamembers) {
   TestFixture::CreateInterpreter();
 
   Cpp::Declare(R"(
@@ -1276,7 +1399,8 @@ TYPED_TEST(CPPINTEROP_TEST_MODE,
   EXPECT_TRUE(MyEnumClass);
 
   std::vector<Cpp::DeclRef> datamembers;
-  Cpp::GetEnumConstantDatamembers(MyEnumClass, datamembers);
+  MEASURE(GetEnumConstantDatamembers)
+  (MyEnumClass, bench::out(datamembers));
   EXPECT_EQ(datamembers.size(), 9);
   EXPECT_TRUE(Cpp::IsEnumType(Cpp::GetVariableType(datamembers[0])));
   EXPECT_EQ(Cpp::GetName(datamembers[0]), "FOUR");
@@ -1342,7 +1466,7 @@ TYPED_TEST(CPPINTEROP_TEST_MODE,
   EXPECT_EQ(CountTopLevelDecls(), NumTopLevelDecls);
 }
 
-TYPED_TEST(CPPINTEROP_TEST_MODE, VariableReflection_Is_Get_Pointer) {
+MEASURED_TYPED_TEST(CPPINTEROP_TEST_MODE, VariableReflection_Is_Get_Pointer) {
   TestFixture::CreateInterpreter();
   std::vector<Decl*> Decls;
   std::string code = R"(
@@ -1358,13 +1482,13 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, VariableReflection_Is_Get_Pointer) {
   GetAllTopLevelDecls(code, Decls);
 
   EXPECT_FALSE(Cpp::IsPointerType(Cpp::GetVariableType(Decls[1])));
-  EXPECT_TRUE(Cpp::IsPointerType(Cpp::GetVariableType(Decls[2])));
+  EXPECT_TRUE(MEASURE(IsPointerType)(Cpp::GetVariableType(Decls[2])));
   EXPECT_FALSE(Cpp::IsPointerType(Cpp::GetVariableType(Decls[3])));
   EXPECT_TRUE(Cpp::IsPointerType(Cpp::GetVariableType(Decls[4])));
   EXPECT_FALSE(Cpp::IsPointerType(Cpp::GetVariableType(Decls[5])));
   EXPECT_TRUE(Cpp::IsPointerType(Cpp::GetVariableType(Decls[6])));
 
-  EXPECT_EQ(Cpp::GetPointeeType(Cpp::GetVariableType(Decls[2])),
+  EXPECT_EQ(MEASURE(GetPointeeType)(Cpp::GetVariableType(Decls[2])),
             Cpp::GetVariableType(Decls[1]));
   EXPECT_EQ(Cpp::GetPointeeType(Cpp::GetVariableType(Decls[4])),
             Cpp::GetVariableType(Decls[3]));
@@ -1374,7 +1498,7 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, VariableReflection_Is_Get_Pointer) {
   EXPECT_FALSE(Cpp::GetPointeeType(Cpp::GetVariableType(Decls[5])));
 }
 
-TYPED_TEST(CPPINTEROP_TEST_MODE, VariableReflection_Is_Get_Reference) {
+MEASURED_TYPED_TEST(CPPINTEROP_TEST_MODE, VariableReflection_Is_Get_Reference) {
   TestFixture::CreateInterpreter();
   std::vector<Decl*> Decls;
   std::string code = R"(
@@ -1390,13 +1514,13 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, VariableReflection_Is_Get_Reference) {
   GetAllTopLevelDecls(code, Decls);
 
   EXPECT_FALSE(Cpp::IsReferenceType(Cpp::GetVariableType(Decls[1])));
-  EXPECT_TRUE(Cpp::IsReferenceType(Cpp::GetVariableType(Decls[2])));
+  EXPECT_TRUE(MEASURE(IsReferenceType)(Cpp::GetVariableType(Decls[2])));
   EXPECT_FALSE(Cpp::IsReferenceType(Cpp::GetVariableType(Decls[3])));
   EXPECT_TRUE(Cpp::IsReferenceType(Cpp::GetVariableType(Decls[4])));
   EXPECT_FALSE(Cpp::IsReferenceType(Cpp::GetVariableType(Decls[5])));
   EXPECT_TRUE(Cpp::IsReferenceType(Cpp::GetVariableType(Decls[6])));
 
-  EXPECT_EQ(Cpp::GetNonReferenceType(Cpp::GetVariableType(Decls[2])),
+  EXPECT_EQ(MEASURE(GetNonReferenceType)(Cpp::GetVariableType(Decls[2])),
             Cpp::GetVariableType(Decls[1]));
   EXPECT_EQ(Cpp::GetNonReferenceType(Cpp::GetVariableType(Decls[4])),
             Cpp::GetVariableType(Decls[3]));
@@ -1405,9 +1529,9 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, VariableReflection_Is_Get_Reference) {
 
   EXPECT_FALSE(Cpp::GetNonReferenceType(Cpp::GetVariableType(Decls[5])));
 
-  EXPECT_EQ(Cpp::GetValueKind(Cpp::GetVariableType(Decls[2])),
+  EXPECT_EQ(MEASURE(GetValueKind)(Cpp::GetVariableType(Decls[2])),
             Cpp::ValueKind::LValue);
-  EXPECT_EQ(Cpp::GetReferencedType(Cpp::GetVariableType(Decls[1])),
+  EXPECT_EQ(MEASURE(GetReferencedType)(Cpp::GetVariableType(Decls[1])),
             Cpp::GetVariableType(Decls[2]));
   EXPECT_EQ(Cpp::GetValueKind(
                 Cpp::GetReferencedType(Cpp::GetVariableType(Decls[1]), true)),
@@ -1416,7 +1540,7 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, VariableReflection_Is_Get_Reference) {
             Cpp::ValueKind::None);
 }
 
-TYPED_TEST(CPPINTEROP_TEST_MODE, VariableReflection_GetPointerType) {
+MEASURED_TYPED_TEST(CPPINTEROP_TEST_MODE, VariableReflection_GetPointerType) {
   TestFixture::CreateInterpreter();
   std::vector<Decl*> Decls;
   std::string code = R"(
@@ -1431,7 +1555,7 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, VariableReflection_GetPointerType) {
 
   GetAllTopLevelDecls(code, Decls);
 
-  EXPECT_EQ(Cpp::GetPointerType(Cpp::GetVariableType(Decls[1])),
+  EXPECT_EQ(MEASURE(GetPointerType)(Cpp::GetVariableType(Decls[1])),
             Cpp::GetVariableType(Decls[2]));
   EXPECT_EQ(Cpp::GetPointerType(Cpp::GetVariableType(Decls[3])),
             Cpp::GetVariableType(Decls[4]));

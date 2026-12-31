@@ -465,3 +465,18 @@
    ...
    fun:*removeDeadConstantUsers*
 }
+
+# aarch64, GlobalMerge classifying a string literal's global: no bitcode
+# round trip here, the same User::operator new origin.
+{
+   llvm/llvm-project#194147 aarch64: getKindForGlobal Cond
+   Memcheck:Cond
+   ...
+   fun:*TargetLoweringObjectFile*getKindForGlobal*
+}
+{
+   llvm/llvm-project#194147 aarch64: getKindForGlobal Value8
+   Memcheck:Value8
+   ...
+   fun:*TargetLoweringObjectFile*getKindForGlobal*
+}

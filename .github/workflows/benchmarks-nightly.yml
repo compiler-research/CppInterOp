@@ -1,0 +1,71 @@
+name: Benchmarks nightly
+
+# Measures main against a second build of itself each night and keeps
+# both records on the benchmark-results branch: the history of main, and
+# the rebuild noise a pull request's Perf line is read against
+# (ci-workflows docs/benchmarks.md, Nightly). The benchmarks job's inputs
+# are main.yml's: the nightly must measure the machine and toolchain that
+# the pull requests are measured on. Until a maintainer creates the
+# benchmark-results branch, publish writes nothing.
+
+on:
+  schedule:
+    - cron: '30 2 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  # The Dell sleeps between runs, as in main.yml's prepare-dell.
+  wake-dell:
+    if: github.repository == 'compiler-research/CppInterOp'
+    runs-on: [self-hosted, spotter]
+    steps:
+      - uses: compiler-research/ci-workflows/actions/wake-on-lan@main
+        with:
+          mac: a4:bb:6d:51:d5:d2
+          target-host: 192.168.100.30
+
+  benchmarks:
+    needs: wake-dell
+    uses: compiler-research/ci-workflows/.github/workflows/benchmarks.yml@main
+    permissions:
+      contents: read
+      pull-requests: read
+    with:
+      mode: nightly
+      # The Dell's job gate can hold the job for 90 minutes before it
+      # starts its two builds.
+      timeout-minutes: 240
+      runs-on: '["self-hosted","bench"]'
+      env-label: dell-bench-u24.04-r2    # also publish's, below
+      llvm-flavor: noasserts
+      llvm-version: '23'
+      cmake-preset: benchmarks
+      bench-command: build-benchmarks/unittests/CppInterOp/bin/Release/CppInterOpTests --bench
+      startup-args: --startup
+      text-of: build-benchmarks/lib/libCppInterOp.so
+      # Its categories are the dashboard's classes.
+      watch-file: build-benchmarks/bench-watch.json
+
+  # The only job that can write: on a hosted runner, it runs none of
+  # this repository's code, and checks the records before it appends them.
+  publish:
+    needs: benchmarks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    concurrency:
+      group: benchmark-results
+      cancel-in-progress: false
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: benchmark-records
+          path: ${{ runner.temp }}/benchmark-records
+      - uses: compiler-research/ci-workflows/actions/benchmark-publish@main
+        with:
+          records: ${{ runner.temp }}/benchmark-records
+          env-label: dell-bench-u24.04-r2    # the benchmarks job's

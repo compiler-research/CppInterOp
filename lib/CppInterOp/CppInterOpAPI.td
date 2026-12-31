@@ -193,6 +193,26 @@ def CMap_VecTAI_in    : CTypeMap<"const std::vector<TemplateArgInfo>&",
 // CppInterOpArray.data is void** but TemplateArgInfo is not pointer-sized.
 // GetClassTemplateInstantiationArgs needs a hand-written wrapper.
 
+// What a function does, by the rule of the error model: reflection, a
+// question about what exists, is bare metal; generation and execution are
+// long operations. A function that mixes them is classified by its worst
+// case. Each def names its class; the benchmarks judge its cases by it
+// (benchmarks/README.md).
+class APIClass<string shown> {
+  // How the Perf line names it.
+  string Shown = shown;
+}
+// Predicates, getters and list lookups that do not change the AST.
+def Reflection : APIClass<"reflection">;
+// Reflection lookups by name that can miss.
+def Lookup : APIClass<"lookup">;
+// Reflection that changes the AST: completes a class, instantiates a
+// declaration, declares implicit members or forces a definition.
+def ASTMutation : APIClass<"AST mutation">;
+// Compiles, instantiates, JITs, links, loads, constructs, destroys, calls
+// or evaluates; and the interpreter's lifetime, paths and streams.
+def Generation : APIClass<"generation">;
+
 // Base class for all CppInterOp API functions.
 class CppInterOpAPI {
   // The C++ function name as it appears in Cpp::.
@@ -214,4 +234,20 @@ class CppInterOpAPI {
   // it uses types that cannot be mapped to C). The emitter will warn
   // for any skipped function so gaps are visible.
   bit NoCWrapper = false;
+  // Its class (above); every def sets it.
+  APIClass Class = ?;
+  // Why no region of its tests measures the function; empty: one must,
+  // which the test run checks (benchmarks/README.md).
+  string NotBenchmarked = "";
+  // A hot path: its rows get the stricter thresholds and their time per
+  // call is measured, and Cpp::<CppName> is watched.
+  bit Hot = false;
+  // True: a region measures a failing call, a row "E <Function>(<case>)";
+  // false if it has none worth measuring (benchmarks/README.md).
+  // FIXME: Derive this from the return type once the API returns
+  // Cpp::Result<T> (#1251): a Result return means an error case to measure.
+  bit ErrorCase = true;
+  // More functions to watch for it, as callgrind demangles them, e.g. a
+  // helper that it calls and that is not inlined. Implies Hot.
+  list<string> Watch = [];
 }

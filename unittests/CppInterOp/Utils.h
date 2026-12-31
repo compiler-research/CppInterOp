@@ -2,6 +2,9 @@
 #define CPPINTEROP_UNITTESTS_LIBCPPINTEROP_UTILS_H
 
 #include "../../lib/CppInterOp/Compatibility.h"
+#ifndef CPPINTEROP_USE_CLING
+#include "../../lib/CppInterOp/CppInterOpInterpreter.h"
+#endif
 #include "../../lib/CppInterOp/Unwrap.h"
 
 #include "CppInterOp/CppInterOp.h"
