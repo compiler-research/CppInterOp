@@ -28,7 +28,7 @@ jobs:
           fetch-depth: 0     # the merge base with the base branch
           persist-credentials: false
 
-      - uses: compiler-research/ci-workflows/actions/setup-clang-tidy@716b12e591fa74aa9fd59674bd486e214bbde6fc
+      - uses: compiler-research/ci-workflows/actions/setup-clang-tidy@main
         with:
           version: '22'
           os: ubuntu-24.04
@@ -39,7 +39,5 @@ jobs:
           build-targets: >-
             CppInterOpTableGen CppInterOpBenchInc googletest
             googlebenchmark
-          # The recipes of the same ci-workflows commit.
-          ref: 716b12e591fa74aa9fd59674bd486e214bbde6fc
 
-      - uses: compiler-research/ci-workflows/actions/clang-tidy-review@716b12e591fa74aa9fd59674bd486e214bbde6fc
+      - uses: compiler-research/ci-workflows/actions/clang-tidy-review@main

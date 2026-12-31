@@ -29,8 +29,10 @@ jobs:
       actions: read          # the artifact
       pull-requests: write   # the review and the status comment
     steps:
-      # A full SHA: the job holds a token that can write.
-      - uses: compiler-research/ci-workflows/actions/clang-tidy-review/post@716b12e591fa74aa9fd59674bd486e214bbde6fc
+      # Follows main like ci-status.yml. The job holds a token that can
+      # write: a repository that wants to review each change first pins a
+      # full SHA here instead.
+      - uses: compiler-research/ci-workflows/actions/clang-tidy-review/post@main
         with:
           max-comments: 10
           status: true
