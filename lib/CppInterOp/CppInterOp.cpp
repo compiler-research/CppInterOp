@@ -1852,6 +1852,12 @@ static void GetClassDecls(ConstDeclRef DRef, std::vector<HandleType>& methods) {
       }
       if (CXXCD->isDeleted())
         continue;
+      // The derived class declares its own default constructor whenever it
+      // inherits one, and inherited copy and move constructors are never
+      // candidates ([over.match.funcs]). Base(int = 0) and Base(...) stay.
+      if ((CXXCD->getNumParams() == 0 && !CXXCD->isVariadic()) ||
+          CXXCD->isCopyOrMoveConstructor())
+        continue;
 
       // Result is appended to the decls, i.e. CXXRD, iterator
       // non-shadowed decl will be push_back later
