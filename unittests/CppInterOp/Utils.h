@@ -11,12 +11,15 @@
 #include "CppInterOp/CppInterOpTypes.h"
 #define CPPINTEROP_TEST_MODE CppInterOpTest
 
+#include "gtest/gtest.h"
+
+#include <cstdlib>
 #include <cstring>
 #include <memory>
 #include <string>
+#include <type_traits>
 #include <utility>
 #include <vector>
-#include "gtest/gtest.h"
 
 using namespace clang;
 using namespace llvm;
@@ -90,13 +93,18 @@ inline Cpp::FuncRef FindMethod(Cpp::DeclRef scope, const std::string& name,
 }
 
 // The value of \p R. If \p R has an error, fails the test at \p File and
-// \p Line with its message and returns a default T, which T must have (a
-// handle's is null; the test goes on without a value). Use VALUE_OF.
+// \p Line with its message and returns a default T (a handle's is null; the
+// test goes on without a value), or, for a T without one, aborts the test
+// binary. Use VALUE_OF.
 template <typename T, typename E>
 T valueOf(cppinterop_result::Result<T, E>&& R, const char* File, int Line) {
   if (!R.ok()) {
     ADD_FAILURE_AT(File, Line) << "unexpected error: " << R.message();
-    return T();
+    // A T that cannot be made empty, such as a JitCall, aborts the binary.
+    if constexpr (std::is_default_constructible_v<T>)
+      return T();
+    else
+      std::abort();
   }
   return std::move(R).value();
 }
@@ -183,7 +191,11 @@ public:
   CreateInterpreter(const std::vector<const char*>& Args = {},
                     const std::vector<const char*>& GpuArgs = {}) {
     auto mergedArgs = TestUtils::GetInterpreterArgs(Args);
-    return Cpp::CreateInterpreter(mergedArgs, GpuArgs);
+    auto I = Cpp::CreateInterpreter(mergedArgs, GpuArgs);
+    // A null interpreter fails the test where it is used; why is here.
+    if (!I.ok())
+      ADD_FAILURE() << "CreateInterpreter: " << I.message();
+    return std::move(I).value_or(nullptr);
   }
 
   bool IsOutOfProcess() {

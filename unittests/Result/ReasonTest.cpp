@@ -155,6 +155,60 @@ TEST(ReasonTest, Result_AssignFromWhatItOwns) {
   EXPECT_TRUE(R.reason() == LookupError::NotFound);
 }
 
+namespace {
+// Counts its copies and moves.
+struct Counted {
+  static int Copies;
+  static int Moves;
+  int V = 0;
+  Counted() = default;
+  explicit Counted(int V) : V(V) {}
+  Counted(const Counted& O) : V(O.V) { ++Copies; }
+  Counted(Counted&& O) noexcept : V(O.V) { ++Moves; }
+  Counted& operator=(const Counted&) = default;
+  Counted& operator=(Counted&&) = default;
+  ~Counted() = default;
+  static void reset() { Copies = Moves = 0; }
+};
+int Counted::Copies = 0;
+int Counted::Moves = 0;
+} // namespace
+
+// A value that is not plain data is moved or copied into a Result once, and
+// value_or() of a temporary moves it out.
+TEST(ReasonTest, Result_ValueThatOwnsMovesOnce) {
+  const Counted C(1);
+  Counted::reset();
+  const Result<Counted> Moved(Counted(1));
+  EXPECT_EQ(Moved->V, 1);
+  EXPECT_EQ(Counted::Moves, 1);
+  EXPECT_EQ(Counted::Copies, 0);
+  Counted::reset();
+  const Result<Counted> Copied(C);
+  EXPECT_EQ(Counted::Copies, 1);
+  EXPECT_EQ(Counted::Moves, 0);
+  // Of a Result that is not a temporary, value_or() copies.
+  Counted::reset();
+  EXPECT_EQ(Copied.value_or(Counted(0)).V, 1);
+  EXPECT_EQ(Counted::Copies, 1);
+  // Of a temporary, it moves: once in, once out.
+  Counted::reset();
+  const Counted Out = Result<Counted>(Counted(2)).value_or(Counted(0));
+  EXPECT_EQ(Out.V, 2);
+  EXPECT_EQ(Counted::Moves, 2);
+  EXPECT_EQ(Counted::Copies, 0);
+  Counted::reset();
+  const Counted Fallback =
+      Result<Counted>(LookupError::NotFound).value_or(Counted(3));
+  EXPECT_EQ(Fallback.V, 3);
+  EXPECT_EQ(Counted::Copies, 0);
+  // A value that only moves.
+  const std::unique_ptr<int> P =
+      Result<std::unique_ptr<int>>(std::make_unique<int>(4)).value_or(nullptr);
+  ASSERT_TRUE(P);
+  EXPECT_EQ(*P, 4);
+}
+
 TEST(ReasonTest, Result_PassesTheReasonOn) {
   EXPECT_EQ(*findValue(1), 7);
   EXPECT_TRUE(findValue(0).reason() == LookupError::NotFound);

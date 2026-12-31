@@ -43,6 +43,9 @@ add_tblgen_test(ErrorNoSystem api
   "F returns a Result<T, Error>: list SystemError" API API_ERROR_NO_SYSTEM)
 add_tblgen_test(ReasonSystem api
   "F returns a Result<T>, which holds no SystemError" API API_REASON_SYSTEM)
+add_tblgen_test(ResultCWrapper api
+  "ErrorRules\\.td.*error: F returns a Result: set NoCWrapper = true"
+  API API_RESULT_C_WRAPPER)
 # A test that runs the generator on \p td, in this directory, and passes
 # when tblgen accepts it and writes the regular expression \p match
 # (Generates.cmake). A regular expression has no ';', which would make it a

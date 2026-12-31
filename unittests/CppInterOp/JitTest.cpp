@@ -49,7 +49,7 @@ MEASURED_TYPED_TEST(CPPINTEROP_TEST_MODE, Jit_InsertOrReplaceJitSymbol) {
       Cpp::InsertOrReplaceJitSymbol("printf", (uint64_t)&printf_jit).ok());
 
   testing::internal::CaptureStderr();
-  Cpp::Process("printf(\"Blah\");");
+  ASSERT_TRUE(Cpp::Process("printf(\"Blah\");").ok());
   std::string cerrs = testing::internal::GetCapturedStderr();
   EXPECT_STREQ(cerrs.c_str(), "printf_jit called!\n");
 

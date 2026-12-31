@@ -28,12 +28,10 @@ infrastructure are described first.
 
 ## Breaking changes: errors as `Cpp::Result`
 
-Functions that can fail start to return a `Cpp::Result` instead of a null
-handle, a `bool` or text on stderr, without compatibility shims; so far
-`LookupDatamember`, `LoadLibrary`, `InstantiateTemplate`,
-`BestOverloadFunctionMatch`, `InstantiateTemplateFunctionFromString` and
-`InsertOrReplaceJitSymbol`. The documentation of each function and the error
-reference list what it may return; see `docs/ErrorHandling.rst`. With
+Functions that can fail return a `Cpp::Result` instead of a null handle, a
+`bool` or text on stderr, without compatibility shims. The documentation of
+each function and the error reference list what it may return; see
+`docs/ErrorHandling.rst`. With
 `CPPINTEROP_ABI_BREAKING_CHECKS` (`WITH_ASSERTS` by default, as
 `LLVM_ABI_BREAKING_CHECKS`), a `Result<T, Error>` whose error nobody looked at
 aborts.
@@ -57,10 +55,11 @@ aborts.
   marked invalid: a later call for it returns the `InstantiationError`
   again, without the diagnostics, which Clang reports once. With cling the
   failed input is undone, and a later call instantiates and reports again.
-- `DeleteInterpreter` returns `false` while a call of `InstantiateTemplate`,
-  `InstantiateTemplateFunctionFromString` or `InsertOrReplaceJitSymbol` on
-  that interpreter has not returned, of any thread, as when code that the
-  interpreter runs calls it.
+- `DeleteInterpreter` refuses, with `UsageError::InvalidArgument`, while a
+  call on that interpreter that compiles, instantiates, links or runs code,
+  such as `Declare`, `Process`, `Evaluate`, `InstantiateTemplate` or
+  `GetFunctionAddress`, has not returned, of any thread, as when code that
+  the interpreter runs calls it.
 - The `Status`, `ErrorRef`, `DiagnosticRef` and `CapturedError` API of
   `Error.h` (with `GetStatus`, `GetDiagnostics`, the `GetDiagnostic*`
   functions, `GetPendingDiagnosticCount`, `GetPendingDiagnostic`,
@@ -92,6 +91,77 @@ aborts.
 - With clang-repl, an input that `Process` or `Declare` cannot parse or run
   prints one `Failed to process: ` prefix, instead of
   `Failed to parse via ::process:` or `Failed to execute via ::process:`.
+
+`Declare`, `Process` and `Undo` return a `Result<void, Error>` instead of an
+`int`, and `Evaluate` an error instead of an empty `Box`; the interpreter
+management functions, such as `ActivateInterpreter` and
+`UseExternalInterpreter`, return a `Result<void>` instead of a `bool`. The new
+reasons are `LookupError::Overloaded`, for a name of several declarations,
+such as functions, where one is wanted, `UsageError::Deleted`, for a deleted
+function that a call cannot call or take the address of, and
+`UsageError::Incomplete`, for a class, function or variable without a
+definition. Lookups (`GetNamed`, `GetScope`, `GetType`) tell a name that is
+not found from one with several declarations (`Overloaded`); within a class
+or namespace, they also tell an ambiguous name (`Ambiguous`) from a set of
+functions.
+
+Errors are no longer printed, except what Clang reports during
+`BestOverloadFunctionMatch`, what ORC reports as failing to materialize for
+want of a missing symbol, what cling prints of what does not link, the errors
+of `cppinterop_Evaluate`, `cppinterop_LoadLibrary`,
+`cppinterop_CreateInterpreter` and `cppinterop_Declare`, which return none, a
+symbol that `CreateInterpreter` fails to define in the JIT, and, once per
+process, what the first lookup of an address finds wrong in earlier input when
+it makes the JIT (issue #1265); warnings of code that compiles still are. Other
+changes that a caller sees:
+
+- The C API loses the generated wrappers of the 33 functions that now return
+  a `Result`, until the C layer returns errors.
+- `cppinterop_CreateInterpreter`, `cppinterop_Declare` and
+  `cppinterop_GetNamed` keep their C signatures, written by hand, so that a
+  client in pure C can still set up. On failure, `cppinterop_CreateInterpreter`
+  returns null and prints why to stderr, `cppinterop_Declare` returns 1 and
+  prints the error unless `silent` is set, and `cppinterop_GetNamed` returns
+  null, also for a name with several declarations, and prints nothing.
+- `MakeFunctionCallable` returns why there is no wrapper instead of printing
+  it: a wrapper that does not compile is a `CompileError`.
+- `GetFunctionAddress` of a name of no symbol is `LookupError::NotFound`.
+- `IsComplete` instantiates a class template specialization, as `SizeOf`
+  does; one that does not instantiate is not complete. `GetNumBases` and
+  `GetBaseClass` instantiate one the same way, implicitly, instead of as an
+  explicit instantiation definition, which also instantiated and emitted
+  every member.
+- `IsVisibleName` is false for a class whose definition is invalid.
+- `GetBaseClass`, and `GetNamed`, `GetScope` and `GetType` in a class, return
+  `UsageError::InvalidArgument` for a class whose definition is invalid, and
+  `UsageError::Incomplete` for one without a definition, where `GetNamed`
+  returned `LookupError::NotFound`.
+- `UnloadLibrary` returns `LookupError::NotFound` for a library that is not
+  loaded; `LookupLibrary` and `SearchLibrariesForSymbol` return `NotFound`
+  instead of an empty string. The three refuse a null name.
+- `Demangle` returns `UsageError::InvalidArgument` for a name that does not
+  demangle, instead of an empty string.
+- `ObjToString` returns `UsageError::Unsupported` with clang-repl, which has
+  no value printer for an object of a given type, instead of asserting.
+- `MakeVTableOverlay` returns why it refuses, instead of a null overlay:
+  `UsageError::InvalidArgument`, `Incomplete` or `Unsupported`.
+- `GetFunctionReturnType` of an instantiation whose return type is `auto`
+  deduces it: a body that does not instantiate is an `InstantiationError`,
+  and a constraint that does not compile a `CompileError`, where it returned
+  `auto`.
+- `GetFunctionAddress` of an instantiation whose symbol the JIT already
+  resolves, such as one from a library, returns that address, without
+  instantiating the body; it refuses a deleted function with
+  `UsageError::Deleted`.
+- `GetOrForceDefinition` of a specialization of a function template without
+  a body returns `UsageError::Incomplete`, and leaves it valid.
+- On Emscripten, whose JIT reports a link failure as a string, what does not
+  link is a `SystemError`, not a `LinkError`.
+- `GetFunctionReturnType` refuses a handle that is not a function.
+- `GetVariableOffset` of a field refuses a `parent` that is not a class (or a
+  typedef of one), which it ignored.
+- `GetBaseClass` of a dependent base, such as a template parameter, returns
+  `LookupError::WrongKind` instead of a null class.
 
 ## Introspection
 

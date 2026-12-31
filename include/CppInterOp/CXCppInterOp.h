@@ -18,6 +18,10 @@
 
 #include "CppInterOp/CppInterOpTypes.h"
 
+// Also a C header: <stddef.h>, not <cstddef>.
+// NOLINTNEXTLINE(modernize-deprecated-headers)
+#include <stddef.h>
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -44,6 +48,23 @@ cppinterop_GetClassTemplatedMethods(const char* name, CppConstDeclRef parent);
 /// and this function prints the other errors); written by hand, as no wrapper
 /// is generated for a \c Result<void, Error>.
 CPPINTEROP_API bool cppinterop_LoadLibrary(const char* lib_stem, bool lookup);
+
+/// C wrapper of Cpp::CreateInterpreter, written by hand, as no wrapper is
+/// generated for a \c Result. \returns the interpreter, or null on failure,
+/// and then prints why to stderr.
+CPPINTEROP_API CppInterpRef
+cppinterop_CreateInterpreter(const char** Args_data, size_t Args_size,
+                             const char** GpuArgs_data, size_t GpuArgs_size);
+
+/// C wrapper of Cpp::Declare, written by hand. \returns 0 on success, and
+/// nonzero on failure, when it prints the error to stderr unless \c silent is
+/// set.
+CPPINTEROP_API int cppinterop_Declare(const char* code, bool silent);
+
+/// C wrapper of Cpp::GetNamed, written by hand. \returns the declaration, or
+/// null when the lookup fails (for a null \c name too), without printing.
+CPPINTEROP_API CppDeclRef cppinterop_GetNamed(const char* name,
+                                              CppConstDeclRef parent);
 
 #ifdef __cplusplus
 } // extern "C"

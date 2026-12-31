@@ -465,6 +465,11 @@ bool LLVMErrorCapture::hasErrorDiagsSlow() const {
   });
 }
 
+bool LLVMErrorCapture::hasPendingLinkErrors() const {
+  const std::scoped_lock<CaptureChain::SpinLock> Lock(II.Captures->Guard);
+  return !II.Captures->Pending.empty();
+}
+
 void LLVMErrorCapture::dropErrors() {
   // An error with the notes that follow it, which belong to it: in order.
   bool OfError = false;
@@ -504,6 +509,14 @@ static Error MakeLinkError(StoredLinkError L) {
   const LinkError E{L.Why,
                     ListView<const char*>::of(O.Refs.data(), O.Refs.size())};
   return Error::make(E, std::move(O));
+}
+
+Error LLVMErrorCapture::takeCompileError() {
+  if (!hasErrorDiags())
+    return Error::success();
+  DiagnosticOwner O(Diags);
+  const CompileError C{O.view()};
+  return Error::make(C, std::move(O));
 }
 
 Error LLVMErrorCapture::take(llvm::Error E) {
@@ -577,6 +590,8 @@ Error LLVMErrorCapture::take(llvm::Error E) {
   // The warnings of the code that compiled stay, to be reported.
   return MakeLinkError(std::move(Own));
 }
+
+Error MakeCompileError() { return Error::make(CompileError{{}}); }
 
 Error toError(llvm::Error E) {
   if (!E)

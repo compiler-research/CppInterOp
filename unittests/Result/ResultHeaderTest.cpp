@@ -149,6 +149,10 @@ TEST(ResultHeaderTest, Result_MoveOnlyValue) {
   const std::unique_ptr<int> P = std::move(B).value();
   ASSERT_TRUE(P);
   EXPECT_EQ(*P, 3);
+  const std::unique_ptr<int> Q =
+      Result<std::unique_ptr<int>>(std::make_unique<int>(4)).value_or(nullptr);
+  ASSERT_TRUE(Q);
+  EXPECT_EQ(*Q, 4);
 }
 
 // Error and Result copy, as shared_ptr: a copy is another reference.

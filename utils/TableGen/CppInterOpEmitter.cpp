@@ -196,6 +196,11 @@ std::vector<APIRecord> collectAPIs(const RecordKeeper& Records) {
       PrintFatalError(Rec->getLoc(), R.CppName +
                                          " returns a Result<T>, which holds "
                                          "no SystemError");
+    // A Result has no C type until the C layer returns errors: no C wrapper
+    // can return it, by construction rather than by a warning.
+    if (R.ReturnsResult && !R.NoCWrapper)
+      PrintFatalError(Rec->getLoc(),
+                      R.CppName + " returns a Result: set NoCWrapper = true");
     APIs.push_back(std::move(R));
   }
   return APIs;
@@ -472,8 +477,9 @@ static std::string substPlaceholder(StringRef Pattern, StringRef Placeholder,
   return Result;
 }
 
-/// Returns true if all types in the function are in the CTypeMap.
-/// If not, and the function is not marked NoCWrapper, emits a warning.
+/// Returns true if all types in the function are in the CTypeMap. If not,
+/// and the function is not marked NoCWrapper, writes a warning to
+/// \p Warnings. A function that returns a Result is marked (collectAPIs).
 static bool canGenerateCWrapper(const APIRecord& R,
                                 const StringMap<CTypeMapEntry>& TypeMap,
                                 raw_ostream& Warnings) {

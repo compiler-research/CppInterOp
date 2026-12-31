@@ -25,8 +25,8 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, Consumer_FollowsItsInterpreterWhenActivated) {
   Cpp::InterpRef I1 = TestFixture::CreateInterpreter();
   Cpp::InterpRef I2 = TestFixture::CreateInterpreter();
   ASSERT_TRUE(I1 && I2);
-  ASSERT_TRUE(Cpp::ActivateInterpreter(I1));
-  ASSERT_EQ(Cpp::Declare("int only_in_i1() { return 1; }"), 0);
+  ASSERT_TRUE(Cpp::ActivateInterpreter(I1).ok());
+  ASSERT_TRUE(Cpp::Declare("int only_in_i1() { return 1; }").ok());
 
   testing::internal::CaptureStderr();
   auto R = Cpp::InstantiateTemplateFunctionFromString("no_such_function()");
@@ -35,7 +35,7 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, Consumer_FollowsItsInterpreterWhenActivated) {
   EXPECT_TRUE(Cpp::InstantiateTemplateFunctionFromString("only_in_i1").ok());
 
   // Each interpreter compiles in its own AST: I2 has no only_in_i1.
-  ASSERT_TRUE(Cpp::ActivateInterpreter(I2));
+  ASSERT_TRUE(Cpp::ActivateInterpreter(I2).ok());
   testing::internal::CaptureStderr();
   auto R2 = Cpp::InstantiateTemplateFunctionFromString("only_in_i1");
   EXPECT_EQ(testing::internal::GetCapturedStderr(), "");
@@ -44,29 +44,35 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, Consumer_FollowsItsInterpreterWhenActivated) {
 
   // Either order works, also out of process: an executor inherits no
   // descriptor of an earlier one (see ErrorKinds_DeleteMiddleInterpreter).
-  EXPECT_TRUE(Cpp::DeleteInterpreter(I2));
-  EXPECT_TRUE(Cpp::DeleteInterpreter(I1));
+  EXPECT_TRUE(Cpp::DeleteInterpreter(I2).ok());
+  EXPECT_TRUE(Cpp::DeleteInterpreter(I1).ok());
 }
 
 TYPED_TEST(CPPINTEROP_TEST_MODE, Consumer_SilentDeclareSurvivesFailedCodegen) {
   TestFixture::CreateInterpreter();
 
-  EXPECT_EQ(0, Cpp::Declare(R"(
+  EXPECT_TRUE(Cpp::Declare(R"(
     namespace SilentCodegen {
     struct Event { int num; union Shared { double a; int b; } shrd; };
-    })"));
+    })")
+                  .ok());
 
   // compiling bad code
-  EXPECT_NE(0, Cpp::Declare(R"(
+  // A silent input that does not compile is a CompileError without the
+  // diagnostics, which it did not ask for.
+  auto R = Cpp::Declare(R"(
     namespace SilentCodegen {
     void init(Shared** self, const double& a = 0, const int& b = 0) {
       *self = new Shared{a, b};
     }
     })",
-                            /*silent=*/true));
+                        /*silent=*/true);
+  const auto* E = R.getAs<Cpp::CompileError>();
+  ASSERT_TRUE(E) << R.message();
+  EXPECT_TRUE(E->Diagnostics.empty());
 
   // The interpreter is still usable afterwards.
-  EXPECT_EQ(0, Cpp::Declare("int after_failed_probe = 42;"));
+  EXPECT_TRUE(Cpp::Declare("int after_failed_probe = 42;").ok());
   EXPECT_TRUE(Cpp::GetNamed("after_failed_probe"));
 }
 
@@ -92,8 +98,8 @@ TEST(DiagnosticTest, Consumer_ThreadsReturnOutOfOrder) {
 #ifdef __EMSCRIPTEN__
   GTEST_SKIP() << "no threads";
 #endif
-  Cpp::CreateInterpreter({}, {});
-  ASSERT_EQ(Cpp::Declare("template <int N> int thr_f() { return N; }"), 0);
+  ASSERT_TRUE(Cpp::CreateInterpreter({}, {}).ok());
+  ASSERT_TRUE(Cpp::Declare("template <int N> int thr_f() { return N; }").ok());
   AIn = BIn = ADone = ASawB = BSawADone = false;
   int (*CbA)() = [] {
     AIn = true;
@@ -120,11 +126,11 @@ TEST(DiagnosticTest, Consumer_ThreadsReturnOutOfOrder) {
     if (!WaitFor(AIn))
       return;
     // A's call, which captures, has not returned.
-    BDeleted = Cpp::DeleteInterpreter();
+    BDeleted = Cpp::DeleteInterpreter().ok();
     // No call of this thread captures: the warning is printed now, before
     // the mark, not taken by A's capture, which would print it when A's call
     // returns.
-    BDeclared = Cpp::Declare("#warning thr_bw\nint thr_bp = 0;") == 0;
+    BDeclared = Cpp::Declare("#warning thr_bw\nint thr_bp = 0;").ok();
     std::fputs("thr_b_mark\n", stderr);
     auto R = Cpp::InstantiateTemplateFunctionFromString(
         ("(" + Call(CbB) + ", thr_f<2>)").c_str());
@@ -173,7 +179,7 @@ TEST(DiagnosticTest, Consumer_ThreadsReturnOutOfOrder) {
   // No call captures: the warning is printed. A #warning, which every backend
   // reports as a warning: cling on Windows turns deprecation warnings off.
   testing::internal::CaptureStderr();
-  EXPECT_EQ(Cpp::Declare("#warning thr_w\nint thr_wp = 0;"), 0);
+  EXPECT_TRUE(Cpp::Declare("#warning thr_w\nint thr_wp = 0;").ok());
   EXPECT_NE(testing::internal::GetCapturedStderr().find("thr_w"),
             std::string::npos);
   testing::internal::CaptureStderr();
@@ -183,5 +189,5 @@ TEST(DiagnosticTest, Consumer_ThreadsReturnOutOfOrder) {
   EXPECT_TRUE(Cpp::InstantiateTemplateFunctionFromString("thr_f<3>").ok());
   // A capture of a thread that has returned does not keep the interpreter in
   // use.
-  EXPECT_TRUE(Cpp::DeleteInterpreter());
+  EXPECT_TRUE(Cpp::DeleteInterpreter().ok());
 }

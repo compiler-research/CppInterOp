@@ -383,7 +383,7 @@ public:
   [[nodiscard]] bool isBorrowed() const { return !ownedInner; }
 
 public:
-  static std::unique_ptr<Interpreter>
+  static llvm::Expected<std::unique_ptr<Interpreter>>
   create(int argc, const char* const* argv, const char* llvmdir = nullptr,
          const std::vector<std::shared_ptr<clang::ModuleFileExtension>>&
              moduleExtensions = {},
@@ -406,22 +406,19 @@ public:
       std::tie(stdin_fd, stdout_fd, stderr_fd) =
           initAndGetFileDescriptors(vargs, *io_ctx);
 
-      if (stdin_fd == -1 || stdout_fd == -1 || stderr_fd == -1) {
-        llvm::errs()
-            << "Redirection files creation failed for Out-Of-Process JIT\n";
-        return nullptr;
-      }
+      if (stdin_fd == -1 || stdout_fd == -1 || stderr_fd == -1)
+        return llvm::createStringError(
+            "cannot create the files that redirect the out-of-process JIT");
     }
 
     // Currently, we can't pass IOContext in `createClangInterpreter`, that's
     // why fd's are passed. This should be refactored later.
     clang::CompilerInstance* deviceCI = nullptr;
-    auto CI = compat::createClangInterpreter(vargs, stdin_fd, stdout_fd,
-                                             stderr_fd, &deviceCI);
-    if (!CI) {
-      llvm::errs() << "Interpreter creation failed\n";
-      return nullptr;
-    }
+    auto CIOrErr = compat::createClangInterpreter(vargs, stdin_fd, stdout_fd,
+                                                  stderr_fd, &deviceCI);
+    if (!CIOrErr)
+      return CIOrErr.takeError();
+    std::unique_ptr<clang::Interpreter> CI = std::move(*CIOrErr);
 
 #if defined(_WIN32) && (defined(_M_IX86) || defined(__i386__))
     // getExecutionEngine forces executor creation; install the generator
@@ -530,6 +527,8 @@ public:
     static bool make_engine_once = true;
     if (make_engine_once) {
       if (auto Err = inner->ParseAndExecute(""))
+        // FIXME: Still printed, though a lookup returns its own error; it can
+        // be earlier input's, once per process (issue #1265).
         llvm::logAllUnhandledErrors(std::move(Err), llvm::errs(), "Error:");
       make_engine_once = false;
     }
@@ -615,9 +614,14 @@ public:
   }
 
   /// process() without printing: the error of the parse or of the execution.
+  /// \p ParseFailed, if given, says whether the input did not parse, as
+  /// opposed to not run.
   llvm::Error processOrError(const std::string& input,
-                             clang::PartialTranslationUnit** PTU = nullptr) {
+                             clang::PartialTranslationUnit** PTU = nullptr,
+                             bool* ParseFailed = nullptr) {
     auto PTUOrErr = Parse(input);
+    if (ParseFailed)
+      *ParseFailed = !PTUOrErr;
     if (!PTUOrErr)
       return PTUOrErr.takeError();
 
@@ -638,6 +642,10 @@ public:
     return Execute(*PTUOrErr);
   }
 
+  llvm::Error evaluateOrError(const std::string& input, clang::Value& V) {
+    return ParseAndExecute(input, &V);
+  }
+
   CompilationResult evaluate(const std::string& input, clang::Value& V) {
     if (auto Err = ParseAndExecute(input, &V)) {
       llvm::logAllUnhandledErrors(std::move(Err), llvm::errs(),
@@ -647,8 +655,12 @@ public:
     return Interpreter::kSuccess;
   }
 
+  /// \p OutErr is why ParseAndExecute failed, or why the symbol of the
+  /// function does not resolve, such as a link failure; null with no error in
+  /// syntax-only mode.
   void* compileFunction(llvm::StringRef name, llvm::StringRef code,
-                        bool ifUnique, bool withAccessControl) {
+                        bool ifUnique, bool withAccessControl,
+                        llvm::Error& OutErr) {
     //
     //  Compile the wrapper code.
     //
@@ -669,14 +681,18 @@ public:
 
     if (auto Err = ParseAndExecute(code)) {
       LO.AccessControl = SavedAccessControl;
-      llvm::logAllUnhandledErrors(std::move(Err), llvm::errs(),
-                                  "Failed to compileFunction: ");
+      OutErr = std::move(Err);
       return nullptr;
     }
 
     LO.AccessControl = SavedAccessControl;
 
-    return getAddressOfGlobal(name);
+    auto AddrOrErr = getSymbolAddressFromLinkerName(name);
+    if (!AddrOrErr) {
+      OutErr = AddrOrErr.takeError();
+      return nullptr;
+    }
+    return AddrOrErr->toPtr<void*>();
   }
 
   const clang::CompilerInstance* getCI() const { return getCompilerInstance(); }
@@ -783,33 +799,7 @@ public:
     }
   }
 
-  std::string toString(const char* type, void* obj) {
-    assert(0 && "toString is not implemented!");
-    std::string ret;
-    return ret; // TODO: Implement
-  }
-
-  CompilationResult undo(unsigned N = 1) {
-    if (llvm::Error Err = Undo(N)) {
-      llvm::logAllUnhandledErrors(std::move(Err), llvm::errs(),
-                                  "Failed to undo via ::undo");
-      return kFailure;
-    }
-    return kSuccess;
-  }
-
 }; // Interpreter
 } // namespace CppInternal
-
-namespace compat {
-inline void InstantiateClassTemplateSpecialization(
-    Interpreter& interp, clang::ClassTemplateSpecializationDecl* CTSD) {
-  interp.getSema().InstantiateClassTemplateSpecialization(
-      clang::SourceLocation::getFromRawEncoding(1), CTSD,
-      clang::TemplateSpecializationKind::TSK_ExplicitInstantiationDefinition,
-      /*Complain=*/true,
-      /*PrimaryHasMatchedPackOnParmToNonPackOnArg=*/false);
-}
-} // namespace compat
 
 #endif // CPPINTEROP_INTERPRETER_H

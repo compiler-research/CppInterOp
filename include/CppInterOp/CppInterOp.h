@@ -84,7 +84,8 @@ using UniqueVTableOverlay =
 /// state (Python handles, closures) tied to the object's lifetime. The
 /// callback must not throw: it runs inside a C++ destructor, so an
 /// escaping exception is undefined behavior.
-inline UniqueVTableOverlay MakeUniqueVTableOverlay(
+/// \returns the overlay, or the reason MakeVTableOverlay gives.
+inline Result<UniqueVTableOverlay> MakeUniqueVTableOverlay(
     void* inst, DeclRef base,
     std::initializer_list<std::pair<ConstFuncRef, void*>> overrides,
     std::size_t n_extra_prefix_slots = 0,
@@ -97,9 +98,12 @@ inline UniqueVTableOverlay MakeUniqueVTableOverlay(
     methods.push_back(p.first);
     fns.push_back(p.second);
   }
-  return UniqueVTableOverlay{MakeVTableOverlay(
-      inst, base, methods.data(), fns.data(), methods.size(),
-      n_extra_prefix_slots, on_destroy, cleanup_data)};
+  Result<VTableOverlay*> O =
+      MakeVTableOverlay(inst, base, methods.data(), fns.data(), methods.size(),
+                        n_extra_prefix_slots, on_destroy, cleanup_data);
+  if (!O)
+    return O.error();
+  return UniqueVTableOverlay{*O};
 }
 
 } // namespace Cpp

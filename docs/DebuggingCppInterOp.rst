@@ -52,11 +52,13 @@ Here's a comprehensive example that demonstrates common CppInterOp usage pattern
   #include <iostream>
 
   void run_code(std::string code) {
-    Cpp::Declare(code.c_str());
+    if (auto R = Cpp::Declare(code.c_str()); !R.ok())
+      std::cerr << R.message() << '\n';
   }
 
   int main(int argc, char *argv[]) { 
-    Cpp::CreateInterpreter({"-gdwarf-4", "-O0"});
+    if (!Cpp::CreateInterpreter({"-gdwarf-4", "-O0"}).ok())
+      return 1;
     std::vector<Cpp::TCppScope_t> Decls;
     std::string code = R"(
   #include <iostream>
@@ -125,7 +127,8 @@ For debugging the main executable and compiled portions of your CppInterOp appli
         std::ofstream file(filename);
         file << code;
         file.close();
-        Cpp::Declare(code.c_str());
+        if (auto R = Cpp::Declare(code.c_str()); !R.ok())
+          std::cerr << R.message() << '\n';
     }
 
 .. note::

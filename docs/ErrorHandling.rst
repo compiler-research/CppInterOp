@@ -7,7 +7,9 @@ function returns is not printed; the caller decides what to do with it.
 Warnings of code that compiles still reach the interpreter's diagnostic
 consumer (stderr by default). Failures that no function returns, for example
 of code that runs later, go to stderr, as does the reason that
-``cppinterop_LoadLibrary`` of the C API, which returns a ``bool``, fails.
+``cppinterop_LoadLibrary``, ``cppinterop_CreateInterpreter`` or
+``cppinterop_Declare`` (unless ``silent``) of the C API, which return no
+error, fails.
 ``BestOverloadFunctionMatch`` returns why no candidate fits, but a hard error
 that Clang reports while it matches, such as a template that is nested too
 deep, goes to the consumer too. With cling, and in an interpreter that
@@ -33,9 +35,10 @@ including the first ``Error::message()`` of an ``OverloadError`` or
 interpreter, so this holds also for threads that use different interpreters.
 Threads may take turns, also while one waits in code that an interpreter
 runs, such as a callback that releases Python's GIL: then the calls that
-capture (``InstantiateTemplate``, ``InstantiateTemplateFunctionFromString``
-and ``InsertOrReplaceJitSymbol``) get the diagnostics of their own thread,
-and the calls may return in any order, with these exceptions:
+capture, which are those that compile, instantiate, link or run code (such
+as ``Declare``, ``Process``, ``InstantiateTemplate`` and
+``GetFunctionAddress``), get the diagnostics of their own thread, and the
+calls may return in any order, with these exceptions:
 
 - While a call of ``Declare`` with ``silent`` set runs, also while it waits,
   the calls of other threads report no diagnostics: their errors carry none.
@@ -126,6 +129,7 @@ CppInterOp added matches no case: handle it after the switch, rather than in a
      case Cpp::LookupError::NotFound: return ...;
      case Cpp::LookupError::Ambiguous: return ...;
      case Cpp::LookupError::WrongKind: return ...;
+     case Cpp::LookupError::Overloaded: return ...;
      }
      print(R.message());                   // a reason from a newer CppInterOp
    }

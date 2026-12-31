@@ -71,7 +71,8 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, DynamicLibraryManager_Sanity) {
     GTEST_SKIP() << "Test fails for OOP JIT builds";
 
   EXPECT_TRUE(TestFixture::CreateInterpreter());
-  EXPECT_FALSE(Cpp::GetFunctionAddress("ret_zero"));
+  EXPECT_TRUE(Cpp::GetFunctionAddress("ret_zero").reason() ==
+              Cpp::LookupError::NotFound);
 
   std::string BinaryPath = GetExecutablePath(/*Argv0=*/nullptr);
   llvm::StringRef Dir = llvm::sys::path::parent_path(BinaryPath);
@@ -81,30 +82,38 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, DynamicLibraryManager_Sanity) {
   // adds an additional underscore (_) prefix to the lowered names. Figure out
   // how to harmonize that API.
 #ifdef __APPLE__
-  std::string PathToTestSharedLib =
-      Cpp::SearchLibrariesForSymbol("_ret_zero", /*system_search=*/false);
+  std::string PathToTestSharedLib = VALUE_OF(
+      Cpp::SearchLibrariesForSymbol("_ret_zero", /*system_search=*/false));
 #else
-  std::string PathToTestSharedLib =
-      Cpp::SearchLibrariesForSymbol("ret_zero", /*system_search=*/false);
+  std::string PathToTestSharedLib = VALUE_OF(
+      Cpp::SearchLibrariesForSymbol("ret_zero", /*system_search=*/false));
 #endif // __APPLE__
 
   EXPECT_STRNE("", PathToTestSharedLib.c_str())
       << "Cannot find: '" << PathToTestSharedLib << "' in '" << Dir.str()
       << "'";
 
+  // Also by its name, in the search path.
+  auto Found = VALUE_OF(Cpp::LookupLibrary("TestSharedLib"));
+  EXPECT_FALSE(Found.empty());
+
   EXPECT_TRUE(Cpp::LoadLibrary(PathToTestSharedLib.c_str()).ok());
   // Force ExecutionEngine to be created.
-  Cpp::Process("");
+  ASSERT_TRUE(Cpp::Process("").ok());
   // FIXME: Conda returns false to run this code on osx.
 #ifndef __APPLE__
-  EXPECT_TRUE(Cpp::GetFunctionAddress("ret_zero"));
+  EXPECT_TRUE(Cpp::GetFunctionAddress("ret_zero").ok());
 #endif //__APPLE__
 
-  Cpp::UnloadLibrary("TestSharedLib");
+  EXPECT_TRUE(Cpp::UnloadLibrary("TestSharedLib").ok());
+  // Found, but no longer loaded.
+  EXPECT_TRUE(Cpp::UnloadLibrary("TestSharedLib").reason() ==
+              Cpp::LookupError::NotFound);
   // We have no reliable way to check if it was unloaded because posix does not
   // require the library to be actually unloaded but just the handle to be
   // invalidated...
-  // EXPECT_FALSE(Cpp::GetFunctionAddress("ret_zero"));
+  // EXPECT_TRUE(Cpp::GetFunctionAddress("ret_zero").reason() ==
+  //             Cpp::LookupError::NotFound);
 }
 
 // A failed dlopen is a SystemError with the dlerror() text; nothing is printed
@@ -163,15 +172,16 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, DynamicLibraryManager_BasicSymbolLookup) {
     GTEST_SKIP() << "Test fails for OOP JIT builds";
 
   ASSERT_TRUE(TestFixture::CreateInterpreter());
-  EXPECT_FALSE(Cpp::GetFunctionAddress("ret_zero"));
+  // Emscripten's JIT reports a symbol that it does not find as a SystemError.
+  EXPECT_FALSE(Cpp::GetFunctionAddress("ret_zero").ok());
 
   // Load the library manually. Use known preload path (MEMFS path)
   const char* wasmLibPath = "libTestSharedLib.so";  // Preloaded path in MEMFS
   EXPECT_TRUE(Cpp::LoadLibrary(wasmLibPath, false).ok());
 
-  Cpp::Process("");
+  ASSERT_TRUE(Cpp::Process("").ok());
 
-  void* Addr = Cpp::GetFunctionAddress("ret_zero");
+  void* Addr = VALUE_OF(Cpp::GetFunctionAddress("ret_zero"));
   EXPECT_NE(Addr, nullptr) << "Symbol 'ret_zero' not found after dlopen.";
 
   using RetZeroFn = int (*)();
@@ -218,11 +228,12 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, DynamicLibraryManager_SharedWeakGlobals) {
   }
   ASSERT_STRNE("", PathToTestSharedLib.c_str());
   ASSERT_TRUE(Cpp::LoadLibrary(PathToTestSharedLib.c_str()).ok());
-  Cpp::Process(""); // force the execution engine into existence
+  // Force the execution engine into existence.
+  ASSERT_TRUE(Cpp::Process("").ok());
 
   // Repeat TestSharedLib.h's singleton definitions in the JIT (the mangled
   // names must match the library's) and take each side's addresses.
-  ASSERT_FALSE(Cpp::Process(R"(
+  ASSERT_TRUE(Cpp::Process(R"(
     struct SingletonFixture {
       static SingletonFixture& get() {
         static SingletonFixture instance;
@@ -241,10 +252,11 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, DynamicLibraryManager_SharedWeakGlobals) {
       SingletonFixture::get().value = v;
       SingletonFixture::s_inline_member = v + 1;
     }
-  )"));
+  )")
+                  .ok());
 
   auto GetFn = [](const char* Name) {
-    void* A = Cpp::GetFunctionAddress(Name);
+    void* A = VALUE_OF(Cpp::GetFunctionAddress(Name));
     EXPECT_NE(A, nullptr) << Name;
     return A;
   };
@@ -297,10 +309,11 @@ TYPED_TEST(CPPINTEROP_TEST_MODE,
   std::string PathToTestSharedLib = ResolveTestSharedLibPath();
   ASSERT_STRNE("", PathToTestSharedLib.c_str());
   ASSERT_TRUE(Cpp::LoadLibrary(PathToTestSharedLib.c_str()).ok());
-  Cpp::Process(""); // force the execution engine into existence
+  // Force the execution engine into existence.
+  ASSERT_TRUE(Cpp::Process("").ok());
 
   auto GetFn = [](const char* Name) {
-    void* A = Cpp::GetFunctionAddress(Name);
+    void* A = VALUE_OF(Cpp::GetFunctionAddress(Name));
     EXPECT_NE(A, nullptr) << Name;
     return A;
   };
@@ -315,7 +328,7 @@ TYPED_TEST(CPPINTEROP_TEST_MODE,
 
   // Repeat the dynamically initialized singleton in the JIT (matching mangled
   // names). The out-of-line constructor makes clang emit a guarded init.
-  ASSERT_FALSE(Cpp::Process(R"(
+  ASSERT_TRUE(Cpp::Process(R"(
     struct DynamicInitSingleton {
       int value;
       DynamicInitSingleton();
@@ -327,7 +340,8 @@ TYPED_TEST(CPPINTEROP_TEST_MODE,
     extern "C" void* dyn_jit_addr() { return &DynamicInitSingleton::get(); }
     extern "C" int dyn_jit_value() { return DynamicInitSingleton::get().value; }
     extern "C" void dyn_jit_set(int v) { DynamicInitSingleton::get().value = v; }
-  )"));
+  )")
+                  .ok());
 
   auto* JitAddr = reinterpret_cast<void* (*)()>(GetFn("dyn_jit_addr"));
   auto* JitValue = reinterpret_cast<int (*)()>(GetFn("dyn_jit_value"));
@@ -364,20 +378,22 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, DynamicLibraryManager_SharedUsedWeakGlobal) {
   std::string PathToTestSharedLib = ResolveTestSharedLibPath();
   ASSERT_STRNE("", PathToTestSharedLib.c_str());
   ASSERT_TRUE(Cpp::LoadLibrary(PathToTestSharedLib.c_str()).ok());
-  Cpp::Process(""); // force the execution engine into existence
+  // Force the execution engine into existence.
+  ASSERT_TRUE(Cpp::Process("").ok());
 
   // g_used_singleton is mutable and process-defined (demoted); g_used_kept is
   // const (excluded) and survives, forcing the used-list to be rebuilt.
-  ASSERT_FALSE(Cpp::Process(R"(
+  ASSERT_TRUE(Cpp::Process(R"(
     inline int g_used_singleton __attribute__((used)) = 0;
     inline const int g_used_kept __attribute__((used)) = 5;
     extern "C" void* used_jit_addr() { return &g_used_singleton; }
     extern "C" void used_jit_set(int v) { g_used_singleton = v; }
     extern "C" int used_kept_value() { return g_used_kept; }
-  )"));
+  )")
+                  .ok());
 
   auto GetFn = [](const char* Name) {
-    void* A = Cpp::GetFunctionAddress(Name);
+    void* A = VALUE_OF(Cpp::GetFunctionAddress(Name));
     EXPECT_NE(A, nullptr) << Name;
     return A;
   };
@@ -412,9 +428,10 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, DynamicLibraryManager_JitOnlyWeakGlobalKept) {
     GTEST_SKIP() << "the dlsym-based weak-global binding is in-process only";
 
   ASSERT_TRUE(TestFixture::CreateInterpreter());
-  Cpp::Process(""); // force the execution engine into existence
+  // Force the execution engine into existence.
+  ASSERT_TRUE(Cpp::Process("").ok());
 
-  ASSERT_FALSE(Cpp::Process(R"(
+  ASSERT_TRUE(Cpp::Process(R"(
     struct JitOnlySingleton {
       static JitOnlySingleton& get() { static JitOnlySingleton i; return i; }
       int value = 0;
@@ -422,10 +439,11 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, DynamicLibraryManager_JitOnlyWeakGlobalKept) {
     extern "C" void* jitonly_addr() { return &JitOnlySingleton::get(); }
     extern "C" void jitonly_set(int v) { JitOnlySingleton::get().value = v; }
     extern "C" int jitonly_get() { return JitOnlySingleton::get().value; }
-  )"));
+  )")
+                  .ok());
 
   auto GetFn = [](const char* Name) {
-    void* A = Cpp::GetFunctionAddress(Name);
+    void* A = VALUE_OF(Cpp::GetFunctionAddress(Name));
     EXPECT_NE(A, nullptr) << Name;
     return A;
   };
@@ -456,18 +474,20 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, DynamicLibraryManager_WeakConstantNotDemoted) {
     GTEST_SKIP() << "the dlsym-based weak-global binding is in-process only";
 
   ASSERT_TRUE(TestFixture::CreateInterpreter());
-  Cpp::Process(""); // force the execution engine into existence
+  // Force the execution engine into existence.
+  ASSERT_TRUE(Cpp::Process("").ok());
 
   // Address-taken so clang emits the constant global (rather than folding it).
-  ASSERT_FALSE(Cpp::Process(R"(
+  ASSERT_TRUE(Cpp::Process(R"(
     inline constexpr int k_shared_const = 123;
     extern "C" int const_jit_value() { return k_shared_const; }
     extern "C" const void* const_jit_addr() { return &k_shared_const; }
-  )"));
+  )")
+                  .ok());
 
   // NOLINTBEGIN(cppcoreguidelines-pro-type-reinterpret-cast)
-  auto* Value =
-      reinterpret_cast<int (*)()>(Cpp::GetFunctionAddress("const_jit_value"));
+  auto* Value = reinterpret_cast<int (*)()>(
+      VALUE_OF(Cpp::GetFunctionAddress("const_jit_value")));
   // NOLINTEND(cppcoreguidelines-pro-type-reinterpret-cast)
   ASSERT_NE(Value, nullptr);
   EXPECT_EQ(Value(), 123);

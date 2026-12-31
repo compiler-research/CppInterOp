@@ -1300,10 +1300,16 @@ public:
   T operator*() && { return std::move(*this).value(); }
   const T* operator->() const { return std::addressof(value()); }
 
-  T value_or(T Fallback) const {
+  T value_or(T Fallback) const& {
     if (this->look())
       return Fallback;
     return Value;
+  }
+  /// Of a temporary, f().value_or(x): moves the value out, not copies it.
+  T value_or(T Fallback) && {
+    if (this->look())
+      return Fallback;
+    return std::move(Value);
   }
 };
 // NOLINTEND(cppcoreguidelines-pro-type-union-access)
@@ -1524,6 +1530,7 @@ struct ReasonResultStorage {
   ReasonT Err;
   explicit ReasonResultStorage(ReasonT E) : Value(), Err(E) {}
   ReasonResultStorage(ReasonT E, T&& V) : Value(std::move(V)), Err(E) {}
+  ReasonResultStorage(ReasonT E, const T& V) : Value(V), Err(E) {}
 };
 template <typename T, typename ReasonT>
 struct ReasonResultStorage<T, ReasonT, false> {
@@ -1531,6 +1538,7 @@ struct ReasonResultStorage<T, ReasonT, false> {
   T Value;
   explicit ReasonResultStorage(ReasonT E) : Err(E), Value() {}
   ReasonResultStorage(ReasonT E, T&& V) : Err(E), Value(std::move(V)) {}
+  ReasonResultStorage(ReasonT E, const T& V) : Err(E), Value(V) {}
 };
 } // namespace detail
 
@@ -1558,8 +1566,19 @@ public:
   /// As Result<T, Error>.
   explicit Result() noexcept(std::is_nothrow_default_constructible<T>::value)
       : Storage(ReasonT::success()) {}
-  Result(T V) noexcept(std::is_nothrow_move_constructible<T>::value)
+  /// By value for what copies as plain data; else by reference, so that a
+  /// string or a vector moves into the Result once, not twice.
+  template <typename U = T,
+            std::enable_if_t<std::is_trivially_copyable<U>::value, int> = 0>
+  Result(T V) noexcept : Storage(ReasonT::success(), std::move(V)) {}
+  template <typename U = T,
+            std::enable_if_t<!std::is_trivially_copyable<U>::value, int> = 0>
+  Result(T&& V) noexcept(std::is_nothrow_move_constructible<T>::value)
       : Storage(ReasonT::success(), std::move(V)) {}
+  template <typename U = T,
+            std::enable_if_t<!std::is_trivially_copyable<U>::value, int> = 0>
+  Result(const T& V) noexcept(std::is_nothrow_copy_constructible<T>::value)
+      : Storage(ReasonT::success(), V) {}
   /// A reason of an enum kind.
   template <typename R, detail::EnableIfReason<R, ErrorsT> = 0>
   Result(R Why) noexcept(std::is_nothrow_default_constructible<T>::value)
@@ -1608,10 +1627,16 @@ public:
   T operator*() && { return std::move(*this).value(); }
   const T* operator->() const { return std::addressof(value()); }
 
-  T value_or(T Fallback) const {
+  T value_or(T Fallback) const& {
     if (Err)
       return Fallback;
     return Value;
+  }
+  /// As Result<T, Error>.
+  T value_or(T Fallback) && {
+    if (Err)
+      return Fallback;
+    return std::move(Value);
   }
 };
 

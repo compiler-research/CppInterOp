@@ -74,6 +74,7 @@ enum class LookupError : uint8_t {
   NotFound = 1, ///< nothing has the name
   Ambiguous,    ///< several entities have it, and none hides the others
   WrongKind,    ///< not what was asked for, such as a variable for a scope
+  Overloaded,   ///< several declarations, such as functions; ask by name
 };
 /// The text of \p E; a reason that a later version added reads as unknown, with
 /// its number, never as a known one.
@@ -85,6 +86,8 @@ inline std::string describe(LookupError E) {
     return "ambiguous name";
   case LookupError::WrongKind:
     return "name of another kind of entity";
+  case LookupError::Overloaded:
+    return "name of several declarations";
   }
   return "unknown lookup error reason (" +
          std::to_string(static_cast<unsigned>(E)) + ")";
@@ -95,6 +98,8 @@ inline std::string describe(LookupError E) {
 enum class UsageError : uint8_t {
   InvalidArgument = 1, ///< such as a null handle, or a handle of another kind
   Unsupported,         ///< not available with this build, backend or platform
+  Deleted,             ///< a deleted function
+  Incomplete,          ///< a class, function or variable without a definition
 };
 /// The text of \p E; a reason that a later version added reads as unknown, with
 /// its number, never as a known one.
@@ -104,6 +109,10 @@ inline std::string describe(UsageError E) {
     return "invalid argument";
   case UsageError::Unsupported:
     return "not supported";
+  case UsageError::Deleted:
+    return "deleted function";
+  case UsageError::Incomplete:
+    return "no definition";
   }
   return "unknown usage error reason (" +
          std::to_string(static_cast<unsigned>(E)) + ")";

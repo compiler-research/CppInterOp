@@ -1,4 +1,5 @@
 #include "TestPaths.h"
+#include "CppInterOp/CppInterOpTypes.h"
 #include "CppInterOp/Dispatch.h"
 
 #include "gtest/gtest.h"
@@ -16,31 +17,31 @@
 // --- Interpreter ---
 
 TEST(DispatchSmokeTest, CreateAndDeleteInterpreter) {
-  auto I = Cpp::CreateInterpreter({});
+  auto I = Cpp::CreateInterpreter({}).value_or(nullptr);
   EXPECT_TRUE(I);
-  EXPECT_TRUE(Cpp::DeleteInterpreter());
+  EXPECT_TRUE(Cpp::DeleteInterpreter().ok());
 }
 
 TEST(DispatchSmokeTest, DeclareAndProcess) {
-  Cpp::CreateInterpreter({});
-  EXPECT_EQ(0, Cpp::Declare("int dispatch_x = 42;"));
-  EXPECT_EQ(0, Cpp::Process("dispatch_x++;"));
+  ASSERT_TRUE(Cpp::CreateInterpreter({}).ok());
+  EXPECT_TRUE(Cpp::Declare("int dispatch_x = 42;").ok());
+  EXPECT_TRUE(Cpp::Process("dispatch_x++;").ok());
 }
 
 // --- Scope queries ---
 
 TEST(DispatchSmokeTest, ScopeLookup) {
-  Cpp::CreateInterpreter({});
-  Cpp::Declare("namespace DispNS { class Foo {}; }");
+  ASSERT_TRUE(Cpp::CreateInterpreter({}).ok());
+  ASSERT_TRUE(Cpp::Declare("namespace DispNS { class Foo {}; }").ok());
 
   auto global = Cpp::GetGlobalScope();
   EXPECT_TRUE(global);
 
-  auto ns = Cpp::GetNamed("DispNS");
+  auto ns = Cpp::GetNamed("DispNS").value_or(nullptr);
   EXPECT_TRUE(ns);
   EXPECT_TRUE(Cpp::IsNamespace(ns));
 
-  auto foo = Cpp::GetScope("Foo", ns);
+  auto foo = Cpp::GetScope("Foo", ns).value_or(nullptr);
   EXPECT_TRUE(foo);
   EXPECT_TRUE(Cpp::IsClass(foo));
   EXPECT_FALSE(Cpp::IsNamespace(foo));
@@ -49,17 +50,17 @@ TEST(DispatchSmokeTest, ScopeLookup) {
 // --- Type queries ---
 
 TEST(DispatchSmokeTest, TypeReflection) {
-  Cpp::CreateInterpreter({});
-  Cpp::Declare("class DispType { int x; };");
+  ASSERT_TRUE(Cpp::CreateInterpreter({}).ok());
+  ASSERT_TRUE(Cpp::Declare("class DispType { int x; };").ok());
 
-  auto scope = Cpp::GetNamed("DispType");
+  auto scope = Cpp::GetNamed("DispType").value_or(nullptr);
   auto type = Cpp::GetTypeFromScope(scope);
   EXPECT_TRUE(type);
 
   auto scope_back = Cpp::GetScopeFromType(type);
   EXPECT_EQ(scope, scope_back);
 
-  EXPECT_GT(Cpp::SizeOf(scope), 0U);
+  EXPECT_GT(Cpp::SizeOf(scope).value_or(0), 0U);
   EXPECT_FALSE(Cpp::IsPointerType(type));
   EXPECT_FALSE(Cpp::IsEnumType(type));
 }
@@ -67,10 +68,12 @@ TEST(DispatchSmokeTest, TypeReflection) {
 // --- Function reflection ---
 
 TEST(DispatchSmokeTest, FunctionReflection) {
-  Cpp::CreateInterpreter({});
-  Cpp::Declare("namespace DispFn { int add(int a, int b) { return a+b; } }");
+  ASSERT_TRUE(Cpp::CreateInterpreter({}).ok());
+  ASSERT_TRUE(
+      Cpp::Declare("namespace DispFn { int add(int a, int b) { return a+b; } }")
+          .ok());
 
-  auto ns = Cpp::GetNamed("DispFn");
+  auto ns = Cpp::GetNamed("DispFn").value_or(nullptr);
   auto fns = Cpp::GetFunctionsUsingName(ns, "add");
   EXPECT_EQ(fns.size(), 1U);
 
@@ -82,11 +85,14 @@ TEST(DispatchSmokeTest, FunctionReflection) {
 // client built with assertions links, invokes, and has a call with too few
 // arguments refused.
 TEST(DispatchSmokeTest, JitCallInvoke) {
-  Cpp::CreateInterpreter({});
-  Cpp::Declare("#include <new>");
-  Cpp::Declare("int dispatch_twice(int x) { return 2 * x; }");
-  auto JC = Cpp::MakeFunctionCallable(
-      Cpp::FuncRef{Cpp::GetNamed("dispatch_twice").data});
+  ASSERT_TRUE(Cpp::CreateInterpreter({}).ok());
+  // The wrapper of the call returns through placement new, from <new>.
+  ASSERT_TRUE(Cpp::Declare("#include <new>").ok());
+  ASSERT_TRUE(Cpp::Declare("int dispatch_twice(int x) { return 2 * x; }").ok());
+  auto Callable = Cpp::MakeFunctionCallable(
+      Cpp::FuncRef{Cpp::GetNamed("dispatch_twice").value_or(nullptr).data});
+  ASSERT_TRUE(Callable.ok()) << Callable.message();
+  Cpp::JitCall JC = *Callable;
   ASSERT_TRUE(JC.isValid());
   int Arg = 21;
   int Result = 0;
@@ -103,12 +109,12 @@ TEST(DispatchSmokeTest, JitCallInvoke) {
 // --- Variable reflection ---
 
 TEST(DispatchSmokeTest, VariableReflection) {
-  Cpp::CreateInterpreter({});
-  Cpp::Declare("namespace DispVar { int gval = 99; }");
+  ASSERT_TRUE(Cpp::CreateInterpreter({}).ok());
+  ASSERT_TRUE(Cpp::Declare("namespace DispVar { int gval = 99; }").ok());
 
-  auto ns = Cpp::GetNamed("DispVar");
+  auto ns = Cpp::GetNamed("DispVar").value_or(nullptr);
   // GetNamed finds variables inside a namespace scope.
-  auto var = Cpp::GetNamed("gval", ns);
+  auto var = Cpp::GetNamed("gval", ns).value_or(nullptr);
   EXPECT_TRUE(var);
   EXPECT_TRUE(Cpp::IsVariable(var));
 }
@@ -116,34 +122,35 @@ TEST(DispatchSmokeTest, VariableReflection) {
 // --- Templates ---
 
 TEST(DispatchSmokeTest, TemplateInstantiation) {
-  Cpp::CreateInterpreter({});
-  Cpp::Declare("template<typename T> struct DispTmpl { T val; };");
+  ASSERT_TRUE(Cpp::CreateInterpreter({}).ok());
+  ASSERT_TRUE(
+      Cpp::Declare("template<typename T> struct DispTmpl { T val; };").ok());
 
-  auto tmpl = Cpp::GetNamed("DispTmpl");
+  auto tmpl = Cpp::GetNamed("DispTmpl").value_or(nullptr);
   EXPECT_TRUE(Cpp::IsTemplate(tmpl));
 }
 
 // --- Construct / Destruct ---
 
 TEST(DispatchSmokeTest, ConstructDestruct) {
-  Cpp::CreateInterpreter({"-include", "new"});
-  Cpp::Declare("struct DispObj { int x = 7; };");
+  ASSERT_TRUE(Cpp::CreateInterpreter({"-include", "new"}).ok());
+  ASSERT_TRUE(Cpp::Declare("struct DispObj { int x = 7; };").ok());
 
-  auto scope = Cpp::GetNamed("DispObj");
+  auto scope = Cpp::GetNamed("DispObj").value_or(nullptr);
   EXPECT_TRUE(Cpp::IsComplete(scope));
 
-  auto obj = Cpp::Construct(scope);
+  auto obj = Cpp::Construct(scope).value_or(nullptr);
   EXPECT_TRUE(obj);
-  Cpp::Destruct(obj, scope, /*withFree=*/true);
+  ASSERT_TRUE(Cpp::Destruct(obj, scope, /*withFree=*/true).ok());
 }
 
 // --- Enum ---
 
 TEST(DispatchSmokeTest, EnumReflection) {
-  Cpp::CreateInterpreter({});
-  Cpp::Declare("enum DispEnum { A, B, C };");
+  ASSERT_TRUE(Cpp::CreateInterpreter({}).ok());
+  ASSERT_TRUE(Cpp::Declare("enum DispEnum { A, B, C };").ok());
 
-  auto e = Cpp::GetNamed("DispEnum");
+  auto e = Cpp::GetNamed("DispEnum").value_or(nullptr);
   EXPECT_TRUE(Cpp::IsEnumScope(e));
 
   auto constants = Cpp::GetEnumConstants(e);
@@ -153,10 +160,10 @@ TEST(DispatchSmokeTest, EnumReflection) {
 // --- Demangle ---
 
 TEST(DispatchSmokeTest, Demangle) {
-  Cpp::CreateInterpreter({});
+  ASSERT_TRUE(Cpp::CreateInterpreter({}).ok());
   // _Z3foov is the mangled name for "foo()"
   auto result = Cpp::Demangle("_Z3foov");
-  EXPECT_EQ(result, "foo()");
+  EXPECT_EQ(result.value_or(""), "foo()");
 }
 
 // --- Version ---
@@ -206,8 +213,9 @@ public:
 } // namespace
 
 TEST(DispatchSmokeTest, CAPI_ScalarFunctions) {
-  Cpp::CreateInterpreter({});
-  Cpp::Declare("namespace DispCAPI { class Cls {}; int var = 1; }");
+  ASSERT_TRUE(Cpp::CreateInterpreter({}).ok());
+  ASSERT_TRUE(
+      Cpp::Declare("namespace DispCAPI { class Cls {}; int var = 1; }").ok());
 
   std::string libPath = TestUtils::GetCppInterOpLibPath();
   ASSERT_FALSE(libPath.empty())
@@ -221,16 +229,20 @@ TEST(DispatchSmokeTest, CAPI_ScalarFunctions) {
 
   auto* isClass = reinterpret_cast<IsClassFn>(lib.sym("cppinterop_IsClass"));
   auto* getName = reinterpret_cast<GetNameFn>(lib.sym("cppinterop_GetName"));
+  // GetNamed returns a Result; its C wrapper is written by hand.
   auto* getNamed = reinterpret_cast<GetNamedFn>(lib.sym("cppinterop_GetNamed"));
   ASSERT_NE(isClass, nullptr);
   ASSERT_NE(getName, nullptr);
   ASSERT_NE(getNamed, nullptr);
 
-  auto* cls = getNamed("DispCAPI", nullptr);
-  EXPECT_FALSE(isClass(cls)); // namespace, not class
+  void* ns = getNamed("DispCAPI", nullptr);
+  ASSERT_NE(ns, nullptr);
+  EXPECT_FALSE(isClass(ns)); // namespace, not class
 
-  auto* inner = getNamed("Cls", cls);
+  void* inner = getNamed("Cls", ns);
+  ASSERT_NE(inner, nullptr);
   EXPECT_TRUE(isClass(inner));
+  EXPECT_EQ(getNamed("DispCAPIMissing", ns), nullptr);
 
   char* name = getName(inner);
   EXPECT_STREQ(name, "Cls");
@@ -238,8 +250,8 @@ TEST(DispatchSmokeTest, CAPI_ScalarFunctions) {
 }
 
 TEST(DispatchSmokeTest, CAPI_CollectionFunctions) {
-  Cpp::CreateInterpreter({});
-  Cpp::Declare("enum DispCAPIEnum { DA, DB, DC };");
+  ASSERT_TRUE(Cpp::CreateInterpreter({}).ok());
+  ASSERT_TRUE(Cpp::Declare("enum DispCAPIEnum { DA, DB, DC };").ok());
 
   std::string libPath = TestUtils::GetCppInterOpLibPath();
   ASSERT_FALSE(libPath.empty())
@@ -247,20 +259,17 @@ TEST(DispatchSmokeTest, CAPI_CollectionFunctions) {
   DlHandle lib(libPath.c_str());
   ASSERT_TRUE(lib) << "Failed to dlopen " << libPath;
 
-  using GetNamedFn = void* (*)(const char*, void*);
   using GetEnumConstantsFn = Cpp::CppInterOpArray (*)(void*);
   using DisposeArrayFn = void (*)(Cpp::CppInterOpArray);
 
-  auto* getNamed = reinterpret_cast<GetNamedFn>(lib.sym("cppinterop_GetNamed"));
   auto* getEnumConstants = reinterpret_cast<GetEnumConstantsFn>(
       lib.sym("cppinterop_GetEnumConstants"));
   auto* disposeArray =
       reinterpret_cast<DisposeArrayFn>(lib.sym("cppinterop_DisposeArray"));
-  ASSERT_NE(getNamed, nullptr);
   ASSERT_NE(getEnumConstants, nullptr);
   ASSERT_NE(disposeArray, nullptr);
 
-  auto* e = getNamed("DispCAPIEnum", nullptr);
+  void* e = Cpp::GetNamed("DispCAPIEnum").value_or(nullptr).data;
   auto arr = getEnumConstants(e);
   EXPECT_EQ(arr.size, 3U);
   EXPECT_NE(arr.data, nullptr);

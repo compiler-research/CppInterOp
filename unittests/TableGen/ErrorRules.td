@@ -35,6 +35,7 @@ def SystemError : ErrorKind<2, "what has no kind of its own">;
 def F : CppInterOpAPI {
   let ReturnType = "Result<int>";
   let Errors = [Returns<LookupError>];
+  let NoCWrapper = true;
 }
 #endif
 
@@ -89,6 +90,13 @@ def F : CppInterOpAPI {
 def F : CppInterOpAPI {
   let ReturnType = "Result<int>";
   let Errors = [Returns<LookupError>, Returns<SystemError>];
+}
+#endif
+
+#ifdef API_RESULT_C_WRAPPER
+def F : CppInterOpAPI {
+  let ReturnType = "Result<int>";
+  let Errors = [Returns<LookupError>];
 }
 #endif
 

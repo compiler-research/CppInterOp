@@ -96,6 +96,39 @@ CPPINTEROP_API bool cppinterop_LoadLibrary(const char* lib_stem, bool lookup) {
   return false;
 }
 
+// The C forms of the calls that a client in pure C needs to set up. Each
+// looks at its Result once and turns it into what C can return.
+CPPINTEROP_API CppInterpRef
+cppinterop_CreateInterpreter(const char** Args_data, size_t Args_size,
+                             const char** GpuArgs_data, size_t GpuArgs_size) {
+  const auto R =
+      Cpp::CreateInterpreter({Args_data, Args_data + Args_size},
+                             {GpuArgs_data, GpuArgs_data + GpuArgs_size});
+  if (R.ok())
+    return *R;
+  llvm::errs() << "CreateInterpreter: " << R.message() << '\n';
+  return {};
+}
+
+CPPINTEROP_API int cppinterop_Declare(const char* code, bool silent) {
+  const Cpp::Result<void, Cpp::Error> R = Cpp::Declare(code, silent);
+  if (R.ok())
+    return 0;
+  if (!silent)
+    llvm::errs() << "Declare: " << R.message() << '\n';
+  return 1;
+}
+
+CPPINTEROP_API CppDeclRef cppinterop_GetNamed(const char* name,
+                                              CppConstDeclRef parent) {
+  if (!name)
+    return {};
+  const auto R = Cpp::GetNamed(name, parent);
+  if (!R.ok())
+    return {};
+  return *R;
+}
+
 // GetClassTemplatedMethods returns bool AND fills a vector out-param.
 // The C wrapper drops the bool (caller checks arr.size > 0 instead).
 CPPINTEROP_API Cpp::CppInterOpArray

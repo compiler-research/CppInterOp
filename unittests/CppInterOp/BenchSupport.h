@@ -280,7 +280,7 @@ template <class T, class E> void sink(const Cpp::Result<T, E>& Got) {
   doNotOptimize(Ok);
   if constexpr (!std::is_void_v<T>)
     if (Ok)
-      sink(Got.value_or(T{}));
+      sink(*Got);
 }
 
 /// A result's outcome, as a test run compares it between two runs: whether
@@ -328,7 +328,7 @@ template <class T> void keep(const T& Got) {
 template <class T, class E> void keep(const Cpp::Result<T, E>& Got) {
   if constexpr (!std::is_void_v<T>)
     if (Got.ok())
-      keep(Got.value_or(T{}));
+      keep(*Got);
   GotSet = Got.ok();
 }
 /// Sinks a block's measured result and keeps its outcome.
@@ -363,6 +363,13 @@ template <class Fn> void callSunk(Fn& F) {
     sink(F());
 }
 
+// GCC's -Wmaybe-uninitialized false-positives on the move assignment of a
+// Result<Box, Error> (Evaluate's) below, in a build without the checks: it
+// does not see that only the member of the union that is set is read.
+#if defined(__GNUC__) && !defined(__clang__)
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wmaybe-uninitialized"
+#endif
 /// MEASURE's work: \p Fn's result, of its last call.
 template <class Fn> auto measured(Region Rg, Fn F) {
   using T = decltype(F());
@@ -393,6 +400,9 @@ template <class Fn> auto measured(Region Rg, Fn F) {
     return Got;
   }
 }
+#if defined(__GNUC__) && !defined(__clang__)
+#pragma GCC diagnostic pop
+#endif
 
 } // namespace bench
 

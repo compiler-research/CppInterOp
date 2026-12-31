@@ -8,7 +8,8 @@
 //
 // One test for each kind of error of CppInterOp/Error.h, then one for each
 // reason of an OverloadError. The parts between the [markers] are the examples
-// in docs/ErrorHandling.rst.
+// of the error reference that cppinterop-tblgen makes from CppInterOp.td, and
+// of docs/ErrorHandling.rst.
 //
 //===----------------------------------------------------------------------===//
 
@@ -21,11 +22,14 @@
 #include "CppInterOp/CppInterOpTypes.h"
 #include "CppInterOp/Error.h"
 
+#include "clang/AST/DeclTemplate.h"
 #include "clang/Basic/Diagnostic.h"
+#include "clang/Basic/Specifiers.h"
 #include "clang/Frontend/CompilerInstance.h"
 
 #include "llvm/ExecutionEngine/Orc/Core.h"
 #include "llvm/ExecutionEngine/Orc/LLJIT.h"
+#include "llvm/Support/Casting.h"
 #include "llvm/Support/Error.h"
 
 #include "gtest/gtest.h"
@@ -70,8 +74,34 @@ static_assert(sizeof(Cpp::Result<int>) <= sizeof(llvm::Expected<int>),
 #define ERROR_KINDS_SETUP()                                                    \
   ASSERT_TRUE(                                                                 \
       TestFixture::CreateInterpreter({"-std=c++20", "-ftemplate-depth=64"}));  \
-  void* Int = Cpp::GetType("int").data;                                        \
+  void* Int = VALUE_OF(Cpp::GetType("int")).data;                              \
   (void)Int
+// As above, for a test whose Construct makes a wrapper of JitCall, which
+// constructs through placement new, which <new> declares.
+#define ERROR_KINDS_WRAPPER_SETUP()                                            \
+  ASSERT_TRUE(TestFixture::CreateInterpreter(                                  \
+      {"-std=c++20", "-ftemplate-depth=64", "-include", "new"}));              \
+  void* Int = VALUE_OF(Cpp::GetType("int")).data;                              \
+  (void)Int
+
+/// The first function with that name in the global scope.
+static Cpp::FuncRef FunctionNamed(const char* Name) {
+  std::vector<Cpp::FuncRef> Found =
+      Cpp::GetFunctionsUsingName(Cpp::GetGlobalScope(), Name);
+  EXPECT_FALSE(Found.empty()) << Name;
+  return Found.empty() ? Cpp::FuncRef(nullptr) : Found[0];
+}
+
+/// The declaration with that name, which the test declared.
+static Cpp::DeclRef DeclNamed(const char* Name) {
+  return VALUE_OF(Cpp::GetNamed(Name));
+}
+
+/// The class that the variable \p Var points to.
+static Cpp::DeclRef PointeeScope(const char* Var) {
+  return Cpp::GetScopeFromType(
+      Cpp::GetPointeeType(Cpp::GetVariableType(VALUE_OF(Cpp::GetNamed(Var)))));
+}
 
 /// The first function template with that name in the global scope.
 static Cpp::DeclRef Template(const char* Name) {
@@ -107,12 +137,12 @@ public:
 
 TYPED_TEST(CPPINTEROP_TEST_MODE, ErrorKinds_Lookup) {
   ERROR_KINDS_SETUP();
-  ASSERT_EQ(Cpp::Declare("struct U { union { int in_union; }; };"), 0);
+  ASSERT_TRUE(Cpp::Declare("struct U { union { int in_union; }; };").ok());
   // A member of an anonymous union is not a field of the class.
-  EXPECT_TRUE(Cpp::LookupDatamember("in_union", Cpp::GetNamed("U")).reason() ==
-              Cpp::LookupError::WrongKind);
-  ASSERT_EQ(Cpp::Declare("struct S { int x; int f(); };"), 0);
-  Cpp::DeclRef S = Cpp::GetNamed("S");
+  EXPECT_TRUE(Cpp::LookupDatamember("in_union", VALUE_OF(Cpp::GetNamed("U")))
+                  .reason() == Cpp::LookupError::WrongKind);
+  ASSERT_TRUE(Cpp::Declare("struct S { int x; int f(); };").ok());
+  Cpp::DeclRef S = VALUE_OF(Cpp::GetNamed("S"));
   // [lookup]
   // struct S { int x; int f(); };
   EXPECT_TRUE(Cpp::LookupDatamember("x", S).ok());
@@ -120,27 +150,38 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, ErrorKinds_Lookup) {
               Cpp::LookupError::NotFound);
   // [lookup]
   // A typedef names its class.
-  ASSERT_EQ(Cpp::Declare("typedef S TS;"), 0);
-  EXPECT_EQ(VALUE_OF(Cpp::LookupDatamember("x", Cpp::GetNamed("TS"))),
+  ASSERT_TRUE(Cpp::Declare("typedef S TS;").ok());
+  EXPECT_EQ(VALUE_OF(Cpp::LookupDatamember("x", VALUE_OF(Cpp::GetNamed("TS")))),
             VALUE_OF(Cpp::LookupDatamember("x", S)));
   // Not its bases: the lookup is one for a redeclaration.
-  ASSERT_EQ(Cpp::Declare("struct D : S {};"), 0);
-  EXPECT_TRUE(Cpp::LookupDatamember("x", Cpp::GetNamed("D")).reason() ==
-              Cpp::LookupError::NotFound);
-  ASSERT_EQ(Cpp::Declare("namespace NA { int v; } namespace NB { int v; }"
-                         "using namespace NA; using namespace NB;"),
-            0);
+  ASSERT_TRUE(Cpp::Declare("struct D : S {};").ok());
+  EXPECT_TRUE(
+      Cpp::LookupDatamember("x", VALUE_OF(Cpp::GetNamed("D"))).reason() ==
+      Cpp::LookupError::NotFound);
+  ASSERT_TRUE(Cpp::Declare("namespace NA { int v; } namespace NB { int v; }"
+                           "using namespace NA; using namespace NB;")
+                  .ok());
   StderrCapture Stderr;
   auto Amb = Cpp::LookupDatamember("v", nullptr);
   EXPECT_EQ(Stderr.take(), "");
   EXPECT_TRUE(Amb.reason() == Cpp::LookupError::Ambiguous) << Amb.message();
-  EXPECT_EQ(Cpp::Declare("int after_ambiguous;"), 0);
+  EXPECT_TRUE(Cpp::Declare("int after_ambiguous;").ok());
+  // A set of functions is no one declaration.
+  // [overloaded]
+  // void gn_f(int); void gn_f(double);
+  ASSERT_TRUE(Cpp::Declare("void gn_f(int); void gn_f(double);").ok());
+  EXPECT_TRUE(Cpp::GetNamed("gn_f").reason() == Cpp::LookupError::Overloaded);
+  // [overloaded]
+  // FIXME: at global scope GetNamed does not tell an ambiguous name from a
+  // set of functions (GetNamedIn): v, ambiguous above, is Overloaded.
+  EXPECT_TRUE(Cpp::GetNamed("v").reason() == Cpp::LookupError::Overloaded);
 }
 
 TYPED_TEST(CPPINTEROP_TEST_MODE, ErrorKinds_LookupOfKind) {
   ERROR_KINDS_SETUP();
-  ASSERT_EQ(Cpp::Declare("struct S { void method(); void method(int); };"), 0);
-  Cpp::DeclRef S = Cpp::GetNamed("S");
+  ASSERT_TRUE(
+      Cpp::Declare("struct S { void method(); void method(int); };").ok());
+  Cpp::DeclRef S = VALUE_OF(Cpp::GetNamed("S"));
   // [lookup-kind]
   // struct S { void method(); void method(int); };
   EXPECT_TRUE(Cpp::LookupDatamember("method", S).reason() ==
@@ -148,9 +189,9 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, ErrorKinds_LookupOfKind) {
   // [lookup-kind]
   // An unresolved using-declaration, in the pattern of a class template,
   // names no declaration yet.
-  ASSERT_EQ(Cpp::Declare("template <class T> struct DU : T { using T::x; };"),
-            0);
-  Cpp::DeclRef DU = Cpp::GetTemplatedDecl(Cpp::GetNamed("DU"));
+  ASSERT_TRUE(
+      Cpp::Declare("template <class T> struct DU : T { using T::x; };").ok());
+  Cpp::DeclRef DU = Cpp::GetTemplatedDecl(VALUE_OF(Cpp::GetNamed("DU")));
   ASSERT_TRUE(DU);
   EXPECT_TRUE(Cpp::LookupDatamember("x", DU).reason() ==
               Cpp::LookupError::WrongKind);
@@ -158,9 +199,9 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, ErrorKinds_LookupOfKind) {
 
 TYPED_TEST(CPPINTEROP_TEST_MODE, ErrorKinds_Compile) {
   ERROR_KINDS_SETUP();
-  ASSERT_EQ(Cpp::Declare("template <class T> T twice(T x) { return x + x; }"
-                         "int plain_variable = 1;"),
-            0);
+  ASSERT_TRUE(Cpp::Declare("template <class T> T twice(T x) { return x + x; }"
+                           "int plain_variable = 1;")
+                  .ok());
   StderrCapture Stderr;
   // [compile]
   auto R = Cpp::InstantiateTemplateFunctionFromString("twice<nope>");
@@ -181,17 +222,17 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, ErrorKinds_Compile) {
 
 TYPED_TEST(CPPINTEROP_TEST_MODE, ErrorKinds_Instantiation) {
   ERROR_KINDS_SETUP();
-  ASSERT_EQ(
+  ASSERT_TRUE(
       Cpp::Declare("template <class T> struct Bad { typename T::type x; };"
                    "template <class T> struct Fwd;"
                    "template <class T> requires (sizeof(T) > 100) struct "
-                   "Large {};"),
-      0);
+                   "Large {};")
+          .ok());
   StderrCapture Stderr;
   // [instantiation]
   // template <class T> struct Bad { typename T::type x; };
-  // void* Int = Cpp::GetType("int").data;
-  auto R = Cpp::InstantiateTemplate(Cpp::GetNamed("Bad"), {Int});
+  // void* Int = Cpp::GetType("int").value_or(nullptr).data;
+  auto R = Cpp::InstantiateTemplate(VALUE_OF(Cpp::GetNamed("Bad")), {Int});
   const auto* E = R.getAs<Cpp::InstantiationError>();
   ASSERT_TRUE(E);
   ASSERT_GE(E->Diagnostics.size(), 1U);
@@ -210,25 +251,26 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, ErrorKinds_Instantiation) {
   // Clang reports it once; then it is an error without diagnostics, and other
   // inputs still work. cling undoes the input that failed, so it instantiates
   // and reports again.
-  auto Again = Cpp::InstantiateTemplate(Cpp::GetNamed("Bad"), {Int});
+  auto Again = Cpp::InstantiateTemplate(VALUE_OF(Cpp::GetNamed("Bad")), {Int});
   ASSERT_TRUE(Again.getAs<Cpp::InstantiationError>()) << Again.message();
 #ifndef CPPINTEROP_USE_CLING
   EXPECT_EQ(Again.getAs<Cpp::InstantiationError>()->Specialization,
             E->Specialization);
   EXPECT_EQ(Again.message(), "the template does not instantiate");
 #endif
-  EXPECT_EQ(Cpp::Declare("int after;"), 0);
+  EXPECT_TRUE(Cpp::Declare("int after;").ok());
 
   // A class without a definition is not an error: the specialization is
   // incomplete.
   Cpp::DeclRef Fwd =
-      VALUE_OF(Cpp::InstantiateTemplate(Cpp::GetNamed("Fwd"), {Int}));
+      VALUE_OF(Cpp::InstantiateTemplate(VALUE_OF(Cpp::GetNamed("Fwd")), {Int}));
   ASSERT_TRUE(Fwd);
   EXPECT_EQ(Cpp::GetQualifiedCompleteName(Fwd), "Fwd<int>");
   EXPECT_FALSE(Cpp::IsComplete(Fwd));
 
   // Rejected arguments have no specialization.
-  auto Large = Cpp::InstantiateTemplate(Cpp::GetNamed("Large"), {Int});
+  auto Large =
+      Cpp::InstantiateTemplate(VALUE_OF(Cpp::GetNamed("Large")), {Int});
   ASSERT_TRUE(Large.getAs<Cpp::InstantiationError>());
   EXPECT_FALSE(Large.getAs<Cpp::InstantiationError>()->Specialization);
   // Not even the notes of an error that a call drops, such as one that the
@@ -238,9 +280,9 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, ErrorKinds_Instantiation) {
 
 TYPED_TEST(CPPINTEROP_TEST_MODE, ErrorKinds_InstantiationOfBody) {
   ERROR_KINDS_SETUP();
-  ASSERT_EQ(
-      Cpp::Declare("template <class T> int member(T t) { return t.nope(); }"),
-      0);
+  ASSERT_TRUE(
+      Cpp::Declare("template <class T> int member(T t) { return t.nope(); }")
+          .ok());
   Cpp::DeclRef Member = Template("member");
   StderrCapture Stderr;
   auto WithBody =
@@ -250,9 +292,9 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, ErrorKinds_InstantiationOfBody) {
   auto Without = Cpp::InstantiateTemplate(Member, {Int});
   EXPECT_TRUE(Without.getAs<Cpp::InstantiationError>()) << Without.message();
   // Also a body that Clang recovers from, whose function Clang leaves valid.
-  ASSERT_EQ(Cpp::Declare("template <class T> int rec(T t) { T* p = t; "
-                         "return 0; }"),
-            0);
+  ASSERT_TRUE(Cpp::Declare("template <class T> int rec(T t) { T* p = t; "
+                           "return 0; }")
+                  .ok());
   Cpp::DeclRef Rec = Template("rec");
   auto First = Cpp::InstantiateTemplate(Rec, {Int}, /*instantiate_body=*/true);
   EXPECT_TRUE(First.getAs<Cpp::InstantiationError>()) << First.message();
@@ -262,7 +304,8 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, ErrorKinds_InstantiationOfBody) {
   EXPECT_TRUE(Second.getAs<Cpp::InstantiationError>()) << Second.message();
   // Without the body there is a function.
   EXPECT_TRUE(
-      Cpp::InstantiateTemplate(Member, {Cpp::GetType("double").data}).ok());
+      Cpp::InstantiateTemplate(Member, {VALUE_OF(Cpp::GetType("double")).data})
+          .ok());
   EXPECT_EQ(Stderr.take(), "");
 }
 
@@ -270,12 +313,12 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, ErrorKinds_InstantiationOfBody) {
 // static data member that a default argument uses, is part of the call.
 TYPED_TEST(CPPINTEROP_TEST_MODE, ErrorKinds_InstantiationWhileDeducing) {
   ERROR_KINDS_SETUP();
-  ASSERT_EQ(
+  ASSERT_TRUE(
       Cpp::Declare(
           "template <int N> struct Deep { static constexpr int v = "
           "Deep<N + 1>::v; };"
-          "template <class T, int N = Deep<sizeof(T)>::v> int too_deep(T);"),
-      0);
+          "template <class T, int N = Deep<sizeof(T)>::v> int too_deep(T);")
+          .ok());
   StderrCapture Stderr;
   auto R = Cpp::InstantiateTemplate(Template("too_deep"), {Int});
   EXPECT_EQ(Stderr.take(), "");
@@ -288,9 +331,9 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, ErrorKinds_InstantiationWhileDeducing) {
 // Arguments that a variable template rejects have no specialization.
 TYPED_TEST(CPPINTEROP_TEST_MODE, ErrorKinds_InstantiationOfVariable) {
   ERROR_KINDS_SETUP();
-  ASSERT_EQ(Cpp::Declare("template <class T, int N> int vt = N;"), 0);
+  ASSERT_TRUE(Cpp::Declare("template <class T, int N> int vt = N;").ok());
   StderrCapture Stderr;
-  auto R = Cpp::InstantiateTemplate(Cpp::GetNamed("vt"), {Int});
+  auto R = Cpp::InstantiateTemplate(VALUE_OF(Cpp::GetNamed("vt")), {Int});
   EXPECT_EQ(Stderr.take(), "");
   const auto* E = R.getAs<Cpp::InstantiationError>();
   ASSERT_TRUE(E) << R.message();
@@ -303,11 +346,12 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, ErrorKinds_InstantiationOfVariable) {
 // deduction.
 TYPED_TEST(CPPINTEROP_TEST_MODE, ErrorKinds_InstantiationInDeduction) {
   ERROR_KINDS_SETUP();
-  ASSERT_EQ(Cpp::Declare("template <class T> struct Hard { typename T::type x; "
-                         "  using type = int; };"
-                         "template <class T, class = typename Hard<T>::type> "
-                         "int hard(T);"),
-            0);
+  ASSERT_TRUE(
+      Cpp::Declare("template <class T> struct Hard { typename T::type x; "
+                   "  using type = int; };"
+                   "template <class T, class = typename Hard<T>::type> "
+                   "int hard(T);")
+          .ok());
   StderrCapture Stderr;
   auto R = Cpp::InstantiateTemplate(Template("hard"), {Int});
   EXPECT_EQ(Stderr.take(), "");
@@ -318,9 +362,9 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, ErrorKinds_InstantiationInDeduction) {
 // The warnings of a template that instantiates are printed.
 TYPED_TEST(CPPINTEROP_TEST_MODE, ErrorKinds_InstantiationWarnings) {
   ERROR_KINDS_SETUP();
-  ASSERT_EQ(
-      Cpp::Declare("template <class T> T past() { T a[2] = {}; return a[2]; }"),
-      0);
+  ASSERT_TRUE(
+      Cpp::Declare("template <class T> T past() { T a[2] = {}; return a[2]; }")
+          .ok());
   clang::DiagnosticsEngine& Diags =
       Cpp::unwrap<compat::Interpreter>(Cpp::GetInterpreter())
           ->getCI()
@@ -360,21 +404,22 @@ TEST(ErrorKindsDeathTest, UncheckedAborts) {
     ~StyleSaver() { ::testing::FLAGS_gtest_death_test_style = Saved; }
   } Style;
   // Not GetInterpreterArgs: a plain TEST has no mode of its own.
-  Cpp::InterpRef I = Cpp::CreateInterpreter({"-std=c++20"});
+  Cpp::InterpRef I = VALUE_OF(Cpp::CreateInterpreter({"-std=c++20"}));
   ASSERT_TRUE(I);
-  void* Int = Cpp::GetType("int").data;
-  ASSERT_EQ(Cpp::Declare("template <class T, class U> T unchecked(T, U);"), 0);
+  void* Int = VALUE_OF(Cpp::GetType("int")).data;
+  ASSERT_TRUE(
+      Cpp::Declare("template <class T, class U> T unchecked(T, U);").ok());
   Cpp::DeclRef Tmpl = Template("unchecked");
   EXPECT_DEATH(
       { (void)Cpp::InstantiateTemplate(Tmpl, {Int}); },
       "destroyed without a check");
-  EXPECT_TRUE(Cpp::DeleteInterpreter(I));
+  EXPECT_TRUE(Cpp::DeleteInterpreter(I).ok());
 }
 #endif
 
 TYPED_TEST(CPPINTEROP_TEST_MODE, ErrorKinds_Deduction) {
   ERROR_KINDS_SETUP();
-  ASSERT_EQ(Cpp::Declare("template <class T, class U> T two(T, U);"), 0);
+  ASSERT_TRUE(Cpp::Declare("template <class T, class U> T two(T, U);").ok());
   // [deduction]
   // template <class T, class U> T two(T, U);
   auto R = Cpp::InstantiateTemplate(Template("two"), {Int});
@@ -413,10 +458,10 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, ErrorKinds_Link) {
   ASSERT_EQ(M->Symbols.size(), 1U);
   EXPECT_EQ(*M->Symbols.at(0), std::string("_Z24cppinterop_no_such_funcv"));
   // A symbol that code which the JIT compiled defines is not one to replace.
-  ASSERT_EQ(Cpp::Process("extern \"C\" int cppinterop_jit_defined() "
-                         "{ return 1; } int cppinterop_jit_use = "
-                         "cppinterop_jit_defined();"),
-            0);
+  ASSERT_TRUE(Cpp::Process("extern \"C\" int cppinterop_jit_defined() "
+                           "{ return 1; } int cppinterop_jit_use = "
+                           "cppinterop_jit_defined();")
+                  .ok());
   EXPECT_TRUE(
       Cpp::InsertOrReplaceJitSymbol("cppinterop_jit_defined", 1).reason() ==
       Cpp::LinkError::Undefined);
@@ -450,7 +495,7 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, ErrorKinds_LinkWhileRunning) {
   if (TestFixture::FailedLinkMayHang())
     GTEST_SKIP() << TestFixture::FailedLinkMayHangReason;
   ERROR_KINDS_SETUP();
-  ASSERT_EQ(Cpp::Declare("int undefined_g();"), 0);
+  ASSERT_TRUE(Cpp::Declare("int undefined_g();").ok());
   StderrCapture Stderr;
   auto R = Cpp::InstantiateTemplateFunctionFromString("undefined_g()");
   EXPECT_EQ(Stderr.take(), "");
@@ -490,9 +535,9 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, ErrorKinds_DeleteMiddleInterpreter) {
   Cpp::InterpRef Middle = TestFixture::CreateInterpreter();
   Cpp::InterpRef Last = TestFixture::CreateInterpreter();
   ASSERT_TRUE(Middle && Last);
-  EXPECT_TRUE(Cpp::DeleteInterpreter(Middle));
+  EXPECT_TRUE(Cpp::DeleteInterpreter(Middle).ok());
   for (Cpp::InterpRef I : {Last, First}) {
-    ASSERT_TRUE(Cpp::ActivateInterpreter(I));
+    ASSERT_TRUE(Cpp::ActivateInterpreter(I).ok());
     StderrCapture Stderr;
     auto R = Cpp::InstantiateTemplateFunctionFromString("no_such_function()");
     EXPECT_EQ(Stderr.take(), "");
@@ -501,7 +546,7 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, ErrorKinds_DeleteMiddleInterpreter) {
     EXPECT_NE(R.message().find("no_such_function"), std::string::npos)
         << R.message();
   }
-  EXPECT_TRUE(Cpp::DeleteInterpreter(Last));
+  EXPECT_TRUE(Cpp::DeleteInterpreter(Last).ok());
 }
 
 // As LinkWhileRunning.
@@ -515,12 +560,12 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, ErrorKinds_LinkErrorsOfOneInput) {
                     "reported before the call returns; the other comes later "
                     "and is printed";
   ERROR_KINDS_SETUP();
-  ASSERT_EQ(
+  ASSERT_TRUE(
       Cpp::Declare(
-          "extern \"C\" int undefined_a(); extern \"C\" int undefined_b();"),
-      0);
-  ASSERT_EQ(Cpp::Declare("int calls_a() { return undefined_a(); }"), 0);
-  ASSERT_EQ(Cpp::Declare("int calls_b() { return undefined_b(); }"), 0);
+          "extern \"C\" int undefined_a(); extern \"C\" int undefined_b();")
+          .ok());
+  ASSERT_TRUE(Cpp::Declare("int calls_a() { return undefined_a(); }").ok());
+  ASSERT_TRUE(Cpp::Declare("int calls_b() { return undefined_b(); }").ok());
   StderrCapture Stderr;
   auto R = Cpp::InstantiateTemplateFunctionFromString("calls_a() + calls_b()");
   EXPECT_EQ(Stderr.take(), "");
@@ -560,10 +605,10 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, ErrorKinds_NestedCapture) {
   if (TestFixture::IsOutOfProcess())
     GTEST_SKIP() << "The executor cannot call a function of the test";
   ERROR_KINDS_SETUP();
-  ASSERT_EQ(
+  ASSERT_TRUE(
       Cpp::Declare("template <class T> T past() { T a[2] = {}; return a[2]; }"
-                   "extern \"C\" int rand();"),
-      0);
+                   "extern \"C\" int rand();")
+          .ok());
   PastTemplate = Template("past");
   PastArg = Int;
   HookInstantiated = false; // also when the test repeats
@@ -592,13 +637,13 @@ static bool OuterDeleted = true;
 // Runs inside the input of InstantiateTemplateFunctionFromString on
 // OuterInterp, and calls into InnerInterp.
 static int InstantiateInAnotherInterpreter() {
-  Cpp::ActivateInterpreter(InnerInterp);
+  EXPECT_TRUE(Cpp::ActivateInterpreter(InnerInterp).ok());
   auto R = Cpp::InstantiateTemplate(PastTemplate, {PastArg},
                                     /*instantiate_body=*/true);
   HookInstantiated = R.ok();
-  DeclaredInInner = Cpp::Declare("#warning nest_w") == 0;
-  OuterDeleted = Cpp::DeleteInterpreter(OuterInterp);
-  Cpp::ActivateInterpreter(OuterInterp);
+  DeclaredInInner = Cpp::Declare("#warning nest_w").ok();
+  OuterDeleted = Cpp::DeleteInterpreter(OuterInterp).ok();
+  EXPECT_TRUE(Cpp::ActivateInterpreter(OuterInterp).ok());
   return 0;
 }
 
@@ -612,7 +657,7 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, ErrorKinds_NestedCaptureOfAnotherInterpreter) {
     GTEST_SKIP() << "The executor cannot call a function of the test";
   ERROR_KINDS_SETUP();
   OuterInterp = Cpp::GetInterpreter();
-  ASSERT_EQ(Cpp::Declare("extern \"C\" int rand();"), 0);
+  ASSERT_TRUE(Cpp::Declare("extern \"C\" int rand();").ok());
   ASSERT_TRUE(
       Cpp::InsertOrReplaceJitSymbol(
           "rand", static_cast<uint64_t>(TestUtils::BitCastFn<std::uintptr_t>(
@@ -620,12 +665,12 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, ErrorKinds_NestedCaptureOfAnotherInterpreter) {
           .ok());
   InnerInterp = TestFixture::CreateInterpreter({"-std=c++20"});
   ASSERT_TRUE(InnerInterp);
-  ASSERT_EQ(
-      Cpp::Declare("template <class T> T past() { T a[2] = {}; return a[2]; }"),
-      0);
+  ASSERT_TRUE(
+      Cpp::Declare("template <class T> T past() { T a[2] = {}; return a[2]; }")
+          .ok());
   PastTemplate = Template("past");
-  PastArg = Cpp::GetType("int").data;
-  ASSERT_TRUE(Cpp::ActivateInterpreter(OuterInterp));
+  PastArg = VALUE_OF(Cpp::GetType("int")).data;
+  ASSERT_TRUE(Cpp::ActivateInterpreter(OuterInterp).ok());
   // Also when the test repeats.
   HookInstantiated = DeclaredInInner = false;
   OuterDeleted = true;
@@ -647,14 +692,17 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, ErrorKinds_NestedCaptureOfAnotherInterpreter) {
   EXPECT_LT(Warned, Shift) << Err;
   EXPECT_EQ(Err.find("past the end", Past + 1), std::string::npos) << Err;
   EXPECT_EQ(Err.find("shift count", Shift + 1), std::string::npos) << Err;
-  EXPECT_TRUE(Cpp::DeleteInterpreter(InnerInterp));
+  EXPECT_TRUE(Cpp::DeleteInterpreter(InnerInterp).ok());
 }
 
 static bool DeletedFromJit = true;
-// Runs inside the input of InstantiateTemplateFunctionFromString, which
-// captures what its interpreter reports.
+static bool RefusedFromJit = false;
+// Runs inside the input of a call, which captures what its interpreter
+// reports.
 static int DeleteFromJit() {
-  DeletedFromJit = Cpp::DeleteInterpreter();
+  auto R = Cpp::DeleteInterpreter();
+  DeletedFromJit = R.ok();
+  RefusedFromJit = R.reason() == Cpp::UsageError::InvalidArgument;
   return 0;
 }
 
@@ -664,9 +712,10 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, ErrorKinds_DeleteWhileCapturing) {
   if (TestFixture::IsOutOfProcess())
     GTEST_SKIP() << "The executor cannot call a function of the test";
   ERROR_KINDS_SETUP();
-  ASSERT_EQ(Cpp::Declare("extern \"C\" int rand();"), 0);
+  ASSERT_TRUE(Cpp::Declare("extern \"C\" int rand();").ok());
   Cpp::InterpRef I = Cpp::GetInterpreter();
   DeletedFromJit = true;
+  RefusedFromJit = false;
   ASSERT_TRUE(
       Cpp::InsertOrReplaceJitSymbol(
           "rand", static_cast<uint64_t>(
@@ -674,7 +723,15 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, ErrorKinds_DeleteWhileCapturing) {
           .ok());
   auto R = Cpp::InstantiateTemplateFunctionFromString("rand()");
   EXPECT_FALSE(DeletedFromJit);
+  EXPECT_TRUE(RefusedFromJit);
   EXPECT_TRUE(R.reason() == Cpp::UsageError::InvalidArgument) << R.message();
+  EXPECT_EQ(Cpp::GetInterpreter().data, I.data);
+  // Nor can code that another such call runs, such as Process.
+  DeletedFromJit = true;
+  RefusedFromJit = false;
+  EXPECT_TRUE(Cpp::Process("rand();").ok());
+  EXPECT_FALSE(DeletedFromJit);
+  EXPECT_TRUE(RefusedFromJit);
   EXPECT_EQ(Cpp::GetInterpreter().data, I.data);
 }
 
@@ -702,7 +759,7 @@ static int ReplaceClientFromJit() {
       ->getDiagnostics()
       .setClient(std::make_unique<CountingConsumer>(&ReachedHost).release(),
                  /*ShouldOwnClient=*/true);
-  DeletedFromJit = Cpp::DeleteInterpreter();
+  DeletedFromJit = Cpp::DeleteInterpreter().ok();
   return 0;
 }
 
@@ -713,7 +770,7 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, ErrorKinds_ReplaceConsumerWhileCapturing) {
   if (TestFixture::IsOutOfProcess())
     GTEST_SKIP() << "The executor cannot call a function of the test";
   ERROR_KINDS_SETUP();
-  ASSERT_EQ(Cpp::Declare("extern \"C\" int rand();"), 0);
+  ASSERT_TRUE(Cpp::Declare("extern \"C\" int rand();").ok());
   Cpp::InterpRef I = Cpp::GetInterpreter();
   ReachedHost = 0;
   DeletedFromJit = true;
@@ -731,7 +788,7 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, ErrorKinds_ReplaceConsumerWhileCapturing) {
   EXPECT_FALSE(DeletedFromJit);
   EXPECT_EQ(Cpp::GetInterpreter().data, I.data);
   // Later calls report to the host's consumer.
-  EXPECT_NE(Cpp::Declare("int replaced = no_such_name;"), 0);
+  EXPECT_FALSE(Cpp::Declare("int replaced = no_such_name;").ok());
   EXPECT_GT(ReachedHost, 0U);
 }
 
@@ -825,9 +882,9 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, ErrorKinds_LinkReportedOnAnotherThread) {
   if (TestFixture::IsOutOfProcess())
     GTEST_SKIP() << "The executor cannot call a function of the test";
   ERROR_KINDS_SETUP();
-  ASSERT_EQ(Cpp::Declare("template <class T> T ident(T t) { return t; }"
-                         "extern \"C\" int rand();"),
-            0);
+  ASSERT_TRUE(Cpp::Declare("template <class T> T ident(T t) { return t; }"
+                           "extern \"C\" int rand();")
+                  .ok());
   PastTemplate = Template("ident");
   PastArg = Int;
   InstantiatedWhileReported = false;
@@ -996,10 +1053,10 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, ErrorKinds_LinkDlupdateFailed) {
 // test failed: reports were lost. It has not been run under TSan.
 TYPED_TEST(CPPINTEROP_TEST_MODE, ErrorKinds_LinkReportedWhileCallsLink) {
   ERROR_KINDS_SETUP();
-  ASSERT_EQ(Cpp::Process("extern \"C\" int cppinterop_race_target() "
-                         "{ return 0; } int cppinterop_race_use = "
-                         "cppinterop_race_target();"),
-            0);
+  ASSERT_TRUE(Cpp::Process("extern \"C\" int cppinterop_race_target() "
+                           "{ return 0; } int cppinterop_race_use = "
+                           "cppinterop_race_target();")
+                  .ok());
   // Replacing a symbol with the address that it has links nothing: a cheap
   // call that links.
   auto Target = TheJit().lookup("cppinterop_race_target");
@@ -1042,21 +1099,22 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, ErrorKinds_LinkReportedWhileCallsLink) {
 // such code references no checks symbol (see Result.h).
 TYPED_TEST(CPPINTEROP_TEST_MODE, ErrorKinds_InterpreterMacro) {
   ERROR_KINDS_SETUP();
-  EXPECT_EQ(Cpp::Declare("#if !defined(__CLANG_REPL__) && !defined(__CLING__)\n"
-                         "#error neither __CLANG_REPL__ nor __CLING__\n"
-                         "#endif\n"
-                         "int interpreter_macro_ok;"),
-            0);
+  EXPECT_TRUE(
+      Cpp::Declare("#if !defined(__CLANG_REPL__) && !defined(__CLING__)\n"
+                   "#error neither __CLANG_REPL__ nor __CLING__\n"
+                   "#endif\n"
+                   "int interpreter_macro_ok;")
+          .ok());
 }
 
 TYPED_TEST(CPPINTEROP_TEST_MODE, ErrorKinds_Usage) {
   ERROR_KINDS_SETUP();
-  ASSERT_EQ(Cpp::Declare("int variable;"), 0);
+  ASSERT_TRUE(Cpp::Declare("int variable;").ok());
   // [usage]
   EXPECT_TRUE(Cpp::InstantiateTemplate(nullptr, {Int}).reason() ==
               Cpp::UsageError::InvalidArgument);
   // [usage]
-  Cpp::DeclRef Var = Cpp::GetNamed("variable");
+  Cpp::DeclRef Var = VALUE_OF(Cpp::GetNamed("variable"));
   // A parent that is not a scope.
   EXPECT_TRUE(Cpp::LookupDatamember("variable", Var).reason() ==
               Cpp::UsageError::InvalidArgument);
@@ -1065,23 +1123,23 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, ErrorKinds_Usage) {
 // Template arguments are checked before they reach Clang.
 TYPED_TEST(CPPINTEROP_TEST_MODE, ErrorKinds_TemplateArguments) {
   ERROR_KINDS_SETUP();
-  ASSERT_EQ(Cpp::Declare("template <class T, int N = 1> struct TP { T t; };"
-                         "template <class T> using Ptr = T*;"
-                         "template <class T> T id(T t) { return t; }"
-                         "struct K {};"
-                         "enum class Color { Red, Green };"
-                         "template <Color C> struct TC {};"
-                         "template <bool B> struct TB {};"
-                         "template <unsigned U> struct TU {};"
-                         "template <signed char S> struct TS {};"
-                         "enum EB : bool {};"
-                         "template <EB B> struct TEB {};"
-                         "typedef _BitInt(3) BI3;"
-                         "template <BI3 V> struct TBI {};"),
-            0);
+  ASSERT_TRUE(Cpp::Declare("template <class T, int N = 1> struct TP { T t; };"
+                           "template <class T> using Ptr = T*;"
+                           "template <class T> T id(T t) { return t; }"
+                           "struct K {};"
+                           "enum class Color { Red, Green };"
+                           "template <Color C> struct TC {};"
+                           "template <bool B> struct TB {};"
+                           "template <unsigned U> struct TU {};"
+                           "template <signed char S> struct TS {};"
+                           "enum EB : bool {};"
+                           "template <EB B> struct TEB {};"
+                           "typedef _BitInt(3) BI3;"
+                           "template <BI3 V> struct TBI {};")
+                  .ok());
   const auto Invalid = Cpp::UsageError::InvalidArgument;
-  Cpp::DeclRef TP = Cpp::GetNamed("TP");
-  void* K = Cpp::GetType("K").data;
+  Cpp::DeclRef TP = VALUE_OF(Cpp::GetNamed("TP"));
+  void* K = VALUE_OF(Cpp::GetType("K")).data;
   using Args = std::vector<Cpp::TemplateArgInfo>;
   EXPECT_TRUE(Cpp::InstantiateTemplate(TP, Args{Cpp::TemplateArgInfo(nullptr)})
                   .reason() == Invalid);
@@ -1105,77 +1163,73 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, ErrorKinds_TemplateArguments) {
                   TP, Args{Int, Cpp::TemplateArgInfo(Int, "-2147483648")})
                   .ok());
   // Of an unsigned type: no negative value but zero.
-  void* Unsigned = Cpp::GetType("unsigned int").data;
+  void* Unsigned = VALUE_OF(Cpp::GetType("unsigned int")).data;
+  Cpp::DeclRef TU = VALUE_OF(Cpp::GetNamed("TU"));
   for (const char* Value : {"-1", "4294967296"})
-    EXPECT_TRUE(
-        Cpp::InstantiateTemplate(Cpp::GetNamed("TU"),
-                                 Args{Cpp::TemplateArgInfo(Unsigned, Value)})
-            .reason() == Invalid)
+    EXPECT_TRUE(Cpp::InstantiateTemplate(
+                    TU, Args{Cpp::TemplateArgInfo(Unsigned, Value)})
+                    .reason() == Invalid)
         << Value;
   for (const char* Value : {"-0", "4294967295"})
-    EXPECT_TRUE(
-        Cpp::InstantiateTemplate(Cpp::GetNamed("TU"),
-                                 Args{Cpp::TemplateArgInfo(Unsigned, Value)})
-            .ok())
+    EXPECT_TRUE(Cpp::InstantiateTemplate(
+                    TU, Args{Cpp::TemplateArgInfo(Unsigned, Value)})
+                    .ok())
         << Value;
   // Of a type of 8 bits, past the values of 7 bits that any builtin holds.
-  void* SChar = Cpp::GetType("signed char").data;
-  EXPECT_TRUE(Cpp::InstantiateTemplate(Cpp::GetNamed("TS"),
-                                       Args{Cpp::TemplateArgInfo(SChar, "128")})
-                  .reason() == Invalid);
+  void* SChar = VALUE_OF(Cpp::GetType("signed char")).data;
+  Cpp::DeclRef TS = VALUE_OF(Cpp::GetNamed("TS"));
   EXPECT_TRUE(
-      Cpp::InstantiateTemplate(Cpp::GetNamed("TS"),
-                               Args{Cpp::TemplateArgInfo(SChar, "-128")})
+      Cpp::InstantiateTemplate(TS, Args{Cpp::TemplateArgInfo(SChar, "128")})
+          .reason() == Invalid);
+  EXPECT_TRUE(
+      Cpp::InstantiateTemplate(TS, Args{Cpp::TemplateArgInfo(SChar, "-128")})
           .ok());
 #ifdef __SIZEOF_INT128__
   // Past 64 bits, where the digits are parsed into an APInt.
-  ASSERT_EQ(Cpp::Declare("template <__int128 W> struct TW {};"), 0);
-  void* Int128 = Cpp::GetType("__int128").data;
+  ASSERT_TRUE(Cpp::Declare("template <__int128 W> struct TW {};").ok());
+  void* Int128 = VALUE_OF(Cpp::GetType("__int128")).data;
+  Cpp::DeclRef TW = VALUE_OF(Cpp::GetNamed("TW"));
   for (const char* Value :
        {"18446744073709551616", "-170141183460469231731687303715884105728"})
     EXPECT_TRUE(
-        Cpp::InstantiateTemplate(Cpp::GetNamed("TW"),
-                                 Args{Cpp::TemplateArgInfo(Int128, Value)})
+        Cpp::InstantiateTemplate(TW, Args{Cpp::TemplateArgInfo(Int128, Value)})
             .ok())
         << Value;
   for (const char* Value : {"170141183460469231731687303715884105728",
                             "-170141183460469231731687303715884105729"})
     EXPECT_TRUE(
-        Cpp::InstantiateTemplate(Cpp::GetNamed("TW"),
-                                 Args{Cpp::TemplateArgInfo(Int128, Value)})
+        Cpp::InstantiateTemplate(TW, Args{Cpp::TemplateArgInfo(Int128, Value)})
             .reason() == Invalid)
         << Value;
 #endif
   // The digits of a builtin other than bool are not enough: an enumeration
   // may be of bool, and a _BitInt narrower than 7 bits.
-  EXPECT_TRUE(Cpp::InstantiateTemplate(
-                  Cpp::GetNamed("TEB"),
-                  Args{Cpp::TemplateArgInfo(Cpp::GetType("EB").data, "2")})
+  Cpp::DeclRef TEB = VALUE_OF(Cpp::GetNamed("TEB"));
+  void* EB = VALUE_OF(Cpp::GetType("EB")).data;
+  EXPECT_TRUE(Cpp::InstantiateTemplate(TEB, Args{Cpp::TemplateArgInfo(EB, "2")})
                   .reason() == Invalid);
-  EXPECT_TRUE(Cpp::InstantiateTemplate(
-                  Cpp::GetNamed("TEB"),
-                  Args{Cpp::TemplateArgInfo(Cpp::GetType("EB").data, "1")})
-                  .ok());
-  EXPECT_TRUE(Cpp::InstantiateTemplate(
-                  Cpp::GetNamed("TBI"),
-                  Args{Cpp::TemplateArgInfo(Cpp::GetType("BI3").data, "5")})
-                  .reason() == Invalid);
-  EXPECT_TRUE(Cpp::InstantiateTemplate(
-                  Cpp::GetNamed("TBI"),
-                  Args{Cpp::TemplateArgInfo(Cpp::GetType("BI3").data, "3")})
-                  .ok());
-  void* Bool = Cpp::GetType("bool").data;
-  EXPECT_TRUE(Cpp::InstantiateTemplate(Cpp::GetNamed("TB"),
-                                       Args{Cpp::TemplateArgInfo(Bool, "2")})
-                  .reason() == Invalid);
-  EXPECT_TRUE(Cpp::InstantiateTemplate(Cpp::GetNamed("TB"),
-                                       Args{Cpp::TemplateArgInfo(Bool, "1")})
-                  .ok());
+  EXPECT_TRUE(
+      Cpp::InstantiateTemplate(TEB, Args{Cpp::TemplateArgInfo(EB, "1")}).ok());
+  Cpp::DeclRef TBI = VALUE_OF(Cpp::GetNamed("TBI"));
+  void* BI3 = VALUE_OF(Cpp::GetType("BI3")).data;
+  EXPECT_TRUE(
+      Cpp::InstantiateTemplate(TBI, Args{Cpp::TemplateArgInfo(BI3, "5")})
+          .reason() == Invalid);
+  EXPECT_TRUE(
+      Cpp::InstantiateTemplate(TBI, Args{Cpp::TemplateArgInfo(BI3, "3")}).ok());
+  void* Bool = VALUE_OF(Cpp::GetType("bool")).data;
+  Cpp::DeclRef TB = VALUE_OF(Cpp::GetNamed("TB"));
+  EXPECT_TRUE(
+      Cpp::InstantiateTemplate(TB, Args{Cpp::TemplateArgInfo(Bool, "2")})
+          .reason() == Invalid);
+  EXPECT_TRUE(
+      Cpp::InstantiateTemplate(TB, Args{Cpp::TemplateArgInfo(Bool, "1")}).ok());
   // Of an integral or an enumeration type.
-  EXPECT_TRUE(Cpp::InstantiateTemplate(
-                  Cpp::GetNamed("TC"),
-                  Args{Cpp::TemplateArgInfo(Cpp::GetType("Color").data, "1")})
-                  .ok());
+  EXPECT_TRUE(
+      Cpp::InstantiateTemplate(
+          VALUE_OF(Cpp::GetNamed("TC")),
+          Args{Cpp::TemplateArgInfo(VALUE_OF(Cpp::GetType("Color")).data, "1")})
+          .ok());
   // The deprecated overload takes them as a pointer, which may be null.
 #if defined(__GNUC__) || defined(__clang__)
 #pragma GCC diagnostic push
@@ -1194,8 +1248,8 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, ErrorKinds_TemplateArguments) {
       Cpp::InstantiateTemplate(TP, Args{Int, Cpp::TemplateArgInfo(Int, "-2")})
           .ok());
   EXPECT_TRUE(
-      Cpp::InstantiateTemplate(Cpp::GetNamed("Ptr"), Args{Int}).reason() ==
-      Cpp::UsageError::InvalidArgument);
+      Cpp::InstantiateTemplate(VALUE_OF(Cpp::GetNamed("Ptr")), Args{Int})
+          .reason() == Cpp::UsageError::InvalidArgument);
   std::vector<Cpp::FuncRef> Id;
   Cpp::GetClassTemplatedMethods("id", Cpp::GetGlobalScope(), Id);
   EXPECT_TRUE(Cpp::BestOverloadFunctionMatch(
@@ -1215,6 +1269,839 @@ TEST(ErrorKindsDescribeTest, KnownReasons) {
   EXPECT_EQ(Cpp::describe(Cpp::UsageError::InvalidArgument),
             "invalid argument");
   EXPECT_EQ(Cpp::describe(Cpp::UsageError::Unsupported), "not supported");
+  EXPECT_EQ(Cpp::describe(Cpp::LookupError::Overloaded),
+            "name of several declarations");
+  EXPECT_EQ(Cpp::describe(Cpp::UsageError::Deleted), "deleted function");
+  EXPECT_EQ(Cpp::describe(Cpp::UsageError::Incomplete), "no definition");
+}
+
+// The function of a template is not a function that can be called.
+TYPED_TEST(CPPINTEROP_TEST_MODE, ErrorKinds_MakeFunctionCallableOfATemplate) {
+  ERROR_KINDS_SETUP();
+  ASSERT_TRUE(
+      Cpp::Declare("struct K { template <class T> T tf(T t) { return t; } };")
+          .ok());
+  std::vector<Cpp::FuncRef> Templates;
+  Cpp::GetFunctionTemplatedDecls(VALUE_OF(Cpp::GetNamed("K")), Templates);
+  ASSERT_EQ(Templates.size(), 1U);
+  Cpp::DeclRef Pattern = Cpp::GetTemplatedDecl(Templates[0].data);
+  ASSERT_TRUE(Pattern);
+  testing::internal::CaptureStderr();
+  auto R = Cpp::MakeFunctionCallable(Cpp::ConstFuncRef(Pattern.data));
+  EXPECT_EQ(testing::internal::GetCapturedStderr(), "");
+  EXPECT_TRUE(R.reason() == Cpp::UsageError::InvalidArgument) << R.message();
+}
+
+TYPED_TEST(CPPINTEROP_TEST_MODE, ErrorKinds_SizeOf) {
+  ERROR_KINDS_SETUP();
+  ASSERT_TRUE(
+      Cpp::Declare("struct Fwd; struct Fine { int x = 3; };"
+                   "template <class T> struct BadSize { typename T::type x; };"
+                   "BadSize<int>* bad_size; template <class T> struct Never;"
+                   "Never<int>* never;")
+          .ok());
+  const auto Pointee = &PointeeScope;
+  // struct Fwd; template <class T> struct BadSize { typename T::type x; };
+  EXPECT_EQ(VALUE_OF(Cpp::SizeOf(VALUE_OF(Cpp::GetNamed("Fine")))),
+            sizeof(int));
+  EXPECT_TRUE(Cpp::SizeOf(VALUE_OF(Cpp::GetNamed("Fwd"))).reason() ==
+              Cpp::UsageError::Incomplete);
+  auto Bad = Cpp::SizeOf(Pointee("bad_size"));
+  const auto* E = Bad.getAs<Cpp::InstantiationError>();
+  ASSERT_TRUE(E) << Bad.message();
+  EXPECT_STREQ(E->Diagnostics.at(0)->Message,
+               "type 'int' cannot be used prior to '::' because it has no "
+               "members");
+  // Clang reports it once; the error stays.
+  auto Again = Cpp::SizeOf(Pointee("bad_size"));
+  EXPECT_TRUE(Again.getAs<Cpp::InstantiationError>());
+  EXPECT_TRUE(Cpp::SizeOf(Pointee("never")).reason() ==
+              Cpp::UsageError::Incomplete);
+  EXPECT_TRUE(Cpp::SizeOf(nullptr).reason() ==
+              Cpp::UsageError::InvalidArgument);
+  EXPECT_TRUE(Cpp::SizeOf(Cpp::GetGlobalScope()).reason() ==
+              Cpp::UsageError::InvalidArgument);
+}
+
+TYPED_TEST(CPPINTEROP_TEST_MODE, ErrorKinds_Construct) {
+  if (TestFixture::IsOutOfProcess())
+    GTEST_SKIP() << "Construct uses memory of this process, which the executor "
+                    "does not see";
+  ERROR_KINDS_WRAPPER_SETUP();
+  ASSERT_TRUE(
+      Cpp::Declare(
+          "struct Fwd; struct NoDefault { NoDefault(int); };"
+          "struct Gone { Gone() = delete; }; struct Fine { int x = 3; };")
+          .ok());
+  // [construct]
+  // struct Fwd; struct Gone { Gone() = delete; };
+  EXPECT_TRUE(Cpp::Construct(VALUE_OF(Cpp::GetNamed("Fwd"))).reason() ==
+              Cpp::UsageError::Incomplete);
+  EXPECT_TRUE(Cpp::Construct(VALUE_OF(Cpp::GetNamed("Gone"))).reason() ==
+              Cpp::UsageError::Deleted);
+  // [construct]
+  EXPECT_TRUE(Cpp::Construct(VALUE_OF(Cpp::GetNamed("NoDefault"))).reason() ==
+              Cpp::UsageError::InvalidArgument);
+  EXPECT_TRUE(Cpp::Construct(nullptr).reason() ==
+              Cpp::UsageError::InvalidArgument);
+  Cpp::DeclRef Fine = VALUE_OF(Cpp::GetNamed("Fine"));
+  auto Obj = VALUE_OF(Cpp::Construct(Fine));
+  EXPECT_EQ(*static_cast<int*>(Obj.data), 3);
+  EXPECT_TRUE(Cpp::Destruct(Obj, Fine).ok());
+}
+
+// With and without silent, an error is in the result and nowhere else.
+TYPED_TEST(CPPINTEROP_TEST_MODE, ErrorKinds_Evaluate) {
+  if (TestFixture::IsOutOfProcess())
+    GTEST_SKIP() << "Evaluate returns no value out of process, as for "
+                    "Interpreter_Evaluate";
+  ERROR_KINDS_SETUP();
+  auto R = VALUE_OF(Cpp::Evaluate("1 + 2"));
+  EXPECT_EQ(R.unbox<int>(), 3);
+  auto Bad = Cpp::Evaluate("1 +");
+  EXPECT_TRUE(Bad.getAs<Cpp::CompileError>());
+  // An input without a value is not an error.
+  auto NoValue = VALUE_OF(Cpp::Evaluate("struct EvalNoValue {};"));
+  EXPECT_EQ(NoValue.getKind(), Cpp::Box::K_Unspecified);
+}
+
+TYPED_TEST(CPPINTEROP_TEST_MODE, ErrorKinds_EvaluateKeepsNamespaces) {
+#ifndef CPPINTEROP_USE_CLING
+  GTEST_SKIP() << "clang-repl's IncrementalParser::CleanUpPTU drops a "
+                  "namespace that a failed input reopens (#1174)";
+#endif
+  ERROR_KINDS_SETUP();
+  ASSERT_TRUE(Cpp::Declare("namespace EvalNS { int a = 1; }").ok());
+  EXPECT_FALSE(Cpp::Evaluate("namespace EvalNS { int b = nope; }").ok());
+  auto A = VALUE_OF(Cpp::Evaluate("EvalNS::a"));
+  EXPECT_EQ(A.unbox<int>(), 1);
+}
+
+// A silent input that fails is kept, as before: the namespace it reopens is
+// still there. Inputs that are not silent are rolled back, see above.
+TYPED_TEST(CPPINTEROP_TEST_MODE, ErrorKinds_SilentDeclareKeepsNamespaces) {
+  ERROR_KINDS_SETUP();
+  ASSERT_TRUE(Cpp::Declare("namespace SilentNS { struct Obj {}; }").ok());
+  auto R =
+      Cpp::Declare("namespace SilentNS { int b = nope; }", /*silent=*/true);
+  ASSERT_TRUE(R.getAs<Cpp::CompileError>()) << R.message();
+  EXPECT_EQ(R.message(), "the code does not compile");
+  EXPECT_TRUE(Cpp::Declare("namespace SilentNS { Obj* still_there(); }").ok());
+}
+
+TYPED_TEST(CPPINTEROP_TEST_MODE, ErrorKinds_CompileDoesNotPrint) {
+  ERROR_KINDS_SETUP();
+  testing::internal::CaptureStderr();
+  auto R = Cpp::Declare("int a = nope;");
+  EXPECT_EQ(testing::internal::GetCapturedStderr(), "");
+  EXPECT_NE(R.message().find("int a = nope;"), std::string::npos);
+  testing::internal::CaptureStderr();
+  EXPECT_FALSE(Cpp::Declare("int a = nope;", /*silent=*/true).ok());
+  EXPECT_EQ(testing::internal::GetCapturedStderr(), "");
+  testing::internal::CaptureStderr();
+  EXPECT_TRUE(Cpp::Declare("#warning careful\n", /*silent=*/false).ok());
+  EXPECT_NE(testing::internal::GetCapturedStderr().find("careful"),
+            std::string::npos);
+  testing::internal::CaptureStderr();
+  EXPECT_TRUE(Cpp::Declare("#warning careful\n", /*silent=*/true).ok());
+  EXPECT_EQ(testing::internal::GetCapturedStderr(), "");
+}
+
+// Not on Emscripten, whose JIT reports a link failure as a SystemError (see
+// LinkError).
+#if !defined(CPPINTEROP_USE_CLING) && !defined(__EMSCRIPTEN__)
+// FIXME: cling prints what does not link and fails the input; the error does
+// not say what is missing.
+TYPED_TEST(CPPINTEROP_TEST_MODE, ErrorKinds_EvaluateLink) {
+  // As FunctionReflection_GetFunctionAddress_Unlinked: the failure to link
+  // makes the remote dlupdate fail.
+  if (TestFixture::IsOutOfProcess())
+    GTEST_SKIP() << "A failed dlupdate wedges the out-of-process session";
+  ERROR_KINDS_SETUP();
+  ASSERT_TRUE(Cpp::Declare("int eval_missing();").ok());
+  auto R = Cpp::Evaluate("eval_missing()");
+  EXPECT_TRUE(R.reason() == Cpp::LinkError::Undefined) << R.message();
+}
+#endif
+
+TYPED_TEST(CPPINTEROP_TEST_MODE, ErrorKinds_Address) {
+  if (TestFixture::IsOutOfProcess())
+    GTEST_SKIP() << "the test reads variables through their addresses, which "
+                    "are in the executor";
+#ifdef __EMSCRIPTEN__
+  GTEST_SKIP() << "Emscripten's JIT reports a link failure as a SystemError "
+                  "(see LinkError)";
+#endif
+  ERROR_KINDS_SETUP();
+  ASSERT_TRUE(
+      Cpp::Declare("int defined_fn() { return 1; } int undefined_fn();"
+                   "extern int undefined_var; int defined_var = 5;"
+                   "struct F { int first; int second; F(); }; struct Other {};")
+          .ok());
+  // int undefined_fn(); extern int undefined_var;
+  // struct F { int first; int second; };
+  auto Fn = Cpp::GetFunctionAddress(FunctionNamed("undefined_fn"));
+  EXPECT_TRUE(Fn.reason() == Cpp::LinkError::Undefined) << Fn.message();
+  auto Var = Cpp::GetVariableOffset(VALUE_OF(Cpp::GetNamed("undefined_var")));
+  EXPECT_TRUE(Var.reason() == Cpp::LinkError::Undefined) << Var.message();
+  // Offset 0 is the place of a first field, not an error.
+  Cpp::DeclRef F = VALUE_OF(Cpp::GetNamed("F"));
+  auto First =
+      VALUE_OF(Cpp::GetVariableOffset(VALUE_OF(Cpp::GetNamed("first", F))));
+  EXPECT_EQ(First, 0);
+  EXPECT_EQ(
+      VALUE_OF(Cpp::GetVariableOffset(VALUE_OF(Cpp::GetNamed("second", F)))),
+      (intptr_t)sizeof(int));
+  // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
+  auto* DefinedVar = reinterpret_cast<int*>(
+      VALUE_OF(Cpp::GetVariableOffset(VALUE_OF(Cpp::GetNamed("defined_var")))));
+  ASSERT_NE(DefinedVar, nullptr);
+  EXPECT_EQ(*DefinedVar, 5);
+  EXPECT_TRUE(Cpp::GetFunctionAddress(FunctionNamed("defined_fn")).ok());
+  EXPECT_TRUE(Cpp::GetFunctionAddress("no_such_symbol").reason() ==
+              Cpp::LookupError::NotFound);
+}
+
+// Not on Emscripten, whose JIT reports a link failure as a SystemError (see
+// LinkError).
+#if !defined(CPPINTEROP_USE_CLING) && !defined(__EMSCRIPTEN__)
+// FIXME: cling prints what does not link and fails the input; the error does
+// not say what is missing.
+TYPED_TEST(CPPINTEROP_TEST_MODE, ErrorKinds_AddressOfDeferredVariable) {
+  // As FunctionReflection_GetFunctionAddress_Unlinked: the failure to link
+  // makes the remote dlupdate fail.
+  if (TestFixture::IsOutOfProcess())
+    GTEST_SKIP() << "A failed dlupdate wedges the out-of-process session";
+  ERROR_KINDS_SETUP();
+  // The first lookup of an address in the process makes the JIT, which runs
+  // what is pending and prints its errors (issue #1265): made before the
+  // failure, as in VariableReflection_GetVariableOffset_Unlinked.
+  ASSERT_TRUE(Cpp::Declare("int deferred_ready = 1;").ok());
+  ASSERT_TRUE(
+      Cpp::GetVariableOffset(VALUE_OF(Cpp::GetNamed("deferred_ready"))).ok());
+  // Emitted only when its address is asked for, and needs what is missing.
+  ASSERT_TRUE(Cpp::Declare("int deferred_missing();"
+                           "template <class T> struct D {"
+                           "  static inline int v = deferred_missing(); };")
+                  .ok());
+  Cpp::DeclRef Spec = VALUE_OF(Cpp::InstantiateTemplate(
+      VALUE_OF(Cpp::GetNamed("D")), {Cpp::TemplateArgInfo(Int)}));
+  ASSERT_TRUE(Cpp::IsComplete(Spec));
+  // ORC prints what fails to materialize for want of the missing symbol:
+  // captured, as MSBuild takes such a line for an error of the step.
+  testing::internal::CaptureStderr();
+  auto Var = Cpp::GetVariableOffset(VALUE_OF(Cpp::GetNamed("v", Spec)));
+  testing::internal::GetCapturedStderr();
+  const auto* E = Var.getAs<Cpp::LinkError>();
+  ASSERT_TRUE(E) << Var.message();
+  ASSERT_EQ(E->Symbols.size(), 1U);
+  // As the target mangles it: deferred_missing() or, on Windows,
+  // int __cdecl deferred_missing(void).
+  EXPECT_NE(VALUE_OF(Cpp::Demangle(*E->Symbols.at(0))).find("deferred_missing"),
+            std::string::npos);
+}
+
+// What a deferred function needs and is missing, as for a variable above.
+TYPED_TEST(CPPINTEROP_TEST_MODE, ErrorKinds_AddressOfDeferredFunction) {
+  // As FunctionReflection_GetFunctionAddress_Unlinked: the failure to link
+  // makes the remote dlupdate fail.
+  if (TestFixture::IsOutOfProcess())
+    GTEST_SKIP() << "A failed dlupdate wedges the out-of-process session";
+  ERROR_KINDS_SETUP();
+  ASSERT_TRUE(Cpp::Declare("int deferred_ready = 1;").ok());
+  ASSERT_TRUE(
+      Cpp::GetVariableOffset(VALUE_OF(Cpp::GetNamed("deferred_ready"))).ok());
+  ASSERT_TRUE(
+      Cpp::Declare("int deferred_missing();"
+                   "inline int deferred_fn() { return deferred_missing(); }")
+          .ok());
+  testing::internal::CaptureStderr();
+  auto Fn = Cpp::GetFunctionAddress(FunctionNamed("deferred_fn"));
+  EXPECT_EQ(testing::internal::GetCapturedStderr(), "");
+  EXPECT_TRUE(Fn.reason() == Cpp::LinkError::Undefined) << Fn.message();
+}
+#endif
+
+TYPED_TEST(CPPINTEROP_TEST_MODE, ErrorKinds_AddressUsage) {
+  ERROR_KINDS_SETUP();
+  ASSERT_TRUE(Cpp::Declare("struct G { int x; G(); }; struct H {}; int g_var;"
+                           "void g_gone() = delete;")
+                  .ok());
+  Cpp::DeclRef G = VALUE_OF(Cpp::GetNamed("G"));
+  EXPECT_TRUE(Cpp::GetFunctionAddress(Cpp::FuncRef()).reason() ==
+              Cpp::UsageError::InvalidArgument);
+  // A deleted function has no code.
+  EXPECT_TRUE(Cpp::GetFunctionAddress(FunctionNamed("g_gone")).reason() ==
+              Cpp::UsageError::Deleted);
+  EXPECT_TRUE(Cpp::GetFunctionAddress(
+                  Cpp::FuncRef(VALUE_OF(Cpp::GetNamed("g_var")).data))
+                  .reason() == Cpp::UsageError::InvalidArgument);
+  // A constructor has no one address.
+  EXPECT_TRUE(Cpp::GetFunctionAddress(VALUE_OF(Cpp::GetDefaultConstructor(G)))
+                  .reason() == Cpp::UsageError::InvalidArgument);
+  EXPECT_TRUE(Cpp::GetVariableOffset(nullptr).reason() ==
+              Cpp::UsageError::InvalidArgument);
+  EXPECT_TRUE(Cpp::GetVariableOffset(G).reason() ==
+              Cpp::UsageError::InvalidArgument);
+}
+
+// Not on Emscripten, whose JIT reports a link failure as a SystemError (see
+// LinkError).
+#if !defined(CPPINTEROP_USE_CLING) && !defined(__EMSCRIPTEN__)
+// FIXME: cling prints what does not link and fails the input; the error does
+// not say what is missing.
+TYPED_TEST(CPPINTEROP_TEST_MODE, ErrorKinds_ConstructLink) {
+  // As FunctionReflection_GetFunctionAddress_Unlinked: the failure to link
+  // makes the remote dlupdate fail.
+  if (TestFixture::IsOutOfProcess())
+    GTEST_SKIP() << "A failed dlupdate wedges the out-of-process session";
+  ERROR_KINDS_WRAPPER_SETUP();
+  ASSERT_TRUE(Cpp::Declare("struct Undef { Undef(); };").ok());
+  auto R = Cpp::Construct(VALUE_OF(Cpp::GetNamed("Undef")));
+  EXPECT_TRUE(R.reason() == Cpp::LinkError::Undefined) << R.message();
+}
+
+TYPED_TEST(CPPINTEROP_TEST_MODE, ErrorKinds_LinkDuplicate) {
+  // As FunctionReflection_GetFunctionAddress_Unlinked: the failure to link
+  // makes the remote dlupdate fail.
+  if (TestFixture::IsOutOfProcess())
+    GTEST_SKIP() << "A failed dlupdate wedges the out-of-process session";
+  ERROR_KINDS_SETUP();
+  EXPECT_TRUE(
+      Cpp::Declare("int a() asm(\"twice\"); int a() { return 1; }").ok());
+  auto R = Cpp::Declare("int b() asm(\"twice\"); int b() { return 2; }");
+  EXPECT_TRUE(R.reason() == Cpp::LinkError::Duplicate) << R.message();
+}
+#endif
+
+TYPED_TEST(CPPINTEROP_TEST_MODE, ErrorKinds_AllocateAndDestruct) {
+  if (TestFixture::IsOutOfProcess())
+    GTEST_SKIP() << "Construct uses memory of this process, which the executor "
+                    "does not see";
+  ERROR_KINDS_WRAPPER_SETUP();
+  ASSERT_TRUE(
+      Cpp::Declare("struct Unmade; struct Made { int x = 7; };"
+                   "struct Kept { ~Kept() = delete; };"
+                   "struct Undestroyable { ~Undestroyable(); };"
+                   "template <class T> struct NoAlloc { typename T::type x; };"
+                   "NoAlloc<int>* no_alloc;")
+          .ok());
+  Cpp::DeclRef Made = VALUE_OF(Cpp::GetNamed("Made"));
+  EXPECT_TRUE(Cpp::Allocate(VALUE_OF(Cpp::GetNamed("Unmade"))).reason() ==
+              Cpp::UsageError::Incomplete);
+  Cpp::DeclRef NoAlloc = Cpp::GetScopeFromType(Cpp::GetPointeeType(
+      Cpp::GetVariableType(VALUE_OF(Cpp::GetNamed("no_alloc")))));
+  ASSERT_TRUE(NoAlloc);
+  auto Broken = Cpp::Allocate(NoAlloc);
+  EXPECT_TRUE(Broken.getAs<Cpp::InstantiationError>()) << Broken.message();
+  EXPECT_TRUE(Cpp::Allocate(nullptr).reason() ==
+              Cpp::UsageError::InvalidArgument);
+  auto Memory = VALUE_OF(Cpp::Allocate(Made));
+  Cpp::Deallocate(Made, Memory);
+
+  auto Obj = VALUE_OF(Cpp::Construct(Made));
+  EXPECT_TRUE(Cpp::Destruct(Obj, Made).ok());
+  int Storage = 0;
+  Cpp::ObjectRef Somewhere(&Storage);
+  EXPECT_TRUE(Cpp::Destruct(nullptr, Made).reason() ==
+              Cpp::UsageError::InvalidArgument);
+  EXPECT_TRUE(
+      Cpp::Destruct(Somewhere, VALUE_OF(Cpp::GetNamed("Unmade"))).reason() ==
+      Cpp::UsageError::Incomplete);
+  EXPECT_TRUE(Cpp::Destruct(Somewhere, VALUE_OF(Cpp::GetNamed("Kept")), false)
+                  .reason() == Cpp::UsageError::Deleted);
+  // A specialization that does not instantiate has no destructor to call.
+  auto NoDtor = Cpp::Destruct(Somewhere, NoAlloc, /*withFree=*/false);
+  EXPECT_TRUE(NoDtor.getAs<Cpp::InstantiationError>()) << NoDtor.message();
+  // The destructor is declared but defined nowhere: the wrapper does not link,
+  // so nothing is called.
+  // Not on Emscripten, whose JIT reports a link failure as a SystemError.
+#if !defined(CPPINTEROP_USE_CLING) && !defined(__EMSCRIPTEN__)
+  // FIXME: cling prints what does not link; the error does not say it.
+  auto Unlinked =
+      Cpp::Destruct(Somewhere, VALUE_OF(Cpp::GetNamed("Undestroyable")), false);
+  EXPECT_TRUE(Unlinked.reason() == Cpp::LinkError::Undefined)
+      << Unlinked.message();
+#endif
+}
+
+TYPED_TEST(CPPINTEROP_TEST_MODE, ErrorKinds_LookupByCompleteNameAndDatamember) {
+  ERROR_KINDS_SETUP();
+  ASSERT_TRUE(
+      Cpp::Declare("namespace Outer { namespace Inner {"
+                   "  struct Rec { int field; static int shared; void method();"
+                   "    void over(); void over(int); };"
+                   "} }"
+                   "struct LA { int x; }; struct LB { int x; };"
+                   "struct LC : LA, LB {};")
+          .ok());
+  auto Rec = VALUE_OF(Cpp::GetScopeFromCompleteName("Outer::Inner::Rec"));
+  EXPECT_TRUE(Cpp::GetScopeFromCompleteName("Outer::Nope::Rec").reason() ==
+              Cpp::LookupError::NotFound);
+  // A part that names no scope, here a typedef of int.
+  ASSERT_TRUE(Cpp::Declare("typedef int LInt;").ok());
+  EXPECT_TRUE(Cpp::GetScopeFromCompleteName("LInt::x").reason() ==
+              Cpp::UsageError::InvalidArgument);
+  EXPECT_TRUE(Cpp::LookupDatamember("field", Rec).ok());
+  EXPECT_TRUE(Cpp::LookupDatamember("nope", Rec).reason() ==
+              Cpp::LookupError::NotFound);
+  EXPECT_TRUE(Cpp::LookupDatamember("method", Rec).reason() ==
+              Cpp::LookupError::WrongKind);
+  // A static data member is a variable, not a field.
+  EXPECT_TRUE(Cpp::LookupDatamember("shared", Rec).reason() ==
+              Cpp::LookupError::WrongKind);
+  // Several functions are not a data member either.
+  EXPECT_TRUE(Cpp::LookupDatamember("over", Rec).reason() ==
+              Cpp::LookupError::WrongKind);
+  // Only the class itself is searched, not its bases.
+  EXPECT_TRUE(
+      Cpp::LookupDatamember("x", VALUE_OF(Cpp::GetNamed("LC"))).reason() ==
+      Cpp::LookupError::NotFound);
+}
+
+TYPED_TEST(CPPINTEROP_TEST_MODE, ErrorKinds_BaseClassOffset) {
+  ERROR_KINDS_SETUP();
+  ASSERT_TRUE(
+      Cpp::Declare(
+          "struct Fwd; struct Root { int r; };"
+          "struct Left : Root { int l; }; struct Right : Root { int r2; };"
+          "struct Diamond : Left, Right {};"
+          "struct VLeft : virtual Root { int l; };"
+          "struct VRight : virtual Root { int r2; };"
+          "struct VDiamond : VLeft, VRight {};")
+          .ok());
+  const auto Named = &DeclNamed;
+  EXPECT_TRUE(Cpp::GetBaseClassOffset(Named("Fwd"), Named("Root")).reason() ==
+              Cpp::UsageError::Incomplete);
+  // Two Root subobjects: there is no single offset.
+  EXPECT_TRUE(
+      Cpp::GetBaseClassOffset(Named("Diamond"), Named("Root")).reason() ==
+      Cpp::LookupError::Ambiguous);
+  EXPECT_TRUE(Cpp::GetBaseClassOffset(Named("Diamond"), Named("Right")).ok());
+  // One shared virtual Root.
+  EXPECT_TRUE(Cpp::GetBaseClassOffset(Named("VDiamond"), Named("Root")).ok());
+}
+
+TYPED_TEST(CPPINTEROP_TEST_MODE, ErrorKinds_Libraries) {
+#ifdef __EMSCRIPTEN__
+  GTEST_SKIP() << "Emscripten's libraries are files that it preloads, see "
+                  "DynamicLibraryManager_BasicSymbolLookup; LookupLibrary of "
+                  "another name traps there";
+#endif
+  ERROR_KINDS_SETUP();
+  EXPECT_TRUE(Cpp::LookupLibrary("cppinterop-no-such-library").reason() ==
+              Cpp::LookupError::NotFound);
+  EXPECT_TRUE(Cpp::UnloadLibrary("cppinterop-no-such-library").reason() ==
+              Cpp::LookupError::NotFound);
+  EXPECT_TRUE(Cpp::SearchLibrariesForSymbol("cppinterop_no_such_symbol",
+                                            /*search_system=*/false)
+                  .reason() == Cpp::LookupError::NotFound);
+}
+
+TYPED_TEST(CPPINTEROP_TEST_MODE, ErrorKinds_TemplateFunctionFromString) {
+  ERROR_KINDS_SETUP();
+  ASSERT_TRUE(Cpp::Declare("template <class T> T twice(T x) { return x + x; }"
+                           "int plain_variable = 1;")
+                  .ok());
+  auto Fn = VALUE_OF(Cpp::InstantiateTemplateFunctionFromString("twice<int>"));
+  EXPECT_EQ(Cpp::GetFunctionNumArgs(Fn), 1U);
+  auto Bad = Cpp::InstantiateTemplateFunctionFromString("twice<nope>");
+  EXPECT_TRUE(Bad.getAs<Cpp::CompileError>()) << Bad.message();
+  EXPECT_TRUE(
+      Cpp::InstantiateTemplateFunctionFromString("plain_variable").reason() ==
+      Cpp::UsageError::InvalidArgument);
+}
+
+TYPED_TEST(CPPINTEROP_TEST_MODE, ErrorKinds_DefinitionsAndSpecialMembers) {
+  ERROR_KINDS_SETUP();
+  ASSERT_TRUE(
+      Cpp::Declare(
+          "struct Fwd; struct Full {};"
+          "template <class T> struct Breaks { static_assert(sizeof(T) == 0); };"
+          "Breaks<int>* breaks_ptr;"
+          "struct NoDefault { NoDefault(int); };"
+          "struct GoneCtor { GoneCtor() = delete; };"
+          "struct GoneDtor { ~GoneDtor() = delete; };"
+          "struct Base {}; struct Derived : Base {};"
+          "int declared_only(); namespace Space {}"
+          "template <class T> T no_body(T);"
+          "template <class T> struct NBase {};"
+          "template <class T> struct NDerived : NBase<T> {};"
+          "NDerived<int>* nd_ptr;")
+          .ok());
+  const auto Named = &DeclNamed;
+
+  // GetOrForceDefinition
+  EXPECT_TRUE(Cpp::GetOrForceDefinition(Named("Full")).ok());
+  EXPECT_TRUE(Cpp::GetOrForceDefinition(Named("Fwd")).reason() ==
+              Cpp::UsageError::Incomplete);
+  EXPECT_TRUE(
+      Cpp::GetOrForceDefinition(FunctionNamed("declared_only").data).reason() ==
+      Cpp::UsageError::Incomplete);
+  EXPECT_TRUE(Cpp::GetOrForceDefinition(Named("Space")).reason() ==
+              Cpp::UsageError::InvalidArgument);
+  // A specialization of a template without a body has nothing to
+  // instantiate, and stays valid for later calls.
+  Cpp::DeclRef NoBody = VALUE_OF(Cpp::InstantiateTemplate(
+      Template("no_body"), {Cpp::TemplateArgInfo(Int)}));
+  EXPECT_TRUE(Cpp::GetOrForceDefinition(NoBody).reason() ==
+              Cpp::UsageError::Incomplete);
+  EXPECT_FALSE(Cpp::unwrap<clang::Decl>(NoBody)->isInvalidDecl());
+  EXPECT_TRUE(Cpp::GetOrForceDefinition(nullptr).reason() ==
+              Cpp::UsageError::InvalidArgument);
+  Cpp::DeclRef Specialization = Cpp::GetScopeFromType(
+      Cpp::GetPointeeType(Cpp::GetVariableType(Named("breaks_ptr"))));
+  ASSERT_TRUE(Specialization);
+  auto Broken = Cpp::GetOrForceDefinition(Specialization);
+  EXPECT_TRUE(Broken.getAs<Cpp::InstantiationError>()) << Broken.message();
+  // The class queries return why it does not instantiate, or, without room
+  // for an Error, that its definition is invalid.
+  const auto Kept = [](const auto& R) {
+    return R.template getAs<Cpp::InstantiationError>() != nullptr;
+  };
+  EXPECT_TRUE(Kept(Cpp::GetDefaultConstructor(Specialization)));
+  EXPECT_TRUE(Kept(Cpp::GetDestructor(Specialization)));
+  EXPECT_TRUE(Kept(Cpp::GetBaseClassOffset(Specialization, Named("Base"))));
+  const auto Invalid = Cpp::UsageError::InvalidArgument;
+  EXPECT_TRUE(Cpp::GetBaseClass(Specialization, 0).reason() == Invalid);
+  // Nothing is visible in it, not even its own name.
+  EXPECT_FALSE(Cpp::IsVisibleName("Breaks", Specialization));
+  EXPECT_TRUE(Cpp::IsVisibleName("Full", Named("Full")));
+  // GetNumBases instantiates a specialization as SizeOf does, implicitly: an
+  // explicit instantiation definition would instantiate every member too.
+  Cpp::DeclRef Derived = PointeeScope("nd_ptr");
+  EXPECT_EQ(Cpp::GetNumBases(Derived), 1U);
+  EXPECT_EQ(llvm::cast<clang::ClassTemplateSpecializationDecl>(
+                Cpp::unwrap<clang::Decl>(Derived))
+                ->getSpecializationKind(),
+            clang::TSK_ImplicitInstantiation);
+  EXPECT_TRUE(Cpp::GetNamed("x", Specialization).reason() == Invalid);
+  EXPECT_TRUE(Cpp::GetBaseClassOffset(nullptr, Named("Base")).reason() ==
+              Cpp::UsageError::InvalidArgument);
+
+  // GetDefaultConstructor: a class without one gives nothing.
+  EXPECT_TRUE(VALUE_OF(Cpp::GetDefaultConstructor(Named("Full"))));
+  auto None = VALUE_OF(Cpp::GetDefaultConstructor(Named("NoDefault")));
+  EXPECT_FALSE(None);
+  // A deleted one is returned, as is: calling it is what fails.
+  Cpp::FuncRef GoneCtor =
+      VALUE_OF(Cpp::GetDefaultConstructor(Named("GoneCtor")));
+  EXPECT_TRUE(GoneCtor);
+  EXPECT_TRUE(Cpp::IsFunctionDeleted(GoneCtor));
+  EXPECT_TRUE(Cpp::MakeFunctionCallable(GoneCtor).reason() ==
+              Cpp::UsageError::Deleted);
+  EXPECT_TRUE(Cpp::GetDefaultConstructor(Named("Space")).reason() ==
+              Cpp::UsageError::InvalidArgument);
+  EXPECT_TRUE(Cpp::GetDefaultConstructor(Named("Fwd")).reason() ==
+              Cpp::UsageError::Incomplete);
+
+  // GetDestructor: as SizeOf, a class without a definition is incomplete.
+  EXPECT_TRUE(VALUE_OF(Cpp::GetDestructor(Named("Full"))));
+  EXPECT_TRUE(Cpp::GetDestructor(Named("Fwd")).reason() ==
+              Cpp::UsageError::Incomplete);
+  EXPECT_TRUE(Cpp::SizeOf(Named("Fwd")).reason() ==
+              Cpp::UsageError::Incomplete);
+  Cpp::FuncRef GoneDtor = VALUE_OF(Cpp::GetDestructor(Named("GoneDtor")));
+  EXPECT_TRUE(GoneDtor);
+  EXPECT_TRUE(Cpp::IsFunctionDeleted(GoneDtor));
+  EXPECT_TRUE(
+      Cpp::GetDestructor(FunctionNamed("declared_only").data).reason() ==
+      Cpp::UsageError::InvalidArgument);
+
+  // GetBaseClass
+  EXPECT_EQ(VALUE_OF(Cpp::GetBaseClass(Named("Derived"), 0)), Named("Base"));
+  EXPECT_TRUE(Cpp::GetBaseClass(Named("Derived"), 1).reason() ==
+              Cpp::UsageError::InvalidArgument);
+  EXPECT_TRUE(Cpp::GetBaseClass(Named("Fwd"), 0).reason() ==
+              Cpp::UsageError::Incomplete);
+  EXPECT_TRUE(Cpp::GetBaseClass(Named("Space"), 0).reason() ==
+              Cpp::UsageError::InvalidArgument);
+}
+
+// Where there is no class: a null handle is an invalid argument.
+TYPED_TEST(CPPINTEROP_TEST_MODE, ErrorKinds_NoClass) {
+  ERROR_KINDS_SETUP();
+  const auto Invalid = Cpp::UsageError::InvalidArgument;
+  EXPECT_EQ(Cpp::GetNumBases(nullptr), 0U);
+  EXPECT_TRUE(Cpp::GetBaseClass(nullptr, 0).reason() == Invalid);
+  EXPECT_TRUE(Cpp::GetDefaultConstructor(nullptr).reason() == Invalid);
+  EXPECT_TRUE(Cpp::GetDestructor(nullptr).reason() == Invalid);
+  EXPECT_TRUE(Cpp::GetFunctionReturnType(nullptr).reason() == Invalid);
+  ASSERT_TRUE(Cpp::Declare("namespace NcSpace {}").ok());
+  // A name of something that is no type.
+  EXPECT_TRUE(Cpp::GetType("NcSpace").reason() == Cpp::LookupError::WrongKind);
+  // A name of something that has a type, such as a function.
+  ASSERT_TRUE(Cpp::Declare("int nc_fn(double);").ok());
+  EXPECT_EQ(Cpp::GetTypeAsString(VALUE_OF(Cpp::GetType("nc_fn"))),
+            "int (double)");
+}
+
+TYPED_TEST(CPPINTEROP_TEST_MODE, ErrorKinds_InterpreterManagement) {
+  ERROR_KINDS_SETUP();
+  Cpp::InterpRef Current = Cpp::GetInterpreter();
+  int NotAnInterpreter = 0;
+  Cpp::InterpRef Untracked{static_cast<void*>(&NotAnInterpreter)};
+  EXPECT_TRUE(Cpp::ActivateInterpreter(Current).ok());
+  EXPECT_TRUE(Cpp::ActivateInterpreter(nullptr).reason() ==
+              Cpp::UsageError::InvalidArgument);
+  EXPECT_TRUE(Cpp::ActivateInterpreter(Untracked).reason() ==
+              Cpp::UsageError::InvalidArgument);
+  EXPECT_TRUE(Cpp::DeleteInterpreter(Untracked).reason() ==
+              Cpp::UsageError::InvalidArgument);
+  EXPECT_TRUE(Cpp::UseExternalInterpreter(nullptr).reason() ==
+              Cpp::UsageError::InvalidArgument);
+}
+
+TYPED_TEST(CPPINTEROP_TEST_MODE, ErrorKinds_SystemCompiler) {
+  ERROR_KINDS_SETUP();
+  testing::internal::CaptureStderr(); // what the shell says of the compiler
+  EXPECT_TRUE(Cpp::DetectResourceDir(nullptr).reason() ==
+              Cpp::UsageError::InvalidArgument);
+  auto NoClang = Cpp::DetectResourceDir("cppinterop-no-such-compiler");
+  EXPECT_TRUE(NoClang.getAs<Cpp::SystemError>()) << NoClang.message();
+  testing::internal::GetCapturedStderr();
+}
+
+TYPED_TEST(CPPINTEROP_TEST_MODE, ErrorKinds_Strings) {
+  ERROR_KINDS_SETUP();
+  // A name as the target mangles it, of Microsoft on Windows and of Itanium
+  // elsewhere: void cppinterop_demangled(int).
+#ifdef _WIN32
+  const char* Mangled = "?cppinterop_demangled@@YAXH@Z";
+#else
+  const char* Mangled = "_Z20cppinterop_demangledi";
+#endif
+  const std::string Demangled = VALUE_OF(Cpp::Demangle(Mangled));
+  EXPECT_NE(Demangled.find("cppinterop_demangled"), std::string::npos)
+      << Demangled;
+  EXPECT_TRUE(Cpp::Demangle("not a mangled name").reason() ==
+              Cpp::UsageError::InvalidArgument);
+
+  EXPECT_TRUE(Cpp::ObjToString(nullptr, nullptr).reason() ==
+              Cpp::UsageError::InvalidArgument);
+#ifndef CPPINTEROP_USE_CLING
+  // clang-repl has no value printer for an object of a given type.
+  int FortyTwo = 42;
+  EXPECT_TRUE(Cpp::ObjToString("int", &FortyTwo).reason() ==
+              Cpp::UsageError::Unsupported);
+#endif
+
+  std::vector<std::string> Completions;
+  EXPECT_TRUE(Cpp::CodeComplete(Completions, nullptr).reason() ==
+              Cpp::UsageError::InvalidArgument);
+}
+
+TYPED_TEST(CPPINTEROP_TEST_MODE, ErrorKinds_InstantiationErrorIsKept) {
+  ERROR_KINDS_SETUP();
+  ASSERT_TRUE(
+      Cpp::Declare("template <class T> struct Bad { typename T::nope x; };"
+                   "Bad<int>* b1; Bad<char>* b2; Bad<long>* b3;"
+                   "template <class T> struct Outer {"
+                   "  struct In { typename T::nope x; }; };"
+                   "Outer<int>::In* in;")
+          .ok());
+  const auto Spec = &PointeeScope;
+  testing::internal::CaptureStderr();
+  EXPECT_FALSE(Cpp::IsComplete(Spec("b1")));
+  EXPECT_FALSE(Cpp::IsComplete(Spec("b1")));
+  auto Size1 = Cpp::SizeOf(Spec("b1"));
+  EXPECT_TRUE(Size1.getAs<Cpp::InstantiationError>()) << Size1.message();
+  EXPECT_EQ(Cpp::GetNumBases(Spec("b2")), 0U);
+  auto Size2 = Cpp::SizeOf(Spec("b2"));
+  EXPECT_TRUE(Size2.getAs<Cpp::InstantiationError>()) << Size2.message();
+  std::vector<Cpp::FuncRef> Methods;
+  Cpp::GetClassMethods(Spec("b3"), Methods);
+  EXPECT_TRUE(Methods.empty());
+  auto Size3 = Cpp::SizeOf(Spec("b3"));
+  EXPECT_TRUE(Size3.getAs<Cpp::InstantiationError>()) << Size3.message();
+  // A member class of a specialization is instantiated too.
+  auto In = Cpp::GetOrForceDefinition(Spec("in"));
+  EXPECT_TRUE(In.getAs<Cpp::InstantiationError>()) << In.message();
+  EXPECT_EQ(testing::internal::GetCapturedStderr(), "");
+  EXPECT_TRUE(Cpp::Declare("int after_bad = 1;").ok());
+}
+
+// A parent that is not a scope has no members, as for GetNamed; a class
+// named by another of its declarations is the same class.
+TYPED_TEST(CPPINTEROP_TEST_MODE, ErrorKinds_ParentKinds) {
+  ERROR_KINDS_SETUP();
+  ASSERT_TRUE(Cpp::Declare("int gv; int a; template <class T> void ft(T);"
+                           "struct F; struct F { int y; };")
+                  .ok());
+  Cpp::DeclRef Var = VALUE_OF(Cpp::GetNamed("gv"));
+  EXPECT_TRUE(Cpp::ExistsFunctionTemplate("ft"));
+  EXPECT_TRUE(Cpp::LookupDatamember("a", Var).reason() ==
+              Cpp::UsageError::InvalidArgument);
+  Cpp::DeclRef FirstF = VALUE_OF(Cpp::GetNamed("F"));
+  Cpp::DeclRef DefF = VALUE_OF(Cpp::GetOrForceDefinition(FirstF));
+  ASSERT_NE(FirstF.data, DefF.data);
+  Cpp::DeclRef Y = VALUE_OF(Cpp::LookupDatamember("y", DefF));
+  ASSERT_TRUE(Cpp::Declare("typedef F TF;").ok());
+  EXPECT_EQ(VALUE_OF(Cpp::LookupDatamember("y", VALUE_OF(Cpp::GetNamed("TF")))),
+            Y);
+  EXPECT_EQ(VALUE_OF(Cpp::GetVariableOffset(Y, DefF)), 0);
+  EXPECT_EQ(VALUE_OF(Cpp::GetVariableOffset(Y, VALUE_OF(Cpp::GetNamed("TF")))),
+            0);
+  EXPECT_TRUE(Cpp::GetVariableOffset(Y, Var).reason() ==
+              Cpp::UsageError::InvalidArgument);
+  // Of a variable, the parent is the scope it was found in.
+  EXPECT_TRUE(Cpp::GetVariableOffset(VALUE_OF(Cpp::GetNamed("a")),
+                                     Cpp::GetGlobalScope())
+                  .ok());
+}
+
+// The address of a function whose body does not instantiate is its
+// InstantiationError, not a missing symbol.
+TYPED_TEST(CPPINTEROP_TEST_MODE, ErrorKinds_AddressOfUninstantiable) {
+  ERROR_KINDS_SETUP();
+  ASSERT_TRUE(
+      Cpp::Declare("template <class T> int fb(T t) { return t.nope; }").ok());
+  std::vector<Cpp::FuncRef> Fb;
+  Cpp::GetClassTemplatedMethods("fb", Cpp::GetGlobalScope(), Fb);
+  ASSERT_EQ(Fb.size(), 1U);
+  std::vector<Cpp::TemplateArgInfo> IntArgs = {
+      VALUE_OF(Cpp::GetType("int")).data};
+  auto Spec =
+      VALUE_OF(Cpp::InstantiateTemplate(Cpp::DeclRef(Fb[0].data), IntArgs,
+                                        /*instantiate_body=*/false));
+  auto Address = Cpp::GetFunctionAddress(Cpp::FuncRef(Spec.data));
+  EXPECT_TRUE(Address.getAs<Cpp::InstantiationError>()) << Address.message();
+}
+
+#ifdef __linux__
+// A specialization of a template without a body here can be defined
+// elsewhere, as in a library: its address is that symbol's, and nothing is
+// instantiated. The asm label gives a function lib_fn<int>'s Itanium name.
+TYPED_TEST(CPPINTEROP_TEST_MODE, ErrorKinds_AddressOfBodilessTemplate) {
+  ERROR_KINDS_SETUP();
+  ASSERT_TRUE(
+      Cpp::Declare("template <class T> int lib_fn(T);"
+                   "int lib_fn_impl(int x) __asm__(\"_Z6lib_fnIiEiT_\");"
+                   "int lib_fn_impl(int x) { return x + 1; }")
+          .ok());
+  std::vector<Cpp::FuncRef> Fn;
+  Cpp::GetClassTemplatedMethods("lib_fn", Cpp::GetGlobalScope(), Fn);
+  ASSERT_EQ(Fn.size(), 1U);
+  std::vector<Cpp::TemplateArgInfo> IntArgs = {
+      VALUE_OF(Cpp::GetType("int")).data};
+  auto Spec =
+      VALUE_OF(Cpp::InstantiateTemplate(Cpp::DeclRef(Fn[0].data), IntArgs,
+                                        /*instantiate_body=*/false));
+  void* Impl = VALUE_OF(Cpp::GetFunctionAddress(
+      Cpp::FuncRef(VALUE_OF(Cpp::GetNamed("lib_fn_impl")).data)));
+  for (int Call = 0; Call < 2; ++Call) {
+    auto* Address = VALUE_OF(Cpp::GetFunctionAddress(Cpp::FuncRef(Spec.data)));
+    EXPECT_EQ(Address, Impl);
+  }
+}
+#endif
+
+// What Clang reports while it looks for a base is not printed, does not fail
+// the next input, and leaves SizeOf the error of the specialization.
+TYPED_TEST(CPPINTEROP_TEST_MODE, ErrorKinds_SemaDiagnosticsOutsideInputs) {
+  ERROR_KINDS_SETUP();
+  ASSERT_TRUE(Cpp::Declare("template <class T> struct BadBase : T::nope {};"
+                           "BadBase<int>* bb; struct X {};")
+                  .ok());
+  testing::internal::CaptureStderr();
+  Cpp::TypeRef BB =
+      Cpp::GetPointeeType(Cpp::GetVariableType(VALUE_OF(Cpp::GetNamed("bb"))));
+  Cpp::TypeRef X = VALUE_OF(Cpp::GetType("X"));
+  EXPECT_FALSE(Cpp::IsTypeDerivedFrom(BB, X));
+  EXPECT_FALSE(
+      Cpp::IsSubclass(Cpp::GetScopeFromType(BB), VALUE_OF(Cpp::GetNamed("X"))));
+  EXPECT_EQ(testing::internal::GetCapturedStderr(), "");
+  auto Size = Cpp::SizeOf(Cpp::GetScopeFromType(BB));
+  EXPECT_TRUE(Size.getAs<Cpp::InstantiationError>()) << Size.message();
+  EXPECT_TRUE(Cpp::Declare("int after_sema = 1;").ok());
+}
+
+// The code that destroys an object, or gives the address of a variable, says
+// why it does not compile, instead of printing it.
+TYPED_TEST(CPPINTEROP_TEST_MODE, ErrorKinds_CompileErrorsOfGeneratedCode) {
+  ERROR_KINDS_SETUP();
+  ASSERT_TRUE(Cpp::Declare("template <class T> struct BadDtor {"
+                           "  ~BadDtor() { T::nope(); } };"
+                           "BadDtor<int>* bd;"
+                           "template <class T> struct VH {"
+                           "  static constexpr int v = T::nope; };"
+                           "VH<int>* vh;")
+                  .ok());
+  const auto Scope = &PointeeScope;
+  Cpp::DeclRef BadDtor = Scope("bd");
+  auto Memory = VALUE_OF(Cpp::Allocate(BadDtor));
+  testing::internal::CaptureStderr();
+  auto Destroyed = Cpp::Destruct(Memory, BadDtor, /*withFree=*/false);
+  auto Offset =
+      Cpp::GetVariableOffset(VALUE_OF(Cpp::GetNamed("v", Scope("vh"))));
+  std::string Err = testing::internal::GetCapturedStderr();
+  EXPECT_TRUE(Destroyed.getAs<Cpp::CompileError>()) << Destroyed.message();
+  EXPECT_TRUE(Offset.getAs<Cpp::InstantiationError>()) << Offset.message();
+  EXPECT_EQ(Err, "");
+  Cpp::Deallocate(BadDtor, Memory);
+}
+
+TYPED_TEST(CPPINTEROP_TEST_MODE, ErrorKinds_DumpAndDeallocate) {
+  ERROR_KINDS_SETUP();
+  ASSERT_TRUE(Cpp::Declare("struct Fwd; struct Small { int x; };").ok());
+  testing::internal::CaptureStderr();
+  Cpp::DumpScope(VALUE_OF(Cpp::GetNamed("Small")));
+  EXPECT_FALSE(testing::internal::GetCapturedStderr().empty());
+
+  Cpp::DeclRef Small = VALUE_OF(Cpp::GetNamed("Small"));
+  auto Memory = VALUE_OF(Cpp::Allocate(Small));
+  Cpp::Deallocate(Small, Memory);
+}
+
+#ifndef CPPINTEROP_USE_CLING
+TEST(ErrorKindsCreateTest, CreateInterpreter) {
+  testing::internal::CaptureStderr(); // what Clang says of the bad argument
+  auto Gpu = Cpp::CreateInterpreter({}, {"-not-cuda"});
+  EXPECT_TRUE(Gpu.reason() == Cpp::UsageError::InvalidArgument);
+  // Clang prints why: invalid value 'c++123' in '-std=c++123'
+  auto Bad = Cpp::CreateInterpreter({"-std=c++123"});
+  EXPECT_TRUE(Bad.getAs<Cpp::SystemError>()) << Bad.message();
+  testing::internal::GetCapturedStderr();
+  auto Good = VALUE_OF(Cpp::CreateInterpreter({"-std=c++20"}));
+  EXPECT_EQ(Good, Cpp::GetInterpreter());
+  ASSERT_TRUE(Cpp::DeleteInterpreter().ok());
+}
+#endif
+
+// A predicate drops what Clang reports, as a member class that does not
+// instantiate: it is neither printed nor kept.
+TYPED_TEST(CPPINTEROP_TEST_MODE, ErrorKinds_PredicateDropsDiagnostics) {
+  ERROR_KINDS_SETUP();
+  ASSERT_TRUE(Cpp::Declare("struct DBase {}; template <class T> struct DOuter {"
+                           "  struct In : T::nope {}; }; DOuter<int>::In* din;")
+                  .ok());
+  Cpp::TypeRef In =
+      Cpp::GetPointeeType(Cpp::GetVariableType(VALUE_OF(Cpp::GetNamed("din"))));
+  testing::internal::CaptureStderr();
+  EXPECT_FALSE(Cpp::IsTypeDerivedFrom(
+      In, Cpp::GetTypeFromScope(VALUE_OF(Cpp::GetNamed("DBase")))));
+  EXPECT_EQ(testing::internal::GetCapturedStderr(), "");
+}
+
+// A constraint that does not compile, rather than one that is not
+// satisfied, is why the return type is not deduced.
+TYPED_TEST(CPPINTEROP_TEST_MODE, ErrorKinds_ReturnTypeOfABrokenConstraint) {
+  ERROR_KINDS_SETUP();
+  ASSERT_TRUE(Cpp::Declare("template <class U> constexpr bool rtc() {"
+                           "  return U::nope; }"
+                           "template <class T> struct RTS {"
+                           "  auto f() requires(rtc<T>()) { return 1; } };"
+                           "RTS<int>* rts;")
+                  .ok());
+  Cpp::DeclRef S = Cpp::GetScopeFromType(Cpp::GetPointeeType(
+      Cpp::GetVariableType(VALUE_OF(Cpp::GetNamed("rts")))));
+  ASSERT_TRUE(Cpp::GetOrForceDefinition(S).ok());
+  std::vector<Cpp::FuncRef> F = Cpp::GetFunctionsUsingName(S, "f");
+  ASSERT_EQ(F.size(), 1U);
+  testing::internal::CaptureStderr();
+  auto R = Cpp::GetFunctionReturnType(F[0]);
+  EXPECT_EQ(testing::internal::GetCapturedStderr(), "");
+  EXPECT_TRUE(R.getAs<Cpp::CompileError>()) << R.message();
 }
 
 // A reason that a later library added, which this client does not know, is
@@ -1260,9 +2147,11 @@ static std::vector<Cpp::FuncRef> Find(const char* Name,
 static void* TypeNamed(const std::string& Spelling) {
   static unsigned Counter = 0;
   const std::string Name = "Type" + std::to_string(Counter++);
-  EXPECT_EQ(Cpp::Declare(("using " + Name + " = " + Spelling + ";").c_str()),
-            0);
-  return Cpp::GetCanonicalType(Cpp::GetTypeFromScope(Cpp::GetNamed(Name))).data;
+  EXPECT_TRUE(
+      Cpp::Declare(("using " + Name + " = " + Spelling + ";").c_str()).ok());
+  return Cpp::GetCanonicalType(
+             Cpp::GetTypeFromScope(VALUE_OF(Cpp::GetNamed(Name))))
+      .data;
 }
 
 /// Why the only candidate, a template, has no arguments.
@@ -1285,9 +2174,9 @@ Deduction(const Cpp::Result<Cpp::FuncRef, Cpp::Error>& Match) {
 TYPED_TEST(CPPINTEROP_TEST_MODE,
            OverloadError_MessageAfterTheInterpreterIsDeleted) {
   OVERLOAD_SETUP();
-  ASSERT_EQ(Cpp::Declare("template <class T> T same(T a, T b);"
-                         "template <class T, class U> T two(T, U);"),
-            0);
+  ASSERT_TRUE(Cpp::Declare("template <class T> T same(T a, T b);"
+                           "template <class T, class U> T two(T, U);")
+                  .ok());
   auto Match = Cpp::BestOverloadFunctionMatch(
       Find("same"), {}, {TypeNamed("int"), TypeNamed("double")});
   ASSERT_FALSE(Match.ok());
@@ -1299,7 +2188,7 @@ TYPED_TEST(CPPINTEROP_TEST_MODE,
   // Also a copy that the client keeps.
   // NOLINTNEXTLINE(performance-unnecessary-copy-initialization)
   const Cpp::Error D = Inst.error();
-  ASSERT_TRUE(Cpp::DeleteInterpreter());
+  ASSERT_TRUE(Cpp::DeleteInterpreter().ok());
   const char* Deleted = "the interpreter of this error was deleted";
   EXPECT_EQ(E.message(), Deleted);
   EXPECT_EQ(D.message(), Deleted);
@@ -1314,7 +2203,7 @@ TYPED_TEST(CPPINTEROP_TEST_MODE,
 // The template arguments cannot be deduced, or do not fit.
 TYPED_TEST(CPPINTEROP_TEST_MODE, OverloadError_Conflicting) {
   OVERLOAD_SETUP();
-  ASSERT_EQ(Cpp::Declare("template <class T> T same(T a, T b);"), 0);
+  ASSERT_TRUE(Cpp::Declare("template <class T> T same(T a, T b);").ok());
   void* Int = TypeNamed("int");
   void* Double = TypeNamed("double");
   // [conflicting]
@@ -1343,9 +2232,9 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, OverloadError_Conflicting) {
 // A parameter need not be a type.
 TYPED_TEST(CPPINTEROP_TEST_MODE, OverloadError_ConflictingIntegers) {
   OVERLOAD_SETUP();
-  ASSERT_EQ(Cpp::Declare("template <int N> struct Num {};"
-                         "template <int N> int num(Num<N>, Num<N>);"),
-            0);
+  ASSERT_TRUE(Cpp::Declare("template <int N> struct Num {};"
+                           "template <int N> int num(Num<N>, Num<N>);")
+                  .ok());
   auto Match = Cpp::BestOverloadFunctionMatch(
       Find("num"), {}, {TypeNamed("Num<-1>"), TypeNamed("Num<2>")});
   const DeductionError* D = Deduction(Match);
@@ -1360,10 +2249,10 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, OverloadError_ConflictingIntegers) {
 // First and Second cannot hold a pack, but there is the text.
 TYPED_TEST(CPPINTEROP_TEST_MODE, OverloadError_ConflictingPacks) {
   OVERLOAD_SETUP();
-  ASSERT_EQ(
+  ASSERT_TRUE(
       Cpp::Declare("template <class... Ts> struct Tup {};"
-                   "template <class... Ts> int tup(Tup<Ts...>, Tup<Ts...>);"),
-      0);
+                   "template <class... Ts> int tup(Tup<Ts...>, Tup<Ts...>);")
+          .ok());
   auto Packs = Cpp::BestOverloadFunctionMatch(
       Find("tup"), {}, {TypeNamed("Tup<int, int>"), TypeNamed("Tup<int>")});
   const DeductionError* D = Deduction(Packs);
@@ -1376,7 +2265,7 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, OverloadError_ConflictingPacks) {
 
 TYPED_TEST(CPPINTEROP_TEST_MODE, OverloadError_Incomplete) {
   OVERLOAD_SETUP();
-  ASSERT_EQ(Cpp::Declare("template <class T, class U> T conv(U u);"), 0);
+  ASSERT_TRUE(Cpp::Declare("template <class T, class U> T conv(U u);").ok());
   void* Int = TypeNamed("int");
   void* Double = TypeNamed("double");
   // [incomplete]
@@ -1401,9 +2290,9 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, OverloadError_Incomplete) {
 
 TYPED_TEST(CPPINTEROP_TEST_MODE, OverloadError_Mismatch) {
   OVERLOAD_SETUP();
-  ASSERT_EQ(Cpp::Declare("template <class T> struct Box {};"
-                         "template <class T> int unbox(Box<T>);"),
-            0);
+  ASSERT_TRUE(Cpp::Declare("template <class T> struct Box {};"
+                           "template <class T> int unbox(Box<T>);")
+                  .ok());
   void* Int = TypeNamed("int");
   // [mismatch]
   // template <class T> int unbox(Box<T>);
@@ -1425,12 +2314,13 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, OverloadError_Mismatch) {
 // ArgIndex counts the entries of arg_types, where the object comes first.
 TYPED_TEST(CPPINTEROP_TEST_MODE, OverloadError_MismatchTellsTheArgument) {
   OVERLOAD_SETUP();
-  ASSERT_EQ(Cpp::Declare(
-                "struct S { template <class T> int m(int, const T**);"
-                "           template <class T> static int s(int, const T**); };"
-                "template <class T> int f(int, const T**);"),
-            0);
-  Cpp::DeclRef S = Cpp::GetNamed("S");
+  ASSERT_TRUE(
+      Cpp::Declare(
+          "struct S { template <class T> int m(int, const T**);"
+          "           template <class T> static int s(int, const T**); };"
+          "template <class T> int f(int, const T**);")
+          .ok());
+  Cpp::DeclRef S = VALUE_OF(Cpp::GetNamed("S"));
   void* Int = TypeNamed("int");
   void* IntPP = TypeNamed("int**");
   auto ExpectArgIndex = [&](const std::vector<Cpp::FuncRef>& Candidates,
@@ -1449,7 +2339,7 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, OverloadError_MismatchTellsTheArgument) {
 
 TYPED_TEST(CPPINTEROP_TEST_MODE, OverloadError_InvalidExplicitArg) {
   OVERLOAD_SETUP();
-  ASSERT_EQ(Cpp::Declare("template <class T, int N> int arr(T);"), 0);
+  ASSERT_TRUE(Cpp::Declare("template <class T, int N> int arr(T);").ok());
   void* Int = TypeNamed("int");
   // [invalid-explicit-arg]
   // template <class T, int N> int arr(T); called as arr<int, int>(1)
@@ -1463,7 +2353,7 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, OverloadError_InvalidExplicitArg) {
   // [invalid-explicit-arg]
   EXPECT_EQ(Deduction(Match), D);
 
-  ASSERT_EQ(Cpp::Declare("template <int> int unnamed();"), 0);
+  ASSERT_TRUE(Cpp::Declare("template <int> int unnamed();").ok());
   auto Unnamed = Cpp::BestOverloadFunctionMatch(Find("unnamed"),
                                                 {TypeNamed("double")}, {});
   ASSERT_TRUE(Deduction(Unnamed));
@@ -1478,8 +2368,8 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, OverloadError_InvalidExplicitArg) {
 
 TYPED_TEST(CPPINTEROP_TEST_MODE, OverloadError_Substitution) {
   OVERLOAD_SETUP();
-  ASSERT_EQ(Cpp::Declare("template <class T> int nested(T, typename T::type);"),
-            0);
+  ASSERT_TRUE(
+      Cpp::Declare("template <class T> int nested(T, typename T::type);").ok());
   void* Int = TypeNamed("int");
   // [substitution]
   // template <class T> int nested(T, typename T::type);
@@ -1501,9 +2391,9 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, OverloadError_Substitution) {
 
 TYPED_TEST(CPPINTEROP_TEST_MODE, OverloadError_Constraint) {
   OVERLOAD_SETUP();
-  ASSERT_EQ(Cpp::Declare(
-                "template <class T> requires (sizeof(T) > 100) int large(T);"),
-            0);
+  ASSERT_TRUE(Cpp::Declare(
+                  "template <class T> requires (sizeof(T) > 100) int large(T);")
+                  .ok());
   void* Int = TypeNamed("int");
   // [constraint]
   // template <class T> requires (sizeof(T) > 100) int large(T);
@@ -1525,8 +2415,8 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, OverloadError_Constraint) {
 
 TYPED_TEST(CPPINTEROP_TEST_MODE, OverloadError_NumberOfArguments) {
   OVERLOAD_SETUP();
-  ASSERT_EQ(Cpp::Declare("int two(int, int); template <class T> int one(T);"),
-            0);
+  ASSERT_TRUE(
+      Cpp::Declare("int two(int, int); template <class T> int one(T);").ok());
   void* Int = TypeNamed("int");
   // [number-of-arguments]
   // int two(int, int);
@@ -1560,10 +2450,10 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, OverloadError_NumberOfArguments) {
 
 TYPED_TEST(CPPINTEROP_TEST_MODE, OverloadError_NoConversion) {
   OVERLOAD_SETUP();
-  ASSERT_EQ(Cpp::Declare("struct X {}; struct S { int method(int, X);"
-                         "  static int stat(int, X); };"),
-            0);
-  Cpp::DeclRef S = Cpp::GetNamed("S");
+  ASSERT_TRUE(Cpp::Declare("struct X {}; struct S { int method(int, X);"
+                           "  static int stat(int, X); };")
+                  .ok());
+  Cpp::DeclRef S = VALUE_OF(Cpp::GetNamed("S"));
   void* STy = TypeNamed("S");
   void* Int = TypeNamed("int");
   // [no-conversion]
@@ -1590,11 +2480,11 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, OverloadError_NoConversion) {
 // A constraint of a function that is not itself a template.
 TYPED_TEST(CPPINTEROP_TEST_MODE, OverloadError_ConstraintOfMember) {
   OVERLOAD_SETUP();
-  ASSERT_EQ(Cpp::Declare("template <class T> struct G {"
-                         "  int member(int) requires (sizeof(T) > 100); };"),
-            0);
-  Cpp::DeclRef G = VALUE_OF(
-      Cpp::InstantiateTemplate(Cpp::GetNamed("G"), {TypeNamed("int")}));
+  ASSERT_TRUE(Cpp::Declare("template <class T> struct G {"
+                           "  int member(int) requires (sizeof(T) > 100); };")
+                  .ok());
+  Cpp::DeclRef G = VALUE_OF(Cpp::InstantiateTemplate(
+      VALUE_OF(Cpp::GetNamed("G")), {TypeNamed("int")}));
   auto Match = Cpp::BestOverloadFunctionMatch(
       Find("member", G), {}, {Cpp::GetTypeFromScope(G).data, TypeNamed("int")});
   const auto* E = Match.getAs<OverloadError>();
@@ -1608,7 +2498,7 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, OverloadError_ConstraintOfMember) {
 // A C variadic candidate shows its ellipsis.
 TYPED_TEST(CPPINTEROP_TEST_MODE, OverloadError_Variadic) {
   OVERLOAD_SETUP();
-  ASSERT_EQ(Cpp::Declare("struct X {}; int v(X, ...);"), 0);
+  ASSERT_TRUE(Cpp::Declare("struct X {}; int v(X, ...);").ok());
   auto Match =
       Cpp::BestOverloadFunctionMatch(Find("v"), {}, {TypeNamed("int")});
   EXPECT_EQ(Match.message(), "no matching function\n  v(X, ...): no "
@@ -1618,10 +2508,10 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, OverloadError_Variadic) {
 // What has no reason of its own, here an attribute, is still an error.
 TYPED_TEST(CPPINTEROP_TEST_MODE, OverloadError_Other) {
   OVERLOAD_SETUP();
-  ASSERT_EQ(
+  ASSERT_TRUE(
       Cpp::Declare(
-          "int pos(int x) __attribute__((enable_if(x > 0, \"positive\")));"),
-      0);
+          "int pos(int x) __attribute__((enable_if(x > 0, \"positive\")));")
+          .ok());
   auto Match =
       Cpp::BestOverloadFunctionMatch(Find("pos"), {}, {TypeNamed("int")});
   const auto* E = Match.getAs<OverloadError>();
@@ -1636,7 +2526,7 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, OverloadError_Other) {
 
 TYPED_TEST(CPPINTEROP_TEST_MODE, OverloadError_NoViable) {
   OVERLOAD_SETUP();
-  ASSERT_EQ(Cpp::Declare("struct X {}; int f(X); int f(bool, bool);"), 0);
+  ASSERT_TRUE(Cpp::Declare("struct X {}; int f(X); int f(bool, bool);").ok());
   void* Int = TypeNamed("int");
   // [no-viable]
   // int f(X); int f(bool, bool);
@@ -1653,10 +2543,10 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, OverloadError_NoViable) {
 
 TYPED_TEST(CPPINTEROP_TEST_MODE, OverloadError_Ambiguous) {
   OVERLOAD_SETUP();
-  ASSERT_EQ(
+  ASSERT_TRUE(
       Cpp::Declare(
-          "struct X {}; int f(int, double); int f(double, int); int f(X);"),
-      0);
+          "struct X {}; int f(int, double); int f(double, int); int f(X);")
+          .ok());
   void* Int = TypeNamed("int");
   // [ambiguous]
   // int f(int, double); int f(double, int); int f(X);
@@ -1675,7 +2565,7 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, OverloadError_Ambiguous) {
 
 TYPED_TEST(CPPINTEROP_TEST_MODE, OverloadError_Deleted) {
   OVERLOAD_SETUP();
-  ASSERT_EQ(Cpp::Declare("int gone(int) = delete; int gone(double);"), 0);
+  ASSERT_TRUE(Cpp::Declare("int gone(int) = delete; int gone(double);").ok());
   void* Int = TypeNamed("int");
   // [deleted]
   // int gone(int) = delete; int gone(double);
@@ -1693,12 +2583,13 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, OverloadError_Deleted) {
 // a type nor an integer is printed as "?".
 TYPED_TEST(CPPINTEROP_TEST_MODE, OverloadError_TemplateTemplateParameter) {
   OVERLOAD_SETUP();
-  ASSERT_EQ(Cpp::Declare(
-                "template <class> struct TA {}; template <class> struct TB {};"
-                "template <template <class> class TT> int tt(TT<int>, TT<int>);"
-                "template <template <class> class TT>"
-                "typename TT<int>::type ttsub(TT<int>);"),
-            0);
+  ASSERT_TRUE(
+      Cpp::Declare(
+          "template <class> struct TA {}; template <class> struct TB {};"
+          "template <template <class> class TT> int tt(TT<int>, TT<int>);"
+          "template <template <class> class TT>"
+          "typename TT<int>::type ttsub(TT<int>);")
+          .ok());
   auto Match = Cpp::BestOverloadFunctionMatch(
       Find("tt"), {}, {TypeNamed("TA<int>"), TypeNamed("TB<int>")});
   const DeductionError* D = Deduction(Match);
@@ -1725,15 +2616,16 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, OverloadError_TemplateTemplateParameter) {
 // A template found through a using-declaration.
 TYPED_TEST(CPPINTEROP_TEST_MODE, OverloadError_ThroughUsingDeclaration) {
   OVERLOAD_SETUP();
-  ASSERT_EQ(Cpp::Declare(
-                "struct UBase { template <class T> static T same(T a, T b); };"
-                "struct UDerived : UBase { using UBase::same; };"),
-            0);
+  ASSERT_TRUE(
+      Cpp::Declare(
+          "struct UBase { template <class T> static T same(T a, T b); };"
+          "struct UDerived : UBase { using UBase::same; };")
+          .ok());
   std::vector<Cpp::FuncRef> Same;
-  Cpp::GetFunctionTemplatedDecls(Cpp::GetNamed("UDerived"), Same);
+  Cpp::GetFunctionTemplatedDecls(VALUE_OF(Cpp::GetNamed("UDerived")), Same);
   ASSERT_EQ(Same.size(), 1U);
   std::vector<Cpp::FuncRef> Target;
-  Cpp::GetFunctionTemplatedDecls(Cpp::GetNamed("UBase"), Target);
+  Cpp::GetFunctionTemplatedDecls(VALUE_OF(Cpp::GetNamed("UBase")), Target);
   ASSERT_EQ(Target.size(), 1U);
   ASSERT_NE(Same[0].data, Target[0].data); // the using-declaration
   auto Match = Cpp::BestOverloadFunctionMatch(

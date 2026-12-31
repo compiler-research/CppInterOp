@@ -20,16 +20,16 @@
 // NOLINTBEGIN(cppcoreguidelines-pro-type-reinterpret-cast)
 
 TEST(DispatchTest, DlGetProcAddress_Basic) {
-  Cpp::CreateInterpreter({});
-  Cpp::Declare("namespace N {} class C{}; int I;");
+  ASSERT_TRUE(Cpp::CreateInterpreter({}).ok());
+  ASSERT_TRUE(Cpp::Declare("namespace N {} class C{}; int I;").ok());
 
   using IsClassFn_t = bool (*)(Cpp::DeclRef);
   auto* IsClassFn = reinterpret_cast<IsClassFn_t>(dlGetProcAddress("IsClass"));
   EXPECT_NE(IsClassFn, nullptr) << "Failed to obtain API function pointer";
 
-  auto ns = Cpp::GetNamed("N");
-  auto cls = Cpp::GetNamed("C");
-  auto var = Cpp::GetNamed("I");
+  auto ns = Cpp::GetNamed("N").value_or(nullptr);
+  auto cls = Cpp::GetNamed("C").value_or(nullptr);
+  auto var = Cpp::GetNamed("I").value_or(nullptr);
 
   EXPECT_FALSE(IsClassFn(ns));
   EXPECT_TRUE(IsClassFn(cls));

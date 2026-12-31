@@ -17,6 +17,7 @@
 #include <regex>
 #include <sstream>
 #include <string>
+#include <utility>
 
 using namespace CppInterOp::Tracing;
 using ::testing::HasSubstr;
@@ -575,7 +576,7 @@ TEST_F(TracingTest, ResultReturn) {
 // LookupError::NotFound (see LoadLibrary in CppInterOp.td).
 #ifndef __EMSCRIPTEN__
 TEST_F(TracingTest, VoidResultReturn) {
-  Cpp::CreateInterpreter({});
+  ASSERT_TRUE(Cpp::CreateInterpreter({}).ok());
   ASSERT_NE(TheTraceInfo, nullptr);
   EXPECT_TRUE(Cpp::LoadLibrary("no-such-cppinterop-lib").reason() ==
               Cpp::LookupError::NotFound);
@@ -583,26 +584,30 @@ TEST_F(TracingTest, VoidResultReturn) {
   EXPECT_THAT(output,
               HasSubstr("  Cpp::LoadLibrary(\"no-such-cppinterop-lib\", "
                         "true).ignore();"));
-  Cpp::DeleteInterpreter();
+  ASSERT_TRUE(Cpp::DeleteInterpreter().ok());
 }
 #endif
 
 // And one whose error has a payload.
 TEST_F(TracingTest, PayloadResultReturn) {
-  Cpp::CreateInterpreter({});
+  ASSERT_TRUE(Cpp::CreateInterpreter({}).ok());
   ASSERT_NE(TheTraceInfo, nullptr);
-  ASSERT_EQ(Cpp::Declare("namespace AmbNS { void f(int); void f(long); }"), 0);
-  auto Candidates = Cpp::GetFunctionsUsingName(Cpp::GetScope("AmbNS"), "f");
+  ASSERT_TRUE(
+      Cpp::Declare("namespace AmbNS { void f(int); void f(long); }").ok());
+  auto Scope = Cpp::GetScope("AmbNS");
+  ASSERT_TRUE(Scope.ok()) << Scope.message();
+  auto Candidates = Cpp::GetFunctionsUsingName(*Scope, "f");
   ASSERT_EQ(Candidates.size(), 2U);
-  auto R = Cpp::BestOverloadFunctionMatch(Candidates, {},
-                                          {Cpp::GetType("double").data});
+  auto Double = Cpp::GetType("double");
+  ASSERT_TRUE(Double.ok()) << Double.message();
+  auto R = Cpp::BestOverloadFunctionMatch(Candidates, {}, {Double->data});
   const auto* E = R.getAs<Cpp::OverloadError>();
   ASSERT_TRUE(E) << R.message();
   EXPECT_EQ(E->Candidates.size(), 2U);
   auto output = TheTraceInfo->getLastLogEntry();
   EXPECT_THAT(output, HasSubstr("Cpp::BestOverloadFunctionMatch("));
   EXPECT_THAT(output, HasSubstr(").ignore();"));
-  Cpp::DeleteInterpreter();
+  EXPECT_TRUE(Cpp::DeleteInterpreter().ok());
 }
 
 // Without an interpreter, so also on Windows (see ErrorTest.cpp).
@@ -1241,7 +1246,7 @@ TEST_F(TracingTest, WriteToFileSuppressesSelfTrace) {
 #ifndef __EMSCRIPTEN__
 TEST_F(TracingTest, ReproducerCompilesViaInterpreter) {
   // Create an interpreter so we can exercise real API calls.
-  Cpp::CreateInterpreter({});
+  ASSERT_TRUE(Cpp::CreateInterpreter({}).ok());
 
   // Verify tracing is active after interpreter creation.
   ASSERT_NE(TheTraceInfo, nullptr)
@@ -1254,12 +1259,13 @@ TEST_F(TracingTest, ReproducerCompilesViaInterpreter) {
   auto GlobalScope = Cpp::GetGlobalScope();
   ASSERT_NE(GlobalScope, nullptr);
 
-  Cpp::Declare("namespace ReproNS { struct Foo { int x; }; }");
+  ASSERT_TRUE(
+      Cpp::Declare("namespace ReproNS { struct Foo { int x; }; }").ok());
 
-  auto ReproNS = Cpp::GetScope("ReproNS", GlobalScope);
+  auto ReproNS = Cpp::GetScope("ReproNS", GlobalScope).value_or(nullptr);
   ASSERT_NE(ReproNS, nullptr);
 
-  auto Foo = Cpp::GetScope("Foo", ReproNS);
+  auto Foo = Cpp::GetScope("Foo", ReproNS).value_or(nullptr);
   ASSERT_NE(Foo, nullptr);
 
   EXPECT_TRUE(Cpp::IsClass(Foo));
@@ -1271,7 +1277,7 @@ TEST_F(TracingTest, ReproducerCompilesViaInterpreter) {
   EXPECT_FALSE(Cpp::IsFunctionProtoType(FooType));
 
   Cpp::GetName(Foo);
-  Cpp::SizeOf(Foo);
+  ASSERT_TRUE(Cpp::SizeOf(Foo).ok());
 
   // Write the reproducer.
   TraceInfo& TI = *TheTraceInfo;
@@ -1291,19 +1297,20 @@ TEST_F(TracingTest, ReproducerCompilesViaInterpreter) {
   EXPECT_THAT(content, HasSubstr("Cpp::"));
 
   // Create a fresh interpreter and #include the reproducer file as-is.
-  Cpp::CreateInterpreter({});
+  ASSERT_TRUE(Cpp::CreateInterpreter({}).ok());
   Cpp::AddIncludePath(CPPINTEROP_SRC_DIR "/include");
   // Generated .inc files live under the artifacts prefix.
   Cpp::AddIncludePath((TestUtils::GetCppInterOpDirPath() + "/include").c_str());
 
   std::string includeDirective = "#include \"" + Path + "\"";
-  EXPECT_EQ(Cpp::Process(includeDirective.c_str()), 0)
+  EXPECT_TRUE(Cpp::Process(includeDirective.c_str()).ok())
       << "Reproducer failed to compile via #include:\n"
       << content;
 
   // Drives the static-link `#else` branch via the in-process interpreter;
   // the dispatch path is for standalone builds, not exercised here.
-  EXPECT_EQ(Cpp::Process("reproducer();"), 0) << "Reproducer failed to execute";
+  EXPECT_TRUE(Cpp::Process("reproducer();").ok())
+      << "Reproducer failed to execute";
 
   llvm::sys::fs::remove(Path);
 }
@@ -1319,19 +1326,25 @@ TEST_F(TracingTest, JitCallWrapperSourceLogged) {
   GTEST_SKIP() << "Test fails for Emscipten builds using LLVM 22";
 #endif
 #endif
-  Cpp::CreateInterpreter({});
+  ASSERT_TRUE(Cpp::CreateInterpreter({}).ok());
   ASSERT_NE(TheTraceInfo, nullptr);
 
   // Placement new requires <new>.
-  Cpp::Declare("#include <new>");
-  Cpp::Declare("namespace WrapNS { int add(int a, int b) { return a + b; } }");
-  auto Func = Cpp::GetNamed("add", Cpp::GetScope("WrapNS"));
+  ASSERT_TRUE(Cpp::Declare("#include <new>").ok());
+  EXPECT_TRUE(
+      Cpp::Declare(
+          "namespace WrapNS { int add(int a, int b) { return a + b; } }")
+          .ok());
+  auto Func = Cpp::GetNamed("add", Cpp::GetScope("WrapNS").value_or(nullptr))
+                  .value_or(nullptr);
   ASSERT_TRUE(Func);
 
   TheTraceInfo->clear();
 
   // MakeFunctionCallable triggers make_wrapper which logs the wrapper source.
-  auto JC = Cpp::MakeFunctionCallable(Cpp::FuncRef{Func.data});
+  auto JCOrErr = Cpp::MakeFunctionCallable(Cpp::FuncRef{Func.data});
+  ASSERT_TRUE(JCOrErr.ok()) << JCOrErr.message();
+  Cpp::JitCall JC = std::move(JCOrErr).value();
   ASSERT_TRUE(JC.isValid());
 
   auto log = getFullLog();
@@ -1343,15 +1356,21 @@ TEST_F(TracingTest, JitCallWrapperSourceLogged) {
 
 #ifndef NDEBUG
 TEST_F(TracingTest, JitCallInvokeLogged) {
-  Cpp::CreateInterpreter({});
+  ASSERT_TRUE(Cpp::CreateInterpreter({}).ok());
   ASSERT_NE(TheTraceInfo, nullptr);
 
-  Cpp::Declare("#include <new>");
-  Cpp::Declare("namespace InvNS { int square(int x) { return x * x; } }");
-  auto Func = Cpp::GetNamed("square", Cpp::GetScope("InvNS"));
+  // Placement new requires <new>.
+  ASSERT_TRUE(Cpp::Declare("#include <new>").ok());
+  EXPECT_TRUE(
+      Cpp::Declare("namespace InvNS { int square(int x) { return x * x; } }")
+          .ok());
+  auto Func = Cpp::GetNamed("square", Cpp::GetScope("InvNS").value_or(nullptr))
+                  .value_or(nullptr);
   ASSERT_TRUE(Func);
 
-  auto JC = Cpp::MakeFunctionCallable(Cpp::FuncRef{Func.data});
+  auto JCOrErr = Cpp::MakeFunctionCallable(Cpp::FuncRef{Func.data});
+  ASSERT_TRUE(JCOrErr.ok()) << JCOrErr.message();
+  Cpp::JitCall JC = std::move(JCOrErr).value();
   ASSERT_TRUE(JC.isValid());
 
   // Clear so only the Invoke shows up.
@@ -1376,11 +1395,18 @@ TEST_F(TracingTest, JitCallInvokeLogged) {
 // made before is traced as well.
 TEST_F(TracingTest, JitCallMadeBeforeTracingIsTraced) {
   TheTraceInfo = nullptr;
-  Cpp::CreateInterpreter({});
-  Cpp::Declare("#include <new>");
-  Cpp::Declare("namespace EarlyNS { int twice(int x) { return 2 * x; } }");
-  auto JC = Cpp::MakeFunctionCallable(
-      Cpp::FuncRef{Cpp::GetNamed("twice", Cpp::GetScope("EarlyNS")).data});
+  ASSERT_TRUE(Cpp::CreateInterpreter({}).ok());
+  // Placement new requires <new>.
+  ASSERT_TRUE(Cpp::Declare("#include <new>").ok());
+  ASSERT_TRUE(
+      Cpp::Declare("namespace EarlyNS { int twice(int x) { return 2 * x; } }")
+          .ok());
+  Cpp::DeclRef Twice =
+      Cpp::GetNamed("twice", Cpp::GetScope("EarlyNS").value_or(nullptr))
+          .value_or(nullptr);
+  auto Callable = Cpp::MakeFunctionCallable(Cpp::FuncRef{Twice.data});
+  ASSERT_TRUE(Callable.ok()) << Callable.message();
+  Cpp::JitCall JC = *Callable;
   ASSERT_TRUE(JC.isValid());
 
   InitTracing();
@@ -1396,23 +1422,31 @@ TEST_F(TracingTest, JitCallMadeBeforeTracingIsTraced) {
 TEST_F(TracingTest, JitCallConstructorInvokeLogged) {
   // Pins the InvokeConstructor inline-guard: ReportInvokeStart must fire
   // for kConstructorCall just as it does for kGenericCall.
-  Cpp::CreateInterpreter({});
+  ASSERT_TRUE(Cpp::CreateInterpreter({}).ok());
   ASSERT_NE(TheTraceInfo, nullptr);
 
-  Cpp::Declare("#include <new>");
-  Cpp::Declare("namespace InvCtorNS { struct Bar { int x = 7; }; }");
-  auto ClassBar = Cpp::GetScope("Bar", Cpp::GetScope("InvCtorNS"));
+  // Placement new requires <new>.
+  ASSERT_TRUE(Cpp::Declare("#include <new>").ok());
+  ASSERT_TRUE(
+      Cpp::Declare("namespace InvCtorNS { struct Bar { int x = 7; }; }").ok());
+  auto ClassBar =
+      Cpp::GetScope("Bar", Cpp::GetScope("InvCtorNS").value_or(nullptr))
+          .value_or(nullptr);
   ASSERT_TRUE(ClassBar);
-  auto CtorD = Cpp::GetDefaultConstructor(ClassBar);
+  auto CtorD = Cpp::GetDefaultConstructor(ClassBar).value_or(nullptr);
   ASSERT_TRUE(CtorD);
   // Resolve the dtor up-front so the cleanup at the end of the test
   // can free the heap-allocated Bar (LeakSanitizer otherwise flags
   // the 4-byte `int x` payload).
-  auto DtorD = Cpp::GetDestructor(ClassBar);
+  auto DtorD = Cpp::GetDestructor(ClassBar).value_or(nullptr);
   ASSERT_TRUE(DtorD);
 
-  auto CtorJC = Cpp::MakeFunctionCallable(CtorD);
-  auto DtorJC = Cpp::MakeFunctionCallable(DtorD);
+  auto CtorJCOrErr = Cpp::MakeFunctionCallable(CtorD);
+  ASSERT_TRUE(CtorJCOrErr.ok()) << CtorJCOrErr.message();
+  Cpp::JitCall CtorJC = std::move(CtorJCOrErr).value();
+  auto DtorJCOrErr = Cpp::MakeFunctionCallable(DtorD);
+  ASSERT_TRUE(DtorJCOrErr.ok()) << DtorJCOrErr.message();
+  Cpp::JitCall DtorJC = std::move(DtorJCOrErr).value();
   ASSERT_TRUE(CtorJC.isValid());
   ASSERT_TRUE(DtorJC.isValid());
 
@@ -1431,20 +1465,28 @@ TEST_F(TracingTest, JitCallConstructorInvokeLogged) {
 TEST_F(TracingTest, JitCallDestructorInvokeLogged) {
   // Pins the InvokeDestructor inline-guard: ReportInvokeStart must emit
   // a JitCall::InvokeDestructor line for the dtor path.
-  Cpp::CreateInterpreter({});
+  ASSERT_TRUE(Cpp::CreateInterpreter({}).ok());
   ASSERT_NE(TheTraceInfo, nullptr);
 
-  Cpp::Declare("#include <new>");
-  Cpp::Declare("namespace InvDtorNS { struct Baz { ~Baz() {} }; }");
-  auto ClassBaz = Cpp::GetScope("Baz", Cpp::GetScope("InvDtorNS"));
+  // Placement new requires <new>.
+  ASSERT_TRUE(Cpp::Declare("#include <new>").ok());
+  ASSERT_TRUE(
+      Cpp::Declare("namespace InvDtorNS { struct Baz { ~Baz() {} }; }").ok());
+  auto ClassBaz =
+      Cpp::GetScope("Baz", Cpp::GetScope("InvDtorNS").value_or(nullptr))
+          .value_or(nullptr);
   ASSERT_TRUE(ClassBaz);
-  auto CtorD = Cpp::GetDefaultConstructor(ClassBaz);
+  auto CtorD = Cpp::GetDefaultConstructor(ClassBaz).value_or(nullptr);
   ASSERT_TRUE(CtorD);
-  auto DtorD = Cpp::GetDestructor(ClassBaz);
+  auto DtorD = Cpp::GetDestructor(ClassBaz).value_or(nullptr);
   ASSERT_TRUE(DtorD);
 
-  auto CtorJC = Cpp::MakeFunctionCallable(CtorD);
-  auto DtorJC = Cpp::MakeFunctionCallable(DtorD);
+  auto CtorJCOrErr = Cpp::MakeFunctionCallable(CtorD);
+  ASSERT_TRUE(CtorJCOrErr.ok()) << CtorJCOrErr.message();
+  Cpp::JitCall CtorJC = std::move(CtorJCOrErr).value();
+  auto DtorJCOrErr = Cpp::MakeFunctionCallable(DtorD);
+  ASSERT_TRUE(DtorJCOrErr.ok()) << DtorJCOrErr.message();
+  Cpp::JitCall DtorJC = std::move(DtorJCOrErr).value();
   ASSERT_TRUE(CtorJC.isValid());
   ASSERT_TRUE(DtorJC.isValid());
 
@@ -1465,15 +1507,21 @@ TEST_F(TracingTest, JitCallReturnedPointerRegistered) {
   // *result; the return-hook registers it as a vN handle so later
   // trace lines that consume it render the name instead of
   // `nullptr /*unknown*/`.
-  Cpp::CreateInterpreter({});
+  ASSERT_TRUE(Cpp::CreateInterpreter({}).ok());
   ASSERT_NE(TheTraceInfo, nullptr);
 
-  Cpp::Declare("#include <new>");
-  Cpp::Declare("namespace InvRetNS { struct Foo {}; "
-               "Foo* makeFoo() { return new Foo(); } }");
-  auto MakeFD = Cpp::GetNamed("makeFoo", Cpp::GetScope("InvRetNS"));
+  // Placement new requires <new>.
+  ASSERT_TRUE(Cpp::Declare("#include <new>").ok());
+  EXPECT_TRUE(Cpp::Declare("namespace InvRetNS { struct Foo {}; "
+                           "Foo* makeFoo() { return new Foo(); } }")
+                  .ok());
+  auto MakeFD =
+      Cpp::GetNamed("makeFoo", Cpp::GetScope("InvRetNS").value_or(nullptr))
+          .value_or(nullptr);
   ASSERT_TRUE(MakeFD);
-  auto MakeJC = Cpp::MakeFunctionCallable(Cpp::FuncRef{MakeFD.data});
+  auto MakeJCOrErr = Cpp::MakeFunctionCallable(Cpp::FuncRef{MakeFD.data});
+  ASSERT_TRUE(MakeJCOrErr.ok()) << MakeJCOrErr.message();
+  Cpp::JitCall MakeJC = std::move(MakeJCOrErr).value();
   ASSERT_TRUE(MakeJC.isValid());
 
   // Sanity: an unrelated pointer remains unregistered.

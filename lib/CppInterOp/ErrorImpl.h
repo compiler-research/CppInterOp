@@ -169,6 +169,9 @@ class LLVM_LIBRARY_VISIBILITY LLVMErrorCapture {
   static inline thread_local LLVMErrorCapture* Innermost = nullptr;
   /// The scan of a non-empty Diags; hasErrorDiags() inlines the empty test.
   [[nodiscard]] bool hasErrorDiagsSlow() const;
+  /// Whether the session kept a missing symbol while a call that links is
+  /// active: of this call, or of another one that links (see take()).
+  [[nodiscard]] bool hasPendingLinkErrors() const;
   /// The rest of the constructor of a capture of a call that links.
   void startLinking();
   /// The rest of the destructor, when there is something to hand on, or the
@@ -208,10 +211,22 @@ public:
   [[nodiscard]] bool hasErrorDiags() const {
     return !Diags.empty() && hasErrorDiagsSlow();
   }
+  /// Whether Clang reported an error, or, for a capture of Links, the session
+  /// reported a symbol that is missing while a call that links is active.
+  /// Inline, as hasErrorDiags().
+  [[nodiscard]] bool hasErrors() const {
+    return hasErrorDiags() || (Linking && hasPendingLinkErrors());
+  }
   /// Forgets the errors of Clang and their notes, keeping the warnings and
   /// theirs: the errors follow from an error that the call returns already,
   /// and are not printed.
   void dropErrors();
+  /// Forgets what Clang reported to this capture, which then is not reported
+  /// either: for a call whose own error, or a success that makes it moot,
+  /// says more. What the session kept while a call that links is active
+  /// stays: it may be of another call, nested in this one or of another
+  /// thread, and the last capture of Links to end prints it (finish()).
+  void drop() { Diags.clear(); }
   /// What went wrong, or success, for a capture of Links. \p E is what the
   /// call returned. What Clang reported at error level comes first: code that
   /// does not compile links nothing. Then, if \p E is a link failure, one
@@ -221,6 +236,10 @@ public:
   /// reported and the call does not return is not known to be of this call:
   /// a failure prints it, and a success leaves it to be printed.
   Error take(llvm::Error E);
+  /// What Clang reported at error level, as a CompileError, or success: for
+  /// a capture of a call that only compiles, such as one that completes a
+  /// class.
+  Error takeCompileError();
   /// What went wrong in instantiating \p Specialization, or the arguments of
   /// a template if it is null. A function becomes invalid, as Clang reports
   /// a failure once: later calls see it.
@@ -229,6 +248,10 @@ public:
 
 /// Success, or a SystemError with what \p E logs.
 Error toError(llvm::Error E);
+
+/// A CompileError without diagnostics, for code whose diagnostics were
+/// suppressed.
+Error MakeCompileError();
 
 /// Puts a CaptureConsumer for \p II in front of the consumer of \p CI.
 CaptureConsumer* InstallCaptureConsumer(const clang::CompilerInstance& CI,
