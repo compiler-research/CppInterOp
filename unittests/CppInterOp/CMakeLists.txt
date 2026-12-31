@@ -216,6 +216,21 @@ if(CPPINTEROP_BUILT_STANDALONE AND NOT EMSCRIPTEN AND UNIX)
     VERBATIM)
   add_custom_target(cppinterop-bench-watch
     DEPENDS ${CMAKE_BINARY_DIR}/bench-watch.json)
+  # BENCH_FILTER runs the tests it names alone, which bench-watch.json's
+  # "tests" lists with their rows; BENCH_LAYOUT changes nothing else.
+  set(_doxygen_null CppInterOpTest/InProcessJIT.CommentReflection_DoxygenNullPtr)
+  add_test(NAME cppinterop-BenchFilter
+    COMMAND CppInterOpTests --bench --list-watch)
+  set_tests_properties(cppinterop-BenchFilter PROPERTIES
+    ENVIRONMENT "BENCH_FILTER=${_doxygen_null}:NoSuch.Test;BENCH_LAYOUT=3"
+    PASS_REGULAR_EXPRESSION
+      "\"tests\": {\n  \"${_doxygen_null}\": \\[\"E GetDoxygenComment\\(null\\)\"\\]}}"
+    FAIL_REGULAR_EXPRESSION "\"GetDoxygenComment\"")
+  add_test(NAME cppinterop-BenchFilterNone
+    COMMAND CppInterOpTests --bench --list)
+  set_tests_properties(cppinterop-BenchFilterNone PROPERTIES
+    ENVIRONMENT BENCH_FILTER=NoSuch.Test
+    PASS_REGULAR_EXPRESSION "BENCH_FILTER names no test")
 else()
   # No regions to list: the benchmarks preset builds the tests alone.
   add_custom_target(cppinterop-bench-watch)
