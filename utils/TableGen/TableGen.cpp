@@ -19,12 +19,14 @@ void EmitCppInterOpAPI(const RecordKeeper& Records, raw_ostream& OS);
 void EmitCppInterOpDecl(const RecordKeeper& Records, raw_ostream& OS);
 void EmitCXCppInterOpDecl(const RecordKeeper& Records, raw_ostream& OS);
 void EmitCXCppInterOpImpl(const RecordKeeper& Records, raw_ostream& OS);
+void EmitCppInterOpBench(const RecordKeeper& Records, raw_ostream& OS);
 
 enum ActionType {
   GenCppInterOpAPI,
   GenCppInterOpDecl,
   GenCXCppInterOpDecl,
   GenCXCppInterOpImpl,
+  GenCppInterOpBench,
 };
 
 namespace {
@@ -38,7 +40,9 @@ cl::opt<ActionType> Action(
         clEnumValN(GenCXCppInterOpDecl, "gen-cx-cppinterop-decl",
                    "Generate CXCppInterOpDecl.inc C API declarations"),
         clEnumValN(GenCXCppInterOpImpl, "gen-cx-cppinterop-impl",
-                   "Generate CXCppInterOpImpl.inc C API implementations")));
+                   "Generate CXCppInterOpImpl.inc C API implementations"),
+        clEnumValN(GenCppInterOpBench, "gen-cppinterop-bench",
+                   "Generate CppInterOpBench.inc for the unit tests")));
 
 bool CppInterOpTableGenMain(raw_ostream& OS, const RecordKeeper& Records) {
   switch (Action) {
@@ -53,6 +57,9 @@ bool CppInterOpTableGenMain(raw_ostream& OS, const RecordKeeper& Records) {
     break;
   case GenCXCppInterOpImpl:
     EmitCXCppInterOpImpl(Records, OS);
+    break;
+  case GenCppInterOpBench:
+    EmitCppInterOpBench(Records, OS);
     break;
   }
   return false;

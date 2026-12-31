@@ -1,3 +1,4 @@
+#include "BenchSupport.h"
 #include "Utils.h"
 
 #include "CppInterOp/CppInterOp.h"
@@ -19,6 +20,7 @@
 #include "gtest/gtest.h"
 
 #include <array>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -31,7 +33,7 @@ using namespace clang;
 // for a function pointer
 static const std::vector<Cpp::TemplateArgInfo> empty_templ_args = {};
 
-TYPED_TEST(CPPINTEROP_TEST_MODE, FunctionReflection_GetClassMethods) {
+MEASURED_TYPED_TEST(CPPINTEROP_TEST_MODE, FunctionReflection_GetClassMethods) {
   std::vector<Decl*> Decls;
   std::string code = R"(
     class A;
@@ -59,6 +61,18 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, FunctionReflection_GetClassMethods) {
         using B::B;
     };
     using MyInt = int;
+
+    class B2 {
+    public:
+        B2(int n = 0) : b2{n} {}
+        B2(...) : b2{0} {}
+        int b2;
+    };
+
+    class C2: public B2 {
+    public:
+        using B2::B2;
+    };
     )";
 
   GetAllTopLevelDecls(code, Decls);
@@ -68,7 +82,7 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, FunctionReflection_GetClassMethods) {
   };
 
   std::vector<Cpp::FuncRef> methods0;
-  Cpp::GetClassMethods(Decls[0], methods0);
+  MEASURE(GetClassMethods)(Decls[0], bench::out(methods0));
 
   EXPECT_EQ(methods0.size(), 11);
   EXPECT_EQ(get_method_name(methods0[0]), "int A::f1(int a, int b)");
@@ -106,7 +120,7 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, FunctionReflection_GetClassMethods) {
   std::vector<Cpp::FuncRef> methods3;
   Cpp::GetClassMethods(Decls[4], methods3);
 
-  EXPECT_EQ(methods3.size(), 9);
+  EXPECT_EQ(methods3.size(), 7);
   EXPECT_EQ(get_method_name(methods3[0]), "inline C::C()");
   EXPECT_EQ(get_method_name(methods3[1]), "inline constexpr C::C(const C &)");
   EXPECT_EQ(get_method_name(methods3[2]), "inline constexpr C::C(C &&)");
@@ -114,7 +128,18 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, FunctionReflection_GetClassMethods) {
   EXPECT_EQ(get_method_name(methods3[4]), "inline C &C::operator=(C &&)");
   EXPECT_EQ(get_method_name(methods3[5]), "inline C::~C()");
   EXPECT_EQ(get_method_name(methods3[6]), "inline C::B(int)");
-  EXPECT_EQ(get_method_name(methods3[7]), "inline constexpr C::B(const B &)");
+  for (Cpp::FuncRef M : methods3) {
+    EXPECT_NE(get_method_name(M), "inline constexpr C::B(const B &)");
+    EXPECT_NE(get_method_name(M), "inline constexpr C::B(B &&)");
+  }
+
+  std::vector<Cpp::FuncRef> methods_c2;
+  Cpp::GetClassMethods(Cpp::GetNamed("C2"), methods_c2);
+  std::set<std::string> names_c2;
+  for (Cpp::FuncRef M : methods_c2)
+    names_c2.insert(get_method_name(M));
+  EXPECT_EQ(names_c2.count("inline C2::B2(int)"), 1U);
+  EXPECT_EQ(names_c2.count("inline C2::B2(...)"), 1U);
 
   // Should not crash.
   std::vector<Cpp::FuncRef> methods4;
@@ -230,8 +255,8 @@ TYPED_TEST(CPPINTEROP_TEST_MODE,
 // its original (protected) qualified name, so MakeFunctionCallable threads a
 // relaxAccessControl flag into wrapper compilation for this case. Exercise it
 // end to end: compile the wrapper and actually invoke it.
-TYPED_TEST(CPPINTEROP_TEST_MODE,
-           FunctionReflection_MakeFunctionCallable_UsingShadow) {
+MEASURED_TYPED_TEST(CPPINTEROP_TEST_MODE,
+                    FunctionReflection_MakeFunctionCallable_UsingShadow) {
 #ifdef __EMSCRIPTEN__
   GTEST_SKIP() << "Test fails for Emscripten builds";
 #endif
@@ -269,7 +294,8 @@ TYPED_TEST(CPPINTEROP_TEST_MODE,
   ASSERT_EQ(Call.getKind(), Cpp::JitCall::kGenericCall);
 
   // Construct a MyDerived and call the promoted overload through it.
-  auto Ctor = Cpp::MakeFunctionCallable(Cpp::GetDefaultConstructor(Decls[1]));
+  auto Ctor =
+      Cpp::MakeFunctionCallable(MEASURE(GetDefaultConstructor)(Decls[1]));
   void* object = nullptr;
   Ctor.Invoke((void*)&object, {}, /*self=*/nullptr);
   ASSERT_TRUE(object);
@@ -487,7 +513,8 @@ TYPED_TEST(CPPINTEROP_TEST_MODE,
   EXPECT_TRUE(has_constructor(Decls[0]));
 }
 
-TYPED_TEST(CPPINTEROP_TEST_MODE, FunctionReflection_HasDefaultConstructor) {
+MEASURED_TYPED_TEST(CPPINTEROP_TEST_MODE,
+                    FunctionReflection_HasDefaultConstructor) {
   std::vector<Decl*> Decls;
   std::string code = R"(
     class A {
@@ -514,7 +541,7 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, FunctionReflection_HasDefaultConstructor) {
     )";
 
   GetAllTopLevelDecls(code, Decls);
-  EXPECT_TRUE(Cpp::HasDefaultConstructor(Decls[0]));
+  EXPECT_TRUE(MEASURE(HasDefaultConstructor)(Decls[0]));
   EXPECT_TRUE(Cpp::HasDefaultConstructor(Decls[1]));
   EXPECT_FALSE(Cpp::HasDefaultConstructor(Decls[3]));
 }
@@ -544,7 +571,7 @@ TYPED_TEST(CPPINTEROP_TEST_MODE,
   EXPECT_FALSE(Cpp::Construct(Pattern));
 }
 
-TYPED_TEST(CPPINTEROP_TEST_MODE, FunctionReflection_GetDestructor) {
+MEASURED_TYPED_TEST(CPPINTEROP_TEST_MODE, FunctionReflection_GetDestructor) {
   std::vector<Decl*> Decls;
   std::string code = R"(
     class A {
@@ -564,11 +591,11 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, FunctionReflection_GetDestructor) {
 
   GetAllTopLevelDecls(code, Decls);
 
-  EXPECT_TRUE(Cpp::GetDestructor(Decls[0]));
+  EXPECT_TRUE(MEASURE(GetDestructor)(Decls[0]));
   EXPECT_TRUE(Cpp::GetDestructor(Decls[1]));
   auto DeletedDtor = Cpp::GetDestructor(Decls[2]);
   EXPECT_TRUE(DeletedDtor);
-  EXPECT_TRUE(Cpp::IsFunctionDeleted(DeletedDtor));
+  EXPECT_TRUE(MEASURE(IsFunctionDeleted)(DeletedDtor));
   EXPECT_FALSE(Cpp::GetDestructor(Decls[3]));
 }
 
@@ -633,8 +660,8 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, FunctionReflection_GetFunctionsUsingName) {
   EXPECT_EQ(get_number_of_funcs_using_name(derived, "h"), 1);
 }
 
-TYPED_TEST(CPPINTEROP_TEST_MODE,
-           FunctionReflection_GetFunctionsUsingNameOperators) {
+MEASURED_TYPED_TEST(CPPINTEROP_TEST_MODE,
+                    FunctionReflection_GetFunctionsUsingNameOperators) {
   std::vector<Decl*> Decls;
   std::string code = R"(
     namespace ComparableSpace {
@@ -684,7 +711,7 @@ TYPED_TEST(CPPINTEROP_TEST_MODE,
   EXPECT_EQ(count(Decls[1], "operator!="), 0);
 
   // Sanity-check that the returned decls are the operator overloads.
-  auto eqs = Cpp::GetFunctionsUsingName(Decls[0], "operator==");
+  auto eqs = MEASURE(GetFunctionsUsingName)(Decls[0], "operator==");
   ASSERT_EQ(eqs.size(), 2U);
   for (auto f : eqs)
     EXPECT_EQ(Cpp::GetName(Cpp::DeclRef{f.data}), "operator==");
@@ -759,7 +786,8 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, FunctionReflection_GetClassDecls) {
   EXPECT_EQ(methods.size(), 6); // 6 implicit created
 }
 
-TYPED_TEST(CPPINTEROP_TEST_MODE, FunctionReflection_GetFunctionTemplatedDecls) {
+MEASURED_TYPED_TEST(CPPINTEROP_TEST_MODE,
+                    FunctionReflection_GetFunctionTemplatedDecls) {
   std::vector<Decl*> Decls, SubDecls;
   std::string code = R"(
     class MyTemplatedMethodClass {
@@ -787,7 +815,8 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, FunctionReflection_GetFunctionTemplatedDecls) {
   GetAllSubDecls(Decls[0], SubDecls);
 
   std::vector<Cpp::FuncRef> template_methods;
-  Cpp::GetFunctionTemplatedDecls(Decls[0], template_methods);
+  MEASURE(GetFunctionTemplatedDecls)
+  (Decls[0], bench::out(template_methods));
 
   EXPECT_EQ(template_methods.size(), 4);
   EXPECT_EQ(Cpp::GetName(Cpp::DeclRef{template_methods[0].data}),
@@ -800,7 +829,8 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, FunctionReflection_GetFunctionTemplatedDecls) {
             Cpp::GetName(SubDecls[6]));
 }
 
-TYPED_TEST(CPPINTEROP_TEST_MODE, FunctionReflection_GetFunctionReturnType) {
+MEASURED_TYPED_TEST(CPPINTEROP_TEST_MODE,
+                    FunctionReflection_GetFunctionReturnType) {
   std::vector<Decl*> Decls, SubDecls, TemplateSubDecls;
   std::string code = R"(
     namespace N { class C {}; }
@@ -853,7 +883,8 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, FunctionReflection_GetFunctionReturnType) {
 
   // #include <string>
 
-  EXPECT_EQ(Cpp::GetTypeAsString(Cpp::GetFunctionReturnType(Decls[3])), "void");
+  EXPECT_EQ(Cpp::GetTypeAsString(MEASURE(GetFunctionReturnType)(Decls[3])),
+            "void");
   EXPECT_EQ(Cpp::GetTypeAsString(Cpp::GetFunctionReturnType(Decls[4])),
             "double");
   EXPECT_EQ(Cpp::GetTypeAsString(Cpp::GetFunctionReturnType(Decls[5])),
@@ -944,7 +975,7 @@ TYPED_TEST(CPPINTEROP_TEST_MODE,
             "int");
 }
 
-TYPED_TEST(CPPINTEROP_TEST_MODE, FunctionReflection_IsAllocator) {
+MEASURED_TYPED_TEST(CPPINTEROP_TEST_MODE, FunctionReflection_IsAllocator) {
   std::vector<Decl*> Decls;
   std::string code = R"(
     class Klass{
@@ -1002,7 +1033,7 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, FunctionReflection_IsAllocator) {
   TESTIA(UnrelatedFunc, Cpp::AllocType::Unknown);
   TESTIA(DeclspecRestrictFunc, Cpp::AllocType::Unknown);
 
-  EXPECT_EQ(Cpp::IsAllocator(Cpp::ConstFuncRef{Decls[14]}),
+  EXPECT_EQ(MEASURE(IsAllocator)(Cpp::ConstFuncRef{Decls[14]}),
             Cpp::AllocType::New);
   EXPECT_EQ(Cpp::IsAllocator(Cpp::ConstFuncRef{Decls[15]}),
             Cpp::AllocType::New);
@@ -1094,7 +1125,7 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, FunctionReflection_IsAllocator) {
   EXPECT_EQ(Cpp::IsAllocator(Decls[1]), Cpp::AllocType::New);
 }
 
-TYPED_TEST(CPPINTEROP_TEST_MODE, FunctionReflection_IsDeallocator) {
+MEASURED_TYPED_TEST(CPPINTEROP_TEST_MODE, FunctionReflection_IsDeallocator) {
   std::vector<Decl*> Decls;
   std::string code = R"(
     class Klass{
@@ -1254,7 +1285,13 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, FunctionReflection_IsDeallocator) {
   TESTID(free, DT::Free);
 
   // GCC's ownership attributes, whose indexes need no translation.
-  TESTID(Deallocator, DT::Free);
+  {
+    std::vector<DT> result;
+    EXPECT_TRUE(MEASURE(IsDeallocator)(
+        Cpp::ConstFuncRef{Cpp::GetNamed("Deallocator").data},
+        bench::out(result)));
+    EXPECT_EQ(result, std::vector<DT>{DT::Free});
+  }
   TESTID(TakesMulti, DT::Free, DT::Opaque, DT::Free);
   TESTID(HoldsFunc, DT::Opaque, DT::Free);
   TESTID(ReturnsFunc, DT::Opaque);
@@ -1386,7 +1423,8 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, FunctionReflection_IsDeallocator) {
 #undef TESTIDD
 }
 
-TYPED_TEST(CPPINTEROP_TEST_MODE, FunctionReflection_GetFunctionNumArgs) {
+MEASURED_TYPED_TEST(CPPINTEROP_TEST_MODE,
+                    FunctionReflection_GetFunctionNumArgs) {
   std::vector<Decl*> Decls, TemplateSubDecls;
   std::string code = R"(
     void f1() {}
@@ -1415,7 +1453,7 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, FunctionReflection_GetFunctionNumArgs) {
   GetAllTopLevelDecls(code, Decls);
   GetAllSubDecls(Decls[5], TemplateSubDecls);
   EXPECT_EQ(Cpp::GetFunctionNumArgs(Decls[0]), (size_t) 0);
-  EXPECT_EQ(Cpp::GetFunctionNumArgs(Decls[1]), (size_t) 4);
+  EXPECT_EQ(MEASURE(GetFunctionNumArgs)(Decls[1]), (size_t)4);
   EXPECT_EQ(Cpp::GetFunctionNumArgs(Decls[2]), (size_t) 4);
   EXPECT_EQ(Cpp::GetFunctionNumArgs(Decls[3]), (size_t) 4);
   EXPECT_EQ(Cpp::GetFunctionNumArgs(Decls[4]), 0);
@@ -1425,7 +1463,8 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, FunctionReflection_GetFunctionNumArgs) {
   EXPECT_EQ(Cpp::GetFunctionNumArgs(TemplateSubDecls[3]), 3);
 }
 
-TYPED_TEST(CPPINTEROP_TEST_MODE, FunctionReflection_GetFunctionRequiredArgs) {
+MEASURED_TYPED_TEST(CPPINTEROP_TEST_MODE,
+                    FunctionReflection_GetFunctionRequiredArgs) {
   std::vector<Decl*> Decls, TemplateSubDecls;
   std::string code = R"(
     void f1() {}
@@ -1451,7 +1490,7 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, FunctionReflection_GetFunctionRequiredArgs) {
 
   EXPECT_EQ(Cpp::GetFunctionRequiredArgs(Decls[0]), (size_t) 0);
   EXPECT_EQ(Cpp::GetFunctionRequiredArgs(Decls[1]), (size_t) 4);
-  EXPECT_EQ(Cpp::GetFunctionRequiredArgs(Decls[2]), (size_t) 2);
+  EXPECT_EQ(MEASURE(GetFunctionRequiredArgs)(Decls[2]), (size_t)2);
   EXPECT_EQ(Cpp::GetFunctionRequiredArgs(Decls[3]), (size_t) 0);
   EXPECT_EQ(Cpp::GetFunctionRequiredArgs(Decls[4]), 0);
 
@@ -1460,7 +1499,8 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, FunctionReflection_GetFunctionRequiredArgs) {
   EXPECT_EQ(Cpp::GetFunctionRequiredArgs(TemplateSubDecls[3]), 2);
 }
 
-TYPED_TEST(CPPINTEROP_TEST_MODE, FunctionReflection_GetFunctionArgType) {
+MEASURED_TYPED_TEST(CPPINTEROP_TEST_MODE,
+                    FunctionReflection_GetFunctionArgType) {
   std::vector<Decl*> Decls;
   std::string code = R"(
     void f1(int i, double d, long l, char ch) {}
@@ -1472,7 +1512,8 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, FunctionReflection_GetFunctionArgType) {
 
   GetAllTopLevelDecls(code, Decls);
   EXPECT_EQ(Cpp::GetTypeAsString(Cpp::GetFunctionArgType(Decls[0], 0)), "int");
-  EXPECT_EQ(Cpp::GetTypeAsString(Cpp::GetFunctionArgType(Decls[0], 1)), "double");
+  EXPECT_EQ(Cpp::GetTypeAsString(MEASURE(GetFunctionArgType)(Decls[0], 1)),
+            "double");
   EXPECT_EQ(Cpp::GetTypeAsString(Cpp::GetFunctionArgType(Decls[0], 2)), "long");
   EXPECT_EQ(Cpp::GetTypeAsString(Cpp::GetFunctionArgType(Decls[0], 3)), "char");
   EXPECT_EQ(Cpp::GetFunctionArgType(Decls[0], 4), nullptr);
@@ -1491,7 +1532,7 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, FunctionReflection_GetFunctionArgType) {
   EXPECT_EQ(Cpp::GetTypeAsString(Cpp::GetFunctionArgType(Decls[3], 2)), "int");
 }
 
-TYPED_TEST(CPPINTEROP_TEST_MODE, FunctionReflection_IsMethod) {
+MEASURED_TYPED_TEST(CPPINTEROP_TEST_MODE, FunctionReflection_IsMethod) {
   std::vector<Decl*> Decls, SubDecls;
   std::string code = R"(
     void f1() {}
@@ -1512,13 +1553,13 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, FunctionReflection_IsMethod) {
   EXPECT_FALSE(Cpp::IsMethod(Decls[0]));
   EXPECT_FALSE(Cpp::IsMethod(Decls[1]));
   EXPECT_FALSE(Cpp::IsMethod(SubDecls[0]));
-  EXPECT_TRUE(Cpp::IsMethod(SubDecls[1]));
+  EXPECT_TRUE(MEASURE(IsMethod)(SubDecls[1]));
   EXPECT_TRUE(Cpp::IsTemplatedFunction(SubDecls[2]));
   EXPECT_TRUE(Cpp::IsMethod(SubDecls[2]));
   EXPECT_FALSE(Cpp::IsMethod(nullptr));
 }
 
-TYPED_TEST(CPPINTEROP_TEST_MODE, FunctionReflection_FunctionTypes) {
+MEASURED_TYPED_TEST(CPPINTEROP_TEST_MODE, FunctionReflection_FunctionTypes) {
   std::vector<Decl*> Decls;
   std::string code = R"(
       typedef int myint;
@@ -1532,13 +1573,13 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, FunctionReflection_FunctionTypes) {
   Cpp::TypeRef typ1 = Cpp::GetVariableType(Decls[1]);
   EXPECT_TRUE(typ1);
   EXPECT_FALSE(Cpp::IsFunctionProtoType(typ1));
-  EXPECT_TRUE(Cpp::IsFunctionProtoType(Cpp::GetPointeeType(typ1)));
+  EXPECT_TRUE(MEASURE(IsFunctionProtoType)(Cpp::GetPointeeType(typ1)));
 
   typ1 = Cpp::GetPointeeType(typ1);
   EXPECT_TRUE(typ1);
 
   std::vector<Cpp::TypeRef> sig;
-  Cpp::GetFnTypeSignature(typ1, sig);
+  MEASURE(GetFnTypeSignature)(typ1, bench::out(sig));
   EXPECT_EQ(sig.size(), 3);
   EXPECT_EQ(Cpp::GetTypeAsString(sig[0]), "int");
   EXPECT_EQ(Cpp::GetTypeAsString(sig[1]), "int");
@@ -1559,7 +1600,8 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, FunctionReflection_FunctionTypes) {
 
   EXPECT_TRUE(Cpp::IsSameType(typ1, typ2));
 }
-TYPED_TEST(CPPINTEROP_TEST_MODE, FunctionReflection_OwnershipAttributes) {
+MEASURED_TYPED_TEST(CPPINTEROP_TEST_MODE,
+                    FunctionReflection_OwnershipAttributes) {
   std::vector<Decl*> Decls;
   std::string code = R"(
     class Klass {
@@ -1605,7 +1647,7 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, FunctionReflection_OwnershipAttributes) {
   Cpp::ConstFuncRef TemplatedAlloc{Decls[8]};
 
   using OB = Cpp::OwnershipBehaviour;
-  EXPECT_EQ(Cpp::GetOwnershipBehaviour(AllocNoSize), OB::OwnershipReturns);
+  EXPECT_EQ(MEASURE(GetOwnershipBehaviour)(AllocNoSize), OB::OwnershipReturns);
   EXPECT_EQ(Cpp::GetOwnershipBehaviour(Dealloc), OB::OwnershipTakes);
   EXPECT_EQ(Cpp::GetOwnershipBehaviour(HoldTwo), OB::OwnershipHolds);
   EXPECT_EQ(Cpp::GetOwnershipBehaviour(ReallocLike),
@@ -1619,7 +1661,7 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, FunctionReflection_OwnershipAttributes) {
   EXPECT_EQ(Cpp::GetDeallocationIndexes(TemplatedAlloc), uint64_t{0b1});
   EXPECT_EQ(Cpp::GetAllocationSizeParamIndex(TemplatedAlloc), 1);
 
-  EXPECT_EQ(Cpp::GetDeallocationIndexes(Dealloc), uint64_t{0b1});
+  EXPECT_EQ(MEASURE(GetDeallocationIndexes)(Dealloc), uint64_t{0b1});
   EXPECT_EQ(Cpp::GetDeallocationIndexes(HoldTwo), uint64_t{0b11});
   EXPECT_EQ(Cpp::GetDeallocationIndexes(ReallocLike), uint64_t{0b1});
   EXPECT_EQ(Cpp::GetDeallocationIndexes(AllocNoSize), uint64_t{0});
@@ -1628,7 +1670,7 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, FunctionReflection_OwnershipAttributes) {
   EXPECT_EQ(Cpp::GetDeallocationIndexes({nullptr}), uint64_t{0});
 
   EXPECT_EQ(Cpp::GetAllocationSizeParamIndex(AllocSized), 0);
-  EXPECT_EQ(Cpp::GetAllocationSizeParamIndex(AllocSized2), 1);
+  EXPECT_EQ(MEASURE(GetAllocationSizeParamIndex)(AllocSized2), 1);
   EXPECT_EQ(Cpp::GetAllocationSizeParamIndex(AllocNoSize), -1);
   EXPECT_EQ(Cpp::GetAllocationSizeParamIndex(Dealloc), -1);
   EXPECT_EQ(Cpp::GetAllocationSizeParamIndex(Plain), -1);
@@ -1636,7 +1678,7 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, FunctionReflection_OwnershipAttributes) {
   EXPECT_EQ(Cpp::GetAllocationSizeParamIndex({nullptr}), -1);
 }
 
-TYPED_TEST(CPPINTEROP_TEST_MODE, FunctionReflection_GetDeallocType) {
+MEASURED_TYPED_TEST(CPPINTEROP_TEST_MODE, FunctionReflection_GetDeallocType) {
   std::string code = R"(
     #include <new>
     #include <stdlib.h>
@@ -1834,7 +1876,12 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, FunctionReflection_GetDeallocType) {
     EXPECT_EQ(result, (std::vector<Cpp::DeallocType>{__VA_ARGS__}));           \
   }
 
-  TESTGDT(0, true, DT::Delete);
+  {
+    std::vector<Cpp::DeallocType> result;
+    EXPECT_TRUE(MEASURE(GetDeallocType)(
+        Cpp::ConstFuncRef{Cpp::GetNamed("func0").data}, bench::out(result)));
+    EXPECT_EQ(result, std::vector<Cpp::DeallocType>{DT::Delete});
+  }
   TESTGDT(1, true, DT::DeleteArr);
   TESTGDT(2, true, DT::Free);
   TESTGDT(3, true, DT::None, DT::Delete);
@@ -1895,7 +1942,7 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, FunctionReflection_GetDeallocType) {
   EXPECT_FALSE(Cpp::GetDeallocType(Cpp::ConstFuncRef{nullptr}, nullResult));
 }
 
-TYPED_TEST(CPPINTEROP_TEST_MODE, FunctionReflection_GetAllocType) {
+MEASURED_TYPED_TEST(CPPINTEROP_TEST_MODE, FunctionReflection_GetAllocType) {
   std::string code = R"(
     #include <new>
     #include <stdlib.h>
@@ -2310,7 +2357,9 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, FunctionReflection_GetAllocType) {
       Cpp::GetAllocType(Cpp::ConstFuncRef { Cpp::GetNamed("func" #N).data }),  \
       Cpp::AllocType::EXP)
 
-  TESTAC(0, New);
+  EXPECT_EQ(
+      MEASURE(GetAllocType)(Cpp::ConstFuncRef{Cpp::GetNamed("func0").data}),
+      Cpp::AllocType::New);
   TESTAC(1, New);
   TESTAC(2, New);
   TESTAC(3, New);
@@ -2377,7 +2426,8 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, FunctionReflection_GetAllocType) {
   Cpp::DeleteInterpreter();
 }
 
-TYPED_TEST(CPPINTEROP_TEST_MODE, FunctionReflection_GetFunctionSignature) {
+MEASURED_TYPED_TEST(CPPINTEROP_TEST_MODE,
+                    FunctionReflection_GetFunctionSignature) {
   std::vector<Decl*> Decls;
   std::string code = R"(
     class C {
@@ -2405,7 +2455,7 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, FunctionReflection_GetFunctionSignature) {
   GetAllSubDecls(Decls[1], Decls);
 
   EXPECT_EQ(Cpp::GetFunctionSignature(Decls[2]), "void ft(T a)");
-  EXPECT_EQ(Cpp::GetFunctionSignature(Decls[3]), "void f1()");
+  EXPECT_EQ(MEASURE(GetFunctionSignature)(Decls[3]), "void f1()");
   EXPECT_EQ(Cpp::GetFunctionSignature(Decls[4]),
             "C f2(int i, double d, long l = 0, char ch = 'a')");
   EXPECT_EQ(Cpp::GetFunctionSignature(Decls[5]),
@@ -2421,7 +2471,8 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, FunctionReflection_GetFunctionSignature) {
   EXPECT_EQ(Cpp::GetFunctionSignature(nullptr), "<unknown>");
 }
 
-TYPED_TEST(CPPINTEROP_TEST_MODE, FunctionReflection_IsTemplatedFunction) {
+MEASURED_TYPED_TEST(CPPINTEROP_TEST_MODE,
+                    FunctionReflection_IsTemplatedFunction) {
   std::vector<Decl*> Decls;
   std::vector<Decl*> SubDeclsC1;
   std::string code = R"(
@@ -2444,13 +2495,14 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, FunctionReflection_IsTemplatedFunction) {
   GetAllSubDecls(Decls[2], SubDeclsC1);
 
   EXPECT_FALSE(Cpp::IsTemplatedFunction(Decls[0]));
-  EXPECT_TRUE(Cpp::IsTemplatedFunction(Decls[1]));
+  EXPECT_TRUE(MEASURE(IsTemplatedFunction)(Decls[1]));
   EXPECT_FALSE(Cpp::IsTemplatedFunction(Decls[3]));
   EXPECT_FALSE(Cpp::IsTemplatedFunction(SubDeclsC1[1]));
   EXPECT_TRUE(Cpp::IsTemplatedFunction(SubDeclsC1[2]));
 }
 
-TYPED_TEST(CPPINTEROP_TEST_MODE, FunctionReflection_ExistsFunctionTemplate) {
+MEASURED_TYPED_TEST(CPPINTEROP_TEST_MODE,
+                    FunctionReflection_ExistsFunctionTemplate) {
   std::vector<Decl*> Decls;
   std::string code = R"(
     template<typename T>
@@ -2479,7 +2531,7 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, FunctionReflection_ExistsFunctionTemplate) {
     )";
 
   GetAllTopLevelDecls(code, Decls);
-  EXPECT_TRUE(Cpp::ExistsFunctionTemplate("f", nullptr));
+  EXPECT_TRUE(MEASURE(ExistsFunctionTemplate)("f", nullptr));
   EXPECT_TRUE(Cpp::ExistsFunctionTemplate("f", Decls[1]));
   EXPECT_FALSE(Cpp::ExistsFunctionTemplate("f", Decls[2]));
   // An ambiguous name (overload set) is not a template just because the
@@ -2490,10 +2542,12 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, FunctionReflection_ExistsFunctionTemplate) {
   // The template may enter the overload set through a using-declaration:
   // the using-shadow must be unwrapped to its target.
   EXPECT_TRUE(Cpp::ExistsFunctionTemplate("k", nullptr));
+  EXPECT_FALSE(MEASURE(ExistsFunctionTemplate,
+                       "E ExistsFunctionTemplate(miss)")("nope"));
 }
 
-TYPED_TEST(CPPINTEROP_TEST_MODE,
-           FunctionReflection_InstantiateTemplateFunctionFromString) {
+MEASURED_TYPED_TEST(CPPINTEROP_TEST_MODE,
+                    FunctionReflection_InstantiateTemplateFunctionFromString) {
   std::vector<const char*> interpreter_args = { "-include", "new" };
   TestFixture::CreateInterpreter(interpreter_args);
   std::string code = R"(#include <memory>)";
@@ -2501,16 +2555,42 @@ TYPED_TEST(CPPINTEROP_TEST_MODE,
   const char* str = "std::make_unique<int,int>";
   auto Instance1 = Cpp::InstantiateTemplateFunctionFromString(str);
   EXPECT_TRUE(Instance1);
+
+  // A new instantiation each call.
+  Interp->declare("template <int N> int tfi() { return N; }");
+  long Seq = 0;
+  std::string Buf;
+  CPPINTEROP_MEASURE(InstantiateTemplateFunctionFromString,
+                     "InstantiateTemplateFunctionFromString", 10) {
+    measured.pause();
+    Buf = "tfi<" + std::to_string(200000 + ++Seq) + ">";
+    measured.resume();
+    bench::got(static_cast<bool>(
+        Cpp::InstantiateTemplateFunctionFromString(Buf.c_str())));
+  }
+  EXPECT_TRUE(bench::gotSet());
 }
 
 // Only an expression that names a function gives a function.
-TYPED_TEST(
+MEASURED_TYPED_TEST(
     CPPINTEROP_TEST_MODE,
     FunctionReflection_InstantiateTemplateFunctionFromStringNotAFunction) {
   TestFixture::CreateInterpreter();
   ASSERT_EQ(Cpp::Declare("int gv = 1;"), 0);
-  EXPECT_FALSE(Cpp::InstantiateTemplateFunctionFromString("gv"));
+  EXPECT_FALSE(MEASURE_N(InstantiateTemplateFunctionFromString,
+                         "E InstantiateTemplateFunctionFromString(error)",
+                         10)("gv"));
   EXPECT_FALSE(Cpp::InstantiateTemplateFunctionFromString("1"));
+  // Nor does one that does not compile. Capture the error: on Windows,
+  // MSBuild fails the test step for an error-like line in its output.
+  testing::internal::CaptureStderr();
+  // Sema's error, with no name-lookup miss: a miss's typo correction would
+  // be most of the cost, and stops after 50 per interpreter.
+  EXPECT_FALSE(MEASURE_N(
+      InstantiateTemplateFunctionFromString,
+      "E InstantiateTemplateFunctionFromString(compile error)", 10)("gv()"));
+  std::string err = testing::internal::GetCapturedStderr();
+  EXPECT_NE(err.find("not a function"), std::string::npos);
 }
 
 TYPED_TEST(CPPINTEROP_TEST_MODE,
@@ -2560,7 +2640,8 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, FunctionReflection_InstantiateTemplateMethod) {
   EXPECT_TRUE(TA1.getAsType()->isIntegerType());
 }
 
-TYPED_TEST(CPPINTEROP_TEST_MODE, FunctionReflection_LookupConstructors) {
+MEASURED_TYPED_TEST(CPPINTEROP_TEST_MODE,
+                    FunctionReflection_LookupConstructors) {
 
   std::vector<Decl*> Decls;
   std::string code = R"(
@@ -2587,7 +2668,8 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, FunctionReflection_LookupConstructors) {
 
   GetAllTopLevelDecls(code, Decls);
   std::vector<Cpp::FuncRef> ctors;
-  Cpp::LookupConstructors("MyClass", Decls[0], ctors);
+  MEASURE(LookupConstructors)
+  ("MyClass", Decls[0], bench::out(ctors));
 
   EXPECT_EQ(ctors.size(), 4)
       << "Constructor lookup did not retrieve the expected set";
@@ -2597,9 +2679,13 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, FunctionReflection_LookupConstructors) {
   EXPECT_EQ(Cpp::GetFunctionSignature(ctors[2]),
             "MyClass::MyClass(MyClass &&)");
   EXPECT_EQ(Cpp::GetFunctionSignature(ctors[3]), "MyClass::MyClass(T t)");
+  MEASURE(LookupConstructors, "E LookupConstructors(miss)")
+  ("nope", Decls[0], bench::out(ctors));
+  EXPECT_TRUE(ctors.empty());
 }
 
-TYPED_TEST(CPPINTEROP_TEST_MODE, FunctionReflection_GetClassTemplatedMethods) {
+MEASURED_TYPED_TEST(CPPINTEROP_TEST_MODE,
+                    FunctionReflection_GetClassTemplatedMethods) {
 
   std::vector<Decl*> Decls;
   std::string code = R"(
@@ -2646,7 +2732,8 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, FunctionReflection_GetClassTemplatedMethods) {
 
   GetAllTopLevelDecls(code, Decls);
   std::vector<Cpp::FuncRef> templatedMethods;
-  Cpp::GetClassTemplatedMethods("MyClass", Decls[0], templatedMethods);
+  MEASURE(GetClassTemplatedMethods)
+  ("MyClass", Decls[0], bench::out(templatedMethods));
   Cpp::GetClassTemplatedMethods("templatedMethod", Decls[0], templatedMethods);
   Cpp::GetClassTemplatedMethods("templatedStaticMethod", Decls[0],
                                 templatedMethods);
@@ -2675,6 +2762,9 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, FunctionReflection_GetClassTemplatedMethods) {
             "void TBase::usedTemplated(T param)");
   EXPECT_EQ(Cpp::GetFunctionSignature(usingMethods[1]),
             "void TBase::usedTemplated(T t, U u)");
+  EXPECT_FALSE(
+      MEASURE(GetClassTemplatedMethods, "E GetClassTemplatedMethods(miss)")(
+          "nope", Decls[0], bench::out(usingMethods)));
 }
 
 TYPED_TEST(CPPINTEROP_TEST_MODE,
@@ -2977,8 +3067,8 @@ TYPED_TEST(CPPINTEROP_TEST_MODE,
   EXPECT_EQ(best("ToF", "ToF"), "const HF::F &");
 }
 
-TYPED_TEST(CPPINTEROP_TEST_MODE,
-           FunctionReflection_BestOverloadFunctionMatch1) {
+HOT_MEASURED_TYPED_TEST(CPPINTEROP_TEST_MODE,
+                        FunctionReflection_BestOverloadFunctionMatch1) {
   std::vector<Decl*> Decls;
   std::string code = R"(
     class MyTemplatedMethodClass {
@@ -3045,8 +3135,9 @@ TYPED_TEST(CPPINTEROP_TEST_MODE,
   std::vector<Cpp::TemplateArgInfo> explicit_args2 = {
       {C.IntTy.getAsOpaquePtr(), "1"}, C.IntTy.getAsOpaquePtr()};
 
-  Cpp::FuncRef func1 = Cpp::BestOverloadFunctionMatch(
-      candidates, explicit_args0, args1, ambiguous_candidates);
+  Cpp::FuncRef func1 =
+      MEASURE_N(BestOverloadFunctionMatch, "BestOverloadFunctionMatch", 50)(
+          candidates, explicit_args0, args1, bench::out(ambiguous_candidates));
   Cpp::FuncRef func2 = Cpp::BestOverloadFunctionMatch(
       candidates, explicit_args1, args0, ambiguous_candidates);
   Cpp::FuncRef func3 = Cpp::BestOverloadFunctionMatch(
@@ -3450,8 +3541,9 @@ TYPED_TEST(CPPINTEROP_TEST_MODE,
   EXPECT_EQ(Cpp::Declare("int after_too_deep = 1;"), 0);
 }
 
-TYPED_TEST(CPPINTEROP_TEST_MODE,
-           FunctionReflection_BestOverloadFunctionMatch_CandidateKinds) {
+HOT_MEASURED_TYPED_TEST(
+    CPPINTEROP_TEST_MODE,
+    FunctionReflection_BestOverloadFunctionMatch_CandidateKinds) {
   std::vector<Decl*> Decls;
   std::vector<Decl*> SubDecls;
   std::vector<Decl*> DerivedDecls;
@@ -3499,9 +3591,17 @@ TYPED_TEST(CPPINTEROP_TEST_MODE,
             "template<> static double BOKinds::st<double>(double t)");
 
   // No viable candidate.
-  EXPECT_FALSE(Cpp::BestOverloadFunctionMatch({SubDecls[2]}, {}, {KindsTy.data},
-                                              ambiguous_candidates));
+  EXPECT_FALSE(MEASURE_N(BestOverloadFunctionMatch,
+                         "E BestOverloadFunctionMatch(no viable)",
+                         50)(std::vector<Cpp::FuncRef>{SubDecls[2]},
+                             std::vector<Cpp::TemplateArgInfo>{},
+                             std::vector<Cpp::TemplateArgInfo>{KindsTy.data},
+                             bench::out(ambiguous_candidates)));
   EXPECT_TRUE(ambiguous_candidates.empty());
+  EXPECT_FALSE(MEASURE(BestOverloadFunctionMatch,
+                       "E BestOverloadFunctionMatch(empty)")(
+      std::vector<Cpp::FuncRef>{}, std::vector<Cpp::TemplateArgInfo>{},
+      std::vector<Cpp::TemplateArgInfo>{}, bench::out(ambiguous_candidates)));
 
   // A method is not viable on an object that is not a class.
   std::vector<Cpp::FuncRef> methods = {SubDecls[4], SubDecls[6]};
@@ -3536,7 +3636,7 @@ TYPED_TEST(CPPINTEROP_TEST_MODE,
   EXPECT_EQ(Match({SubDecls[5]}, {}), "int BOKinds::get()");
 }
 
-TYPED_TEST(CPPINTEROP_TEST_MODE, FunctionReflection_IsPublicMethod) {
+MEASURED_TYPED_TEST(CPPINTEROP_TEST_MODE, FunctionReflection_IsPublicMethod) {
   std::vector<Decl *> Decls, SubDecls;
   std::string code = R"(
     class C {
@@ -3555,7 +3655,7 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, FunctionReflection_IsPublicMethod) {
   GetAllTopLevelDecls(code, Decls);
   GetAllSubDecls(Decls[0], SubDecls);
 
-  EXPECT_TRUE(Cpp::IsPublicMethod(SubDecls[2]));
+  EXPECT_TRUE(MEASURE(IsPublicMethod)(SubDecls[2]));
   EXPECT_TRUE(Cpp::IsPublicMethod(SubDecls[3]));
   EXPECT_TRUE(Cpp::IsPublicMethod(SubDecls[4]));
   EXPECT_FALSE(Cpp::IsPublicMethod(SubDecls[6]));
@@ -3563,7 +3663,8 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, FunctionReflection_IsPublicMethod) {
   EXPECT_FALSE(Cpp::IsPublicMethod(SubDecls[9]));
 }
 
-TYPED_TEST(CPPINTEROP_TEST_MODE, FunctionReflection_IsProtectedMethod) {
+MEASURED_TYPED_TEST(CPPINTEROP_TEST_MODE,
+                    FunctionReflection_IsProtectedMethod) {
   std::vector<Decl *> Decls, SubDecls;
   std::string code = R"(
     class C {
@@ -3585,10 +3686,10 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, FunctionReflection_IsProtectedMethod) {
   EXPECT_FALSE(Cpp::IsProtectedMethod(SubDecls[3]));
   EXPECT_FALSE(Cpp::IsProtectedMethod(SubDecls[4]));
   EXPECT_FALSE(Cpp::IsProtectedMethod(SubDecls[6]));
-  EXPECT_TRUE(Cpp::IsProtectedMethod(SubDecls[8]));
+  EXPECT_TRUE(MEASURE(IsProtectedMethod)(SubDecls[8]));
 }
 
-TYPED_TEST(CPPINTEROP_TEST_MODE, FunctionReflection_IsPrivateMethod) {
+MEASURED_TYPED_TEST(CPPINTEROP_TEST_MODE, FunctionReflection_IsPrivateMethod) {
   std::vector<Decl *> Decls, SubDecls;
   std::string code = R"(
     class C {
@@ -3609,11 +3710,11 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, FunctionReflection_IsPrivateMethod) {
   EXPECT_FALSE(Cpp::IsPrivateMethod(SubDecls[2]));
   EXPECT_FALSE(Cpp::IsPrivateMethod(SubDecls[3]));
   EXPECT_FALSE(Cpp::IsPrivateMethod(SubDecls[4]));
-  EXPECT_TRUE(Cpp::IsPrivateMethod(SubDecls[6]));
+  EXPECT_TRUE(MEASURE(IsPrivateMethod)(SubDecls[6]));
   EXPECT_FALSE(Cpp::IsPrivateMethod(SubDecls[8]));
 }
 
-TYPED_TEST(CPPINTEROP_TEST_MODE, FunctionReflection_IsConstructor) {
+MEASURED_TYPED_TEST(CPPINTEROP_TEST_MODE, FunctionReflection_IsConstructor) {
   std::vector<Decl *> Decls, SubDecls;
   std::string code = R"(
     class C {
@@ -3631,7 +3732,7 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, FunctionReflection_IsConstructor) {
   GetAllTopLevelDecls(code, Decls);
   GetAllSubDecls(Decls[0], SubDecls);
 
-  EXPECT_TRUE(Cpp::IsConstructor(SubDecls[2]));
+  EXPECT_TRUE(MEASURE(IsConstructor)(SubDecls[2]));
   EXPECT_FALSE(Cpp::IsConstructor(SubDecls[3]));
   EXPECT_FALSE(Cpp::IsConstructor(SubDecls[4]));
   EXPECT_FALSE(Cpp::IsConstructor(SubDecls[6]));
@@ -3660,7 +3761,7 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, FunctionReflection_IsConstructor) {
   EXPECT_EQ(templCtorCount, 1);
 }
 
-TYPED_TEST(CPPINTEROP_TEST_MODE, FunctionReflection_IsDestructor) {
+MEASURED_TYPED_TEST(CPPINTEROP_TEST_MODE, FunctionReflection_IsDestructor) {
   std::vector<Decl *> Decls, SubDecls;
   std::string code = R"(
     class C {
@@ -3680,12 +3781,12 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, FunctionReflection_IsDestructor) {
 
   EXPECT_FALSE(Cpp::IsDestructor(SubDecls[2]));
   EXPECT_FALSE(Cpp::IsDestructor(SubDecls[3]));
-  EXPECT_TRUE(Cpp::IsDestructor(SubDecls[4]));
+  EXPECT_TRUE(MEASURE(IsDestructor)(SubDecls[4]));
   EXPECT_FALSE(Cpp::IsDestructor(SubDecls[6]));
   EXPECT_FALSE(Cpp::IsDestructor(SubDecls[8]));
 }
 
-TYPED_TEST(CPPINTEROP_TEST_MODE, FunctionReflection_IsStaticMethod) {
+MEASURED_TYPED_TEST(CPPINTEROP_TEST_MODE, FunctionReflection_IsStaticMethod) {
   std::vector<Decl *> Decls, SubDecls;
   std::string code = R"(
     class C {
@@ -3703,7 +3804,7 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, FunctionReflection_IsStaticMethod) {
 
   EXPECT_FALSE(Cpp::IsStaticMethod(Decls[0]));
   EXPECT_FALSE(Cpp::IsStaticMethod(SubDecls[1]));
-  EXPECT_TRUE(Cpp::IsStaticMethod(SubDecls[2]));
+  EXPECT_TRUE(MEASURE(IsStaticMethod)(SubDecls[2]));
   EXPECT_TRUE(Cpp::IsStaticMethod(SubDecls[3]));
   EXPECT_FALSE(Cpp::IsStaticMethod(SubDecls[4]));
 }
@@ -3783,7 +3884,15 @@ TYPED_TEST(CPPINTEROP_TEST_MODE,
 }
 #endif // !CPPINTEROP_USE_CLING
 
-TYPED_TEST(CPPINTEROP_TEST_MODE, FunctionReflection_GetFunctionAddress) {
+// A new function, which no call has compiled or wrapped yet.
+static Cpp::FuncRef FreshFunction(long& Seq) {
+  const std::string Name = "mfc_" + std::to_string(++Seq);
+  Cpp::Declare(("int " + Name + "(int x) { return x; }").c_str());
+  return Cpp::FuncRef{Cpp::GetNamed(Name).data};
+}
+
+HOT_MEASURED_TYPED_TEST(CPPINTEROP_TEST_MODE,
+                        FunctionReflection_GetFunctionAddress) {
 #ifdef _WIN32
   GTEST_SKIP() << "Disabled on Windows. Needs fixing.";
 #endif
@@ -3807,11 +3916,13 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, FunctionReflection_GetFunctionAddress) {
 
   std::string output = testing::internal::GetCapturedStdout();
   std::stringstream address;
-  address << Cpp::GetFunctionAddress(Decls[0]);
+  address << MEASURE_CALL(GetFunctionAddress_fn, Cpp::GetFunctionAddress,
+                          "GetFunctionAddress_fn", 200)(Decls[0]);
   EXPECT_EQ(address.str(), output);
 
-  EXPECT_FALSE(
-      Cpp::GetFunctionAddress(Cpp::FuncRef{Cpp::GetGlobalScope().data}));
+  EXPECT_FALSE(MEASURE_CALL(GetFunctionAddress_fn, Cpp::GetFunctionAddress,
+                            "E GetFunctionAddress_fn(not a function)",
+                            200)(Cpp::FuncRef{Cpp::GetGlobalScope().data}));
 
   Interp->declare(R"(
     template <typename T>
@@ -3829,9 +3940,27 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, FunctionReflection_GetFunctionAddress) {
   EXPECT_TRUE(add1_double);
 
   EXPECT_TRUE(Cpp::GetFunctionAddress(Cpp::FuncRef{add1_double.data}));
+
+  EXPECT_NE(MEASURE_CALL(GetFunctionAddress_str, Cpp::GetFunctionAddress,
+                         "GetFunctionAddress_str", 200)("_Z2f1i"),
+            nullptr);
+  EXPECT_EQ(MEASURE_CALL(GetFunctionAddress_str, Cpp::GetFunctionAddress,
+                         "E GetFunctionAddress_str(miss)",
+                         20)("_Z9no_such_fni"),
+            nullptr);
+  long Seq = 0;
+  Cpp::FuncRef F;
+  CPPINTEROP_MEASURE(GetFunctionAddress_fn, "GetFunctionAddress_fn(first)",
+                     10) {
+    measured.pause();
+    F = FreshFunction(Seq);
+    measured.resume();
+    bench::got(Cpp::GetFunctionAddress(F) != nullptr);
+  }
+  EXPECT_TRUE(bench::gotSet());
 }
 
-TYPED_TEST(CPPINTEROP_TEST_MODE, FunctionReflection_IsVirtualMethod) {
+MEASURED_TYPED_TEST(CPPINTEROP_TEST_MODE, FunctionReflection_IsVirtualMethod) {
   std::vector<Decl*> Decls, SubDecls;
   std::string code = R"(
     class A {
@@ -3845,13 +3974,14 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, FunctionReflection_IsVirtualMethod) {
   GetAllSubDecls(Decls[0], SubDecls);
 
   EXPECT_EQ(Cpp::GetName(SubDecls[2]), "x");
-  EXPECT_TRUE(Cpp::IsVirtualMethod(SubDecls[2]));
+  EXPECT_TRUE(MEASURE(IsVirtualMethod)(SubDecls[2]));
   EXPECT_EQ(Cpp::GetName(SubDecls[3]), "y");
   EXPECT_FALSE(Cpp::IsVirtualMethod(SubDecls[3])); // y()
   EXPECT_FALSE(Cpp::IsVirtualMethod(Decls[0]));
 }
 
-TYPED_TEST(CPPINTEROP_TEST_MODE, FunctionReflection_JitCallAdvanced) {
+HOT_MEASURED_TYPED_TEST(CPPINTEROP_TEST_MODE,
+                        FunctionReflection_JitCallAdvanced) {
   if (TypeParam::isOutOfProcess)
     GTEST_SKIP() << "Test fails for OOP JIT builds";
 
@@ -3868,17 +3998,40 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, FunctionReflection_JitCallAdvanced) {
   GetAllTopLevelDecls(code, Decls, /*filter_implicitGenerated=*/false,
                       interpreter_args);
 
-  Cpp::JitCall JC = Cpp::MakeFunctionCallable(nullptr);
+  Cpp::JitCall JC =
+      MEASURE(MakeFunctionCallable, "E MakeFunctionCallable(null)")(nullptr);
   EXPECT_TRUE(JC.getKind() == Cpp::JitCall::kUnknown);
 
   auto CtorD = Cpp::GetDefaultConstructor(Decls[0]);
-  auto Ctor = Cpp::MakeFunctionCallable(CtorD);
+  auto Ctor = MEASURE(MakeFunctionCallable)(CtorD);
   EXPECT_TRUE((bool)Ctor) << "Failed to build a wrapper for the ctor";
   void* object = nullptr;
   Ctor.Invoke(&object);
   EXPECT_TRUE(object) << "Failed to call the ctor.";
   // Building a wrapper with a typedef decl must be possible.
   EXPECT_TRUE(Cpp::Destruct(object, Decls[1]));
+
+  Cpp::InterpRef I = Cpp::GetInterpreter();
+  EXPECT_TRUE(MEASURE_CALL(MakeFunctionCallable_interp,
+                           Cpp::MakeFunctionCallable,
+                           "MakeFunctionCallable_interp", 200)(I, CtorD));
+  long Seq = 0;
+  Cpp::FuncRef F;
+  CPPINTEROP_MEASURE(MakeFunctionCallable, "MakeFunctionCallable(first)", 10) {
+    measured.pause();
+    F = FreshFunction(Seq);
+    measured.resume();
+    bench::got(Cpp::MakeFunctionCallable(F).isValid());
+  }
+  EXPECT_TRUE(bench::gotSet());
+  CPPINTEROP_MEASURE(MakeFunctionCallable_interp,
+                     "MakeFunctionCallable_interp(first)", 10) {
+    measured.pause();
+    F = FreshFunction(Seq);
+    measured.resume();
+    bench::got(Cpp::MakeFunctionCallable(I, F).isValid());
+  }
+  EXPECT_TRUE(bench::gotSet());
 }
 
 // The functions that no wrapper is made for, and what is reported for each.
@@ -4137,7 +4290,8 @@ instantiation_in_host<int>();
 template int instantiation_in_host<int>();
 #endif
 
-TYPED_TEST(CPPINTEROP_TEST_MODE, FunctionReflection_GetFunctionCallWrapper) {
+MEASURED_TYPED_TEST(CPPINTEROP_TEST_MODE,
+                    FunctionReflection_GetFunctionCallWrapper) {
 #ifdef __EMSCRIPTEN__
   GTEST_SKIP() << "Test fails for Emscipten builds";
 #endif
@@ -4683,7 +4837,7 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, FunctionReflection_GetFunctionCallWrapper) {
   auto get_fn_callable = Cpp::MakeFunctionCallable(Cpp::FuncRef{get_fn.data});
   EXPECT_EQ(get_fn_callable.getKind(), Cpp::JitCall::kGenericCall);
 
-  EXPECT_TRUE(Cpp::IsLambdaClass(
+  EXPECT_TRUE(MEASURE(IsLambdaClass)(
       Cpp::GetFunctionReturnType(Cpp::FuncRef{get_fn.data})));
   EXPECT_FALSE(
       Cpp::IsLambdaClass(Cpp::GetFunctionReturnType(Cpp::FuncRef{bar.data})));
@@ -4905,7 +5059,7 @@ TYPED_TEST(CPPINTEROP_TEST_MODE,
   EXPECT_EQ(JC.getKind(), Cpp::JitCall::kGenericCall);
 }
 
-TYPED_TEST(CPPINTEROP_TEST_MODE, FunctionReflection_IsConstMethod) {
+MEASURED_TYPED_TEST(CPPINTEROP_TEST_MODE, FunctionReflection_IsConstMethod) {
   std::vector<Decl*> Decls, SubDecls;
   std::string code = R"(
     class C {
@@ -4918,12 +5072,13 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, FunctionReflection_IsConstMethod) {
   GetAllSubDecls(Decls[0], SubDecls);
   Cpp::FuncRef method = nullptr; // Simulate an invalid method pointer
 
-  EXPECT_TRUE(Cpp::IsConstMethod(SubDecls[1]));  // f1
+  EXPECT_TRUE(MEASURE(IsConstMethod)(SubDecls[1])); // f1
   EXPECT_FALSE(Cpp::IsConstMethod(SubDecls[2])); // f2
   EXPECT_FALSE(Cpp::IsConstMethod(method));
 }
 
-TYPED_TEST(CPPINTEROP_TEST_MODE, FunctionReflection_GetFunctionArgName) {
+MEASURED_TYPED_TEST(CPPINTEROP_TEST_MODE,
+                    FunctionReflection_GetFunctionArgName) {
   std::vector<Decl*> Decls;
   std::string code = R"(
     void f1(int i, double d, long l, char ch) {}
@@ -4941,7 +5096,7 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, FunctionReflection_GetFunctionArgName) {
 
   GetAllTopLevelDecls(code, Decls);
   EXPECT_EQ(Cpp::GetFunctionArgName(Decls[0], 0), "i");
-  EXPECT_EQ(Cpp::GetFunctionArgName(Decls[0], 1), "d");
+  EXPECT_EQ(MEASURE(GetFunctionArgName)(Decls[0], 1), "d");
   EXPECT_EQ(Cpp::GetFunctionArgName(Decls[0], 2), "l");
   EXPECT_EQ(Cpp::GetFunctionArgName(Decls[0], 3), "ch");
   EXPECT_EQ(Cpp::GetFunctionArgName(Decls[1], 0), "i");
@@ -4965,7 +5120,8 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, FunctionReflection_GetFunctionArgName) {
 
 // A null function, or a declaration that is not a function, has no
 // parameters and cannot be called.
-TYPED_TEST(CPPINTEROP_TEST_MODE, FunctionReflection_NullOrWrongKindFunction) {
+HOT_MEASURED_TYPED_TEST(CPPINTEROP_TEST_MODE,
+                        FunctionReflection_NullOrWrongKindFunction) {
   TestFixture::CreateInterpreter();
   ASSERT_EQ(Cpp::Declare("int gv = 1; struct S {}; int f(int a = 1);"), 0);
   Cpp::FuncRef f = Cpp::GetNamed("f").data;
@@ -4978,21 +5134,79 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, FunctionReflection_NullOrWrongKindFunction) {
     EXPECT_EQ(Cpp::GetFunctionArgName(F, 0), "");
     EXPECT_EQ(Cpp::GetFunctionArgDefault(F, 0), "");
   }
-  EXPECT_EQ(Cpp::GetOperatorArity(nullptr), Cpp::GetOperatorArity(f));
-  EXPECT_FALSE(Cpp::MakeFunctionCallable(Cpp::InterpRef(nullptr), f));
+  EXPECT_EQ(MEASURE(GetOperatorArity, "E GetOperatorArity(null)")(nullptr),
+            Cpp::GetOperatorArity(f));
+  EXPECT_FALSE(MEASURE_CALL(
+      MakeFunctionCallable_interp, Cpp::MakeFunctionCallable,
+      "E MakeFunctionCallable_interp(null)", 200)(Cpp::InterpRef(nullptr), f));
   std::vector<Cpp::FuncRef> ambiguous;
   EXPECT_EQ(Cpp::BestOverloadFunctionMatch(
                 {nullptr, f}, {}, {Cpp::GetType("int").data}, ambiguous),
             f);
   int obj = 0;
-  EXPECT_FALSE(Cpp::Destruct(nullptr, Cpp::GetNamed("S")));
+  EXPECT_FALSE(
+      MEASURE(Destruct, "E Destruct(null)")(nullptr, Cpp::GetNamed("S")));
   EXPECT_FALSE(Cpp::Destruct(&obj, nullptr));
   Cpp::InterpRef I = Cpp::GetInterpreter();
-  Cpp::UseExternalInterpreter(nullptr);
+  MEASURE(UseExternalInterpreter, "E UseExternalInterpreter(null)")(nullptr);
   EXPECT_EQ(Cpp::GetInterpreter(), I);
+
+  // Measured error cases that the checks above do not make.
+  Cpp::FuncRef Null = nullptr;
+  EXPECT_FALSE(MEASURE(IsVirtualMethod, "E IsVirtualMethod(null)")(Null));
+  EXPECT_EQ(
+      MEASURE(GetOwnershipBehaviour, "E GetOwnershipBehaviour(null)")(Null),
+      Cpp::OwnershipBehaviour::Unknown);
+  EXPECT_EQ(
+      MEASURE(GetDeallocationIndexes, "E GetDeallocationIndexes(null)")(Null),
+      0U);
+  EXPECT_EQ(MEASURE(GetAllocationSizeParamIndex,
+                    "E GetAllocationSizeParamIndex(null)")(Null),
+            -1);
+  EXPECT_EQ(MEASURE(GetAllocType, "E GetAllocType(null)")(Null),
+            Cpp::AllocType::None);
+  EXPECT_EQ(MEASURE(IsAllocator, "E IsAllocator(null)")(Null),
+            Cpp::AllocType::Unknown);
+  std::vector<Cpp::DeallocType> dealloc;
+  EXPECT_FALSE(MEASURE(GetDeallocType,
+                       "E GetDeallocType(null)")(Null, bench::out(dealloc)));
+  EXPECT_FALSE(MEASURE(IsDeallocator,
+                       "E IsDeallocator(null)")(Null, bench::out(dealloc)));
+  EXPECT_EQ(MEASURE(GetFunctionNumArgs, "E GetFunctionNumArgs(null)")(Null),
+            0U);
+  EXPECT_EQ(
+      MEASURE(GetFunctionRequiredArgs, "E GetFunctionRequiredArgs(null)")(Null),
+      0U);
+  EXPECT_EQ(MEASURE(GetFunctionArgName, "E GetFunctionArgName(null)")(Null, 0),
+            "");
+  EXPECT_FALSE(
+      MEASURE(GetFunctionArgType, "E GetFunctionArgType(null)")(Null, 0));
+  EXPECT_EQ(
+      MEASURE(GetFunctionArgDefault, "E GetFunctionArgDefault(null)")(Null, 0),
+      "");
+  EXPECT_FALSE(
+      MEASURE(GetFunctionReturnType, "E GetFunctionReturnType(null)")(Null));
+  EXPECT_EQ(MEASURE(GetFunctionSignature, "E GetFunctionSignature(null)")(Null),
+            "<unknown>");
+  EXPECT_FALSE(MEASURE(IsConstMethod, "E IsConstMethod(null)")(Null));
+  EXPECT_FALSE(
+      MEASURE(IsTemplatedFunction, "E IsTemplatedFunction(null)")(Null));
+  EXPECT_FALSE(MEASURE(IsStaticMethod, "E IsStaticMethod(null)")(Null));
+  EXPECT_FALSE(MEASURE(IsFunctionDeleted, "E IsFunctionDeleted(null)")(Null));
+  EXPECT_FALSE(MEASURE(IsPublicMethod, "E IsPublicMethod(null)")(Null));
+  EXPECT_FALSE(MEASURE(IsProtectedMethod, "E IsProtectedMethod(null)")(Null));
+  EXPECT_FALSE(MEASURE(IsPrivateMethod, "E IsPrivateMethod(null)")(Null));
+  EXPECT_FALSE(MEASURE(IsConstructor, "E IsConstructor(null)")(Null));
+  EXPECT_FALSE(MEASURE(IsDestructor, "E IsDestructor(null)")(Null));
+  EXPECT_FALSE(MEASURE(IsExplicit, "E IsExplicit(null)")(Null));
+  EXPECT_FALSE(MEASURE(IsMethod, "E IsMethod(null)")(Null));
+  EXPECT_FALSE(MEASURE(IsOperator, "E IsOperator(null)")(Null));
+  EXPECT_FALSE(
+      MEASURE(IsConversionOperator, "E IsConversionOperator(null)")(Null));
 }
 
-TYPED_TEST(CPPINTEROP_TEST_MODE, FunctionReflection_GetFunctionArgDefault) {
+MEASURED_TYPED_TEST(CPPINTEROP_TEST_MODE,
+                    FunctionReflection_GetFunctionArgDefault) {
   std::vector<Decl*> Decls;
   std::string code = R"(
     void f1(int i, double d = 4.0, const char *s = "default", char ch = 'c') {}
@@ -5021,7 +5235,7 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, FunctionReflection_GetFunctionArgDefault) {
   GetAllTopLevelDecls(code, Decls);
 
   EXPECT_EQ(Cpp::GetFunctionArgDefault(Decls[0], 0), "");
-  EXPECT_EQ(Cpp::GetFunctionArgDefault(Decls[0], 1), "4.0");
+  EXPECT_EQ(MEASURE(GetFunctionArgDefault)(Decls[0], 1), "4.0");
   EXPECT_EQ(Cpp::GetFunctionArgDefault(Decls[0], 2), "\"default\"");
   EXPECT_EQ(Cpp::GetFunctionArgDefault(Decls[0], 3), "\'c\'");
   EXPECT_EQ(Cpp::GetFunctionArgDefault(Decls[1], 0), "0.0");
@@ -5328,7 +5542,7 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, FunctionReflection_ConstructClassScopeNew) {
 }
 
 // Test zero initialization of PODs and default initialization cases
-TYPED_TEST(CPPINTEROP_TEST_MODE, FunctionReflection_ConstructPOD) {
+MEASURED_TYPED_TEST(CPPINTEROP_TEST_MODE, FunctionReflection_ConstructPOD) {
 #ifdef _WIN32
   GTEST_SKIP() << "Disabled on Windows. Needs fixing.";
 #endif
@@ -5365,6 +5579,65 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, FunctionReflection_ConstructPOD) {
       reinterpret_cast<char*>(object.data) + sizeof(int));
   EXPECT_EQ(*fDouble, 0.0);
   Cpp::Destruct(object, scope, /*withFree=*/true, /*count=*/0);
+
+  Cpp::DeclRef Pod = Cpp::GetNamed("SomePOD_B", ns);
+  CPPINTEROP_MEASURE_SCENARIO(Generation, "Construct+Destruct", 200) {
+    Cpp::ObjectRef O = Cpp::Construct(Pod);
+    bench::got(Cpp::Destruct(O, Pod));
+  }
+  EXPECT_TRUE(bench::gotSet());
+  Cpp::ObjectRef Obj{nullptr};
+  CPPINTEROP_MEASURE(Construct, "Construct", 100) {
+    Obj = Cpp::Construct(Pod);
+    // Set or not: the address of each new object may differ.
+    bench::got(static_cast<bool>(Obj));
+    measured.pause();
+    Cpp::Destruct(Obj, Pod);
+    measured.resume();
+  }
+  EXPECT_TRUE(bench::gotSet());
+  alignas(16) static char Arena[64];
+  EXPECT_TRUE(
+      MEASURE(Construct, "Construct(arena)")(Pod, static_cast<void*>(Arena)));
+  EXPECT_FALSE(MEASURE(Construct, "E Construct(null)")(Cpp::DeclRef{}));
+  Interp->declare("struct Abs { virtual void f() = 0; };");
+  EXPECT_FALSE(
+      MEASURE_N(Construct, "E Construct(abstract)", 10)(Cpp::GetNamed("Abs")));
+  CPPINTEROP_MEASURE(Destruct, "Destruct", 100) {
+    measured.pause();
+    Obj = Cpp::Construct(Pod);
+    measured.resume();
+    bench::got(Cpp::Destruct(Obj, Pod));
+  }
+  EXPECT_TRUE(bench::gotSet());
+  CPPINTEROP_MEASURE(Allocate, "Allocate", 100) {
+    Obj = Cpp::Allocate(Pod);
+    bench::got(static_cast<bool>(Obj));
+    measured.pause();
+    Cpp::Deallocate(Pod, Obj);
+    measured.resume();
+  }
+  EXPECT_TRUE(bench::gotSet());
+  // A null scope's size is 0: an object of 0 bytes, freed outside the
+  // region.
+  CPPINTEROP_MEASURE(Allocate, "E Allocate(null)", 200) {
+    Obj = Cpp::Allocate(Cpp::DeclRef{});
+    bench::got(static_cast<bool>(Obj));
+    measured.pause();
+    Cpp::Deallocate(Cpp::DeclRef{}, Obj);
+    measured.resume();
+  }
+  EXPECT_TRUE(bench::gotSet());
+  CPPINTEROP_MEASURE_SCENARIO(Generation, "Allocate+Deallocate", 200) {
+    Cpp::ObjectRef O = Cpp::Allocate(Pod);
+    Cpp::Deallocate(Pod, O);
+  }
+  CPPINTEROP_MEASURE(Deallocate, "Deallocate", 100) {
+    measured.pause();
+    Obj = Cpp::Allocate(Pod);
+    measured.resume();
+    Cpp::Deallocate(Pod, Obj);
+  }
 }
 
 // Test nested constructor calls
@@ -5686,7 +5959,7 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, FunctionReflection_FailingTest1) {
   EXPECT_FALSE(Cpp::Declare("int y = x;"));
 }
 
-TYPED_TEST(CPPINTEROP_TEST_MODE, FunctionReflection_IsExplicit) {
+MEASURED_TYPED_TEST(CPPINTEROP_TEST_MODE, FunctionReflection_IsExplicit) {
   std::vector<Decl*> Decls;
   std::vector<Decl*> SubDecls;
   std::string code = R"(
@@ -5711,7 +5984,7 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, FunctionReflection_IsExplicit) {
 
   // constructors
   EXPECT_FALSE(Cpp::IsExplicit(SubDecls[2])); // C()
-  EXPECT_TRUE(Cpp::IsExplicit(SubDecls[3]));  // explicit C(int)
+  EXPECT_TRUE(MEASURE(IsExplicit)(SubDecls[3])); // explicit C(int)
   EXPECT_FALSE(Cpp::IsExplicit(SubDecls[4])); // C(const C&) copy ctor
   EXPECT_TRUE(Cpp::IsExplicit(SubDecls[5]));  // explicit C(C&&) move ctor
 
@@ -5821,7 +6094,7 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, FunctionReflection_IsExplicitDeductionGuide) {
             "Wrapper<T *>");
 }
 
-TYPED_TEST(CPPINTEROP_TEST_MODE, FunctionReflection_IsOperator) {
+MEASURED_TYPED_TEST(CPPINTEROP_TEST_MODE, FunctionReflection_IsOperator) {
   std::vector<Decl*> Decls, BaseDecls, DerivedDecls;
   std::string code = R"(
     struct OpBase {
@@ -5846,7 +6119,8 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, FunctionReflection_IsOperator) {
   ASSERT_EQ(BaseDecls.size(), 3U);
   GetAllSubDecls(Decls[1], DerivedDecls);
 
-  EXPECT_TRUE(Cpp::IsOperator(BaseDecls[0]));  // operator+=
+  EXPECT_TRUE(MEASURE(IsOperator)(BaseDecls[0])); // operator+=
+  EXPECT_EQ(MEASURE(GetOperatorArity)(BaseDecls[0]), Cpp::kBinary);
   EXPECT_FALSE(Cpp::IsOperator(BaseDecls[1])); // operator int
   EXPECT_FALSE(Cpp::IsOperator(BaseDecls[2])); // method
 
@@ -5866,7 +6140,8 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, FunctionReflection_IsOperator) {
   EXPECT_FALSE(Cpp::IsOperator(nullptr));
 }
 
-TYPED_TEST(CPPINTEROP_TEST_MODE, FunctionReflection_IsConversionOperator) {
+MEASURED_TYPED_TEST(CPPINTEROP_TEST_MODE,
+                    FunctionReflection_IsConversionOperator) {
   std::vector<Decl*> Decls, BaseDecls, DerivedDecls;
   std::string code = R"(
     struct ConvBase {
@@ -5888,7 +6163,7 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, FunctionReflection_IsConversionOperator) {
   ASSERT_EQ(BaseDecls.size(), 5U);
   GetAllSubDecls(Decls[1], DerivedDecls);
 
-  EXPECT_TRUE(Cpp::IsConversionOperator(BaseDecls[0]));  // operator int
+  EXPECT_TRUE(MEASURE(IsConversionOperator)(BaseDecls[0])); // operator int
   EXPECT_TRUE(Cpp::IsConversionOperator(BaseDecls[1]));  // operator bool
   EXPECT_TRUE(Cpp::IsConversionOperator(BaseDecls[2]));  // operator T*
   EXPECT_FALSE(Cpp::IsConversionOperator(BaseDecls[3])); // operator!

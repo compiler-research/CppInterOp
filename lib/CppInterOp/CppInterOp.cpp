@@ -1852,6 +1852,12 @@ static void GetClassDecls(ConstDeclRef DRef, std::vector<HandleType>& methods) {
       }
       if (CXXCD->isDeleted())
         continue;
+      // The derived class declares its own default constructor whenever it
+      // inherits one, and inherited copy and move constructors are never
+      // candidates ([over.match.funcs]). Base(int = 0) and Base(...) stay.
+      if ((CXXCD->getNumParams() == 0 && !CXXCD->isVariadic()) ||
+          CXXCD->isCopyOrMoveConstructor())
+        continue;
 
       // Result is appended to the decls, i.e. CXXRD, iterator
       // non-shadowed decl will be push_back later
@@ -6150,21 +6156,6 @@ InterpRef CreateInterpreter(const std::vector<const char*>& Args /*={}*/,
     return INTEROP_RETURN(nullptr);
   auto* I = Interp.release();
 #endif
-
-  // Honor -mllvm.
-  //
-  // FIXME: Remove this, one day.
-  // This should happen AFTER plugins have been loaded!
-  const CompilerInstance* Clang = I->getCI();
-  if (!Clang->getFrontendOpts().LLVMArgs.empty()) {
-    unsigned NumArgs = Clang->getFrontendOpts().LLVMArgs.size();
-    auto Args = std::make_unique<const char*[]>(NumArgs + 2);
-    Args[0] = "clang (LLVM option parsing)";
-    for (unsigned i = 0; i != NumArgs; ++i)
-      Args[i + 1] = Clang->getFrontendOpts().LLVMArgs[i].c_str();
-    Args[NumArgs + 1] = nullptr;
-    llvm::cl::ParseCommandLineOptions(NumArgs + 1, Args.get());
-  }
 
   if (!T.isWasm())
     AddLibrarySearchPaths(ResourceDir, I);

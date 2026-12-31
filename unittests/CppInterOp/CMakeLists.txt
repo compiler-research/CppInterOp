@@ -163,6 +163,79 @@ endif()
 add_subdirectory(TestSharedLib)
 add_dependencies(DynamicLibraryManagerTests TestSharedLib)
 
+# The measured regions of the *Test.cpp files (BenchSupport.h,
+# benchmarks/README.md), which `CppInterOpTests --bench` measures. Only
+# Linux measures them: ci-workflows' benchmark-measure preloads the
+# bench_region_begin/end hooks that BenchMain.cpp declares weak on ELF.
+# macOS builds and runs them unmeasured. Elsewhere a region runs its call
+# once, as an ordinary test:
+# - Windows: BenchSupport.h and BenchMain.cpp use GNU attributes and
+#   pragmas and POSIX setenv, which MSVC lacks;
+# - Emscripten: its tests have their own main() (main.cpp), and its
+#   cppinterop-tblgen is a .js file that runs under Node;
+# - in-tree builds: only the standalone benchmarks preset builds them, so
+#   an embedding build (LLVM, ROOT) gets no extra generated header and no
+#   bench-watch.json in its top build directory.
+if(CPPINTEROP_BUILT_STANDALONE AND NOT EMSCRIPTEN AND UNIX)
+  set(_td_dir ${CppInterOp_SOURCE_DIR}/lib/CppInterOp)
+  # As lib/CppInterOp's .inc files, less Emscripten's.
+  if(CPPINTEROP_TABLEGEN_EXE)
+    set(_tblgen ${CPPINTEROP_TABLEGEN_EXE})
+    set(_tblgen_deps)
+  else()
+    set(_tblgen $<TARGET_FILE:cppinterop-tblgen>)
+    set(_tblgen_deps cppinterop-tblgen)
+  endif()
+  add_custom_command(
+    OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/CppInterOpBench.inc
+    COMMAND ${_tblgen} -I${_td_dir} -gen-cppinterop-bench
+      ${_td_dir}/CppInterOp.td -o ${CMAKE_CURRENT_BINARY_DIR}/CppInterOpBench.inc
+    DEPENDS ${_tblgen_deps} ${_td_dir}/CppInterOp.td ${_td_dir}/CppInterOpAPI.td
+    COMMENT "Generating CppInterOpBench.inc...")
+  # Also for tools that read the sources without building them
+  # (clang-tidy-review).
+  add_custom_target(CppInterOpBenchInc
+    DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/CppInterOpBench.inc)
+  # BenchMain.cpp's main() takes the place of gtest_main's.
+  target_sources(CppInterOpTests PRIVATE BenchMain.cpp)
+  target_include_directories(CppInterOpTests PRIVATE
+    ${CMAKE_CURRENT_BINARY_DIR})
+  target_compile_definitions(CppInterOpTests PRIVATE CPPINTEROP_MEASURED
+    "CPPINTEROP_BENCH_LIBDIR=\"$<TARGET_FILE_DIR:TestSharedLib>\"")
+  add_dependencies(CppInterOpTests CppInterOpBenchInc TestSharedLib)
+  # bench-watch.json, the hot functions and every row's class, for the
+  # benchmarks preset's build (CMakePresets.json). The run's diagnostics,
+  # of the error cases, go to bench-watch.log.
+  add_custom_command(
+    OUTPUT ${CMAKE_BINARY_DIR}/bench-watch.json
+    COMMAND CppInterOpTests --bench --list-watch
+      > ${CMAKE_BINARY_DIR}/bench-watch.json
+      2> ${CMAKE_BINARY_DIR}/bench-watch.log
+    DEPENDS CppInterOpTests
+    COMMENT "Generating bench-watch.json..."
+    VERBATIM)
+  add_custom_target(cppinterop-bench-watch
+    DEPENDS ${CMAKE_BINARY_DIR}/bench-watch.json)
+  # BENCH_FILTER runs the tests it names alone, which bench-watch.json's
+  # "tests" lists with their rows; BENCH_LAYOUT changes nothing else.
+  set(_doxygen_null CppInterOpTest/InProcessJIT.CommentReflection_DoxygenNullPtr)
+  add_test(NAME cppinterop-BenchFilter
+    COMMAND CppInterOpTests --bench --list-watch)
+  set_tests_properties(cppinterop-BenchFilter PROPERTIES
+    ENVIRONMENT "BENCH_FILTER=${_doxygen_null}:NoSuch.Test;BENCH_LAYOUT=3"
+    PASS_REGULAR_EXPRESSION
+      "\"tests\": {\n  \"${_doxygen_null}\": \\[\"E GetDoxygenComment\\(null\\)\"\\]}}"
+    FAIL_REGULAR_EXPRESSION "\"GetDoxygenComment\"")
+  add_test(NAME cppinterop-BenchFilterNone
+    COMMAND CppInterOpTests --bench --list)
+  set_tests_properties(cppinterop-BenchFilterNone PROPERTIES
+    ENVIRONMENT BENCH_FILTER=NoSuch.Test
+    PASS_REGULAR_EXPRESSION "BENCH_FILTER names no test")
+else()
+  # No regions to list: the benchmarks preset builds the tests alone.
+  add_custom_target(cppinterop-bench-watch)
+endif()
+
 # The shared library carries CppInterOp's version in its SONAME, so that a
 # client built against another release does not load it.
 if(BUILD_SHARED_LIBS AND CPPINTEROP_SHARED_LIBRARY_VERSIONING AND UNIX

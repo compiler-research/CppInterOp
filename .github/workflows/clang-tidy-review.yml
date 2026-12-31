@@ -28,15 +28,16 @@ jobs:
           fetch-depth: 0     # the merge base with the base branch
           persist-credentials: false
 
-      - uses: compiler-research/ci-workflows/actions/setup-clang-tidy@716b12e591fa74aa9fd59674bd486e214bbde6fc
+      - uses: compiler-research/ci-workflows/actions/setup-clang-tidy@main
         with:
           version: '22'
           os: ubuntu-24.04
           cmake-args: -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=ON
           # The headers the sources include that the build makes: the
-          # tablegen'd API and those of googletest and Google Benchmark.
-          build-targets: CppInterOpTableGen googletest googlebenchmark
-          # The recipes of the same ci-workflows commit.
-          ref: 716b12e591fa74aa9fd59674bd486e214bbde6fc
+          # tablegen'd API and the measured tests' view of it, and those of
+          # googletest and Google Benchmark.
+          build-targets: >-
+            CppInterOpTableGen CppInterOpBenchInc googletest
+            googlebenchmark
 
-      - uses: compiler-research/ci-workflows/actions/clang-tidy-review@716b12e591fa74aa9fd59674bd486e214bbde6fc
+      - uses: compiler-research/ci-workflows/actions/clang-tidy-review@main

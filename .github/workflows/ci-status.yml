@@ -3,16 +3,19 @@ name: CI status
 # One comment on each pull request about how its CI ran: what changed since
 # the push before (with a rebase left out), the cppjit branch it is built
 # with, where its macOS jobs ran, Codecov's results, whether ci-workflows
-# was rebuilding its caches, and which jobs waited for a self-hosted
-# runner. See
+# was rebuilding its caches, which jobs waited for a self-hosted runner,
+# what the change costs (the benchmarks' Perf line), whether the tests
+# observe the change, and whether CI was cancelled or found no runner. See
 # compiler-research/ci-workflows docs/ci-status.md.
 
 on:
   # CI, which runs on every push to a pull request into main: on
   # workflow_run, as GitHub blocks pull_request_target here by default.
+  # Requested: the push's notes; completed: the benchmarks' Perf line,
+  # whether the tests observe the change, and how the run ended.
   workflow_run:
     workflows: [CI]
-    types: [requested]
+    types: [requested, completed]
   # Codecov's checks.
   check_run:
     types: [completed]
@@ -29,13 +32,17 @@ jobs:
     # A newer push to the branch makes the older build's notes moot.
     # Codecov's check runs are never cancelled, each in a group of its own:
     # GitHub files a run on check_run under the default branch's latest
-    # commit, which a cancelled one would show as cancelled.
+    # commit, which a cancelled one would show as cancelled. Nor is a
+    # completed run's, quick, in a group of its own: in the branch's, the
+    # completion of a run a newer push cancelled would cancel that push's.
     concurrency:
       group: >-
-        ci-status-${{ github.event.check_run.id || format('{0}:{1}',
-        github.event.workflow_run.head_repository.full_name,
+        ci-status-${{ github.event.check_run.id ||
+        (github.event.action == 'completed' &&
+        format('run-{0}', github.event.workflow_run.id)) ||
+        format('{0}:{1}', github.event.workflow_run.head_repository.full_name,
         github.event.workflow_run.head_branch) }}
-      cancel-in-progress: ${{ github.event_name == 'workflow_run' }}
+      cancel-in-progress: ${{ github.event.action == 'requested' }}
     # Follows main like the other ci-workflows uses. The job holds a token
     # that can write: a repository that wants to review each change first
     # pins a full SHA here instead.
@@ -46,7 +53,13 @@ jobs:
       contents: read         # the merge bases
       pull-requests: write   # the comment
     with:
-      show: changes,linked,macos,codecov,infra,waiting
+      # perf: the benchmarks job's Perf line; vars.BENCHMARKS_DISABLED
+      # leaves it out.
+      show: >-
+        changes,linked,macos,codecov,infra,waiting,observes,runs${{
+        vars.BENCHMARKS_DISABLED != '1' && ',perf' || '' }}
+      # The finished run's artifacts are read from runs of this file only.
+      run-workflow: .github/workflows/main.yml
       linked-repo: compiler-research/cppjit
       # The repositories whose jobs share our self-hosted runners; the
       # others first, as the job listings are capped.

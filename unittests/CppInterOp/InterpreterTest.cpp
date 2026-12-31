@@ -1,4 +1,5 @@
 
+#include "BenchSupport.h"
 #include "Utils.h"
 
 #include "../../lib/CppInterOp/Compatibility.h"
@@ -6,7 +7,9 @@
 #include "../../lib/CppInterOp/InterpreterInfo.h"
 #include "../../lib/CppInterOp/Unwrap.h"
 
+#include "CppInterOp/Box.h"
 #include "CppInterOp/CppInterOp.h"
+#include "CppInterOp/CppInterOpTypes.h"
 
 #ifdef CPPINTEROP_USE_CLING
 #include "cling/Interpreter/Interpreter.h"
@@ -20,6 +23,7 @@
 #include "clang/Basic/Version.h"
 #include "clang/Frontend/CompilerInstance.h"
 
+#include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SmallString.h"
 #include "llvm/Config/llvm-config.h"
 #include "llvm/Support/BuryPointer.h"
@@ -33,6 +37,7 @@
 #include <array>
 #include <csignal>
 #include <cstdlib>
+#include <string>
 
 #ifndef _WIN32
 #include <sys/resource.h>
@@ -46,14 +51,14 @@
 
 using ::testing::StartsWith;
 
-TYPED_TEST(CPPINTEROP_TEST_MODE, Interpreter_Version) {
-  EXPECT_THAT(Cpp::GetVersion(), StartsWith("CppInterOp version"));
+MEASURED_TYPED_TEST(CPPINTEROP_TEST_MODE, Interpreter_Version) {
+  EXPECT_THAT(MEASURE(GetVersion)(), StartsWith("CppInterOp version"));
 }
 
-TYPED_TEST(CPPINTEROP_TEST_MODE, Interpreter_BuildInfo) {
+MEASURED_TYPED_TEST(CPPINTEROP_TEST_MODE, Interpreter_BuildInfo) {
   // Pin the headline labels so a future template edit cannot silently
   // drop a field.
-  std::string Info = Cpp::GetBuildInfo();
+  std::string Info = MEASURE(GetBuildInfo)();
   EXPECT_THAT(Info, ::testing::HasSubstr("build type:"));
   EXPECT_THAT(Info, ::testing::HasSubstr("compiler:"));
   EXPECT_THAT(Info, ::testing::HasSubstr("llvm:"));
@@ -88,7 +93,7 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, Interpreter_DebugFlag) {
   EXPECT_STREQ(cerrs.c_str(), "");
 }
 
-TYPED_TEST(CPPINTEROP_TEST_MODE, Interpreter_Evaluate) {
+MEASURED_TYPED_TEST(CPPINTEROP_TEST_MODE, Interpreter_Evaluate) {
 #ifdef __EMSCRIPTEN__
   GTEST_SKIP() << "Test fails for Emscipten builds";
 #endif
@@ -102,11 +107,15 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, Interpreter_Evaluate) {
   // Due to a deficiency in the clang-repl implementation to get the value we
   // always must omit the ;
   TestFixture::CreateInterpreter();
-  EXPECT_EQ(Cpp::Evaluate("__cplusplus").unbox<long>(), 201402L);
+  EXPECT_EQ(
+      MEASURE_N(Evaluate, "Evaluate", 10)("__cplusplus").template unbox<long>(),
+      201402L);
 
   // K_Unspecified is the "no usable value" sentinel (parse error or
   // no-Value-after-success). Replaces the old IsValueInvalid out-param.
-  EXPECT_EQ(Cpp::Evaluate("#error").getKind(), Cpp::Box::K_Unspecified);
+  EXPECT_EQ(
+      MEASURE_N(Evaluate, "E Evaluate(compile error)", 10)("#error").getKind(),
+      Cpp::Box::K_Unspecified);
   // for llvm < 19 this tests different overloads of
   // __clang_Interpreter_SetValueNoAlloc
   EXPECT_EQ(Cpp::Evaluate("int i = 11; ++i").unbox<int>(), 12);
@@ -303,22 +312,30 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, Interpreter_Evaluate_NonValueStatement) {
             Cpp::Box::K_Unspecified);
 }
 
-TYPED_TEST(CPPINTEROP_TEST_MODE, Interpreter_DeleteInterpreter) {
+MEASURED_TYPED_TEST(CPPINTEROP_TEST_MODE, Interpreter_DeleteInterpreter) {
   auto I1 = TestFixture::CreateInterpreter();
   auto I2 = TestFixture::CreateInterpreter();
   auto I3 = TestFixture::CreateInterpreter();
   EXPECT_TRUE(I1 && I2 && I3) << "Failed to create interpreters";
 
-  EXPECT_EQ(I3, Cpp::GetInterpreter()) << "I3 is not active";
+  EXPECT_EQ(I3, MEASURE(GetInterpreter)()) << "I3 is not active";
 
   EXPECT_TRUE(Cpp::DeleteInterpreter(/*I=*/nullptr));
   EXPECT_EQ(I2, Cpp::GetInterpreter());
 
   Cpp::InterpRef I4{reinterpret_cast<void*>(static_cast<std::uintptr_t>(~0U))};
-  EXPECT_FALSE(Cpp::DeleteInterpreter(I4));
+  EXPECT_FALSE(
+      MEASURE(DeleteInterpreter, "E DeleteInterpreter(untracked)")(I4));
 
   EXPECT_TRUE(Cpp::DeleteInterpreter(I1));
   EXPECT_EQ(I2, Cpp::GetInterpreter()) << "I2 is not active";
+  CPPINTEROP_MEASURE(DeleteInterpreter, "DeleteInterpreter", 3) {
+    measured.pause();
+    Cpp::InterpRef I = Cpp::CreateInterpreter({"-std=c++17"});
+    measured.resume();
+    bench::got(Cpp::DeleteInterpreter(I));
+  }
+  EXPECT_TRUE(bench::gotSet());
 }
 
 // With no free descriptor, the out-of-process redirection files cannot be
@@ -411,13 +428,14 @@ TYPED_TEST(CPPINTEROP_TEST_MODE,
 #endif
 }
 
-TYPED_TEST(CPPINTEROP_TEST_MODE, Interpreter_ActivateInterpreter) {
+MEASURED_TYPED_TEST(CPPINTEROP_TEST_MODE, Interpreter_ActivateInterpreter) {
 #ifdef EMSCRIPTEN_STATIC_LIBRARY
   GTEST_SKIP() << "Test fails for Emscipten static library build";
 #endif
   if (TypeParam::isOutOfProcess)
     GTEST_SKIP() << "Test fails for OOP JIT builds";
-  EXPECT_FALSE(Cpp::ActivateInterpreter(nullptr));
+  EXPECT_FALSE(
+      MEASURE(ActivateInterpreter, "E ActivateInterpreter(null)")(nullptr));
   auto Cpp14 = TestFixture::CreateInterpreter({"-std=c++14"});
   auto Cpp17 = TestFixture::CreateInterpreter({"-std=c++17"});
   auto Cpp20 = TestFixture::CreateInterpreter({"-std=c++20"});
@@ -430,7 +448,7 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, Interpreter_ActivateInterpreter) {
       reinterpret_cast<void*>(static_cast<std::uintptr_t>(~0U))};
   EXPECT_FALSE(Cpp::ActivateInterpreter(UntrackedI));
 
-  EXPECT_TRUE(Cpp::ActivateInterpreter(Cpp14));
+  EXPECT_TRUE(MEASURE(ActivateInterpreter)(Cpp14));
   EXPECT_EQ(Cpp::Evaluate("__cplusplus").unbox<long>(), 201402L);
 
   Cpp::DeleteInterpreter(Cpp14);
@@ -440,7 +458,7 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, Interpreter_ActivateInterpreter) {
   EXPECT_EQ(Cpp::Evaluate("__cplusplus").unbox<long>(), 201703L);
 }
 
-TYPED_TEST(CPPINTEROP_TEST_MODE, Interpreter_Process) {
+MEASURED_TYPED_TEST(CPPINTEROP_TEST_MODE, Interpreter_Process) {
 #ifdef EMSCRIPTEN_STATIC_LIBRARY
   GTEST_SKIP() << "Test fails for Emscipten static library build";
 #endif
@@ -453,7 +471,18 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, Interpreter_Process) {
   TestFixture::CreateInterpreter(interpreter_args);
   EXPECT_TRUE(Cpp::Process("") == 0);
   EXPECT_TRUE(Cpp::Process("int a = 12;") == 0);
-  EXPECT_FALSE(Cpp::Process("error_here;") == 0);
+  // A new declaration each call, before the errors below.
+  long Seq = 0;
+  std::string Buf;
+  CPPINTEROP_MEASURE(Process, "Process", 10) {
+    measured.pause();
+    Buf = "int proc_" + std::to_string(++Seq) + " = 1;";
+    measured.resume();
+    bench::got(Cpp::Process(Buf.c_str()));
+  }
+  EXPECT_FALSE(bench::gotSet());
+  EXPECT_FALSE(
+      MEASURE_N(Process, "E Process(compile error)", 10)("error_here;") == 0);
   // Linker/JIT error.
   EXPECT_FALSE(Cpp::Process("int f(); int res = f();") == 0);
 #ifndef CPPINTEROP_USE_CLING
@@ -741,7 +770,7 @@ TYPED_TEST(CPPINTEROP_TEST_MODE,
 #endif
 }
 
-TYPED_TEST(CPPINTEROP_TEST_MODE, Interpreter_DeclareSilent) {
+MEASURED_TYPED_TEST(CPPINTEROP_TEST_MODE, Interpreter_DeclareSilent) {
 #if CLANG_VERSION_MAJOR == 22
   GTEST_SKIP() << "clang 22 crashes emitting the invalid top-level statement";
 #endif
@@ -755,9 +784,21 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, Interpreter_DeclareSilent) {
 
   // The interpreter should remain usable after a silent failure.
   EXPECT_EQ(0, Cpp::Declare("int y = 123;", /*silent=*/false));
+
+  // A new declaration each call.
+  long Seq = 0;
+  std::string Buf;
+  CPPINTEROP_MEASURE(Declare, "Declare(silent)", 10) {
+    measured.pause();
+    Buf = "int decls_" + std::to_string(++Seq) + " = 1;";
+    measured.resume();
+    bench::got(Cpp::Declare(Buf.c_str(), /*silent=*/true));
+  }
+  EXPECT_FALSE(bench::gotSet());
 }
 
-TYPED_TEST(CPPINTEROP_TEST_MODE, Interpreter_DeclareReportsParseErrors) {
+MEASURED_TYPED_TEST(CPPINTEROP_TEST_MODE,
+                    Interpreter_DeclareReportsParseErrors) {
 #ifdef _WIN32
   // The non-silent parse-error case emits an `error: expected expression`
   // diagnostic to stderr, which MSBuild's check-cppinterop custom-build
@@ -772,11 +813,23 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, Interpreter_DeclareReportsParseErrors) {
   EXPECT_EQ(0, Cpp::Declare("int z = 7;", /*silent=*/false));
 
   // Parse error -> rc != 0 (Parse-recovered case the trap catches).
-  EXPECT_NE(0, Cpp::Declare("int err = ;", /*silent=*/false));
+  EXPECT_NE(0, MEASURE_N(Declare, "E Declare(compile error)",
+                         10)("int err = ;", /*silent=*/false));
 
   // Warning-only diagnostics must not trip the trap.
   EXPECT_EQ(0, Cpp::Declare("int __attribute__((deprecated)) v = 0;",
                             /*silent=*/false));
+
+  // A new declaration each call.
+  long Seq = 0;
+  std::string Buf;
+  CPPINTEROP_MEASURE(Declare, "Declare", 10) {
+    measured.pause();
+    Buf = "int decl_" + std::to_string(++Seq) + " = 1;";
+    measured.resume();
+    bench::got(Cpp::Declare(Buf.c_str()));
+  }
+  EXPECT_FALSE(bench::gotSet());
 }
 
 TYPED_TEST(CPPINTEROP_TEST_MODE, Interpreter_EmscriptenExceptionHandling) {
@@ -803,7 +856,7 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, Interpreter_EmscriptenExceptionHandling) {
   EXPECT_TRUE(Cpp::Process(tryCatchCode) == 0);
 }
 
-TYPED_TEST(CPPINTEROP_TEST_MODE, Interpreter_CreateInterpreter) {
+MEASURED_TYPED_TEST(CPPINTEROP_TEST_MODE, Interpreter_CreateInterpreter) {
   auto I = TestFixture::CreateInterpreter();
   EXPECT_TRUE(I);
   // Check if the default standard is c++14
@@ -824,6 +877,14 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, Interpreter_CreateInterpreter) {
                "#endif");
   EXPECT_TRUE(Cpp::GetNamed("cpp17"));
   EXPECT_FALSE(Cpp::GetNamed("cppUnknown"));
+  CPPINTEROP_MEASURE(CreateInterpreter, "CreateInterpreter", 3) {
+    Cpp::InterpRef I = Cpp::CreateInterpreter({"-std=c++17"});
+    bench::got(static_cast<bool>(I));
+    measured.pause();
+    Cpp::DeleteInterpreter(I);
+    measured.resume();
+  }
+  EXPECT_TRUE(bench::gotSet());
 }
 
 #ifndef CPPINTEROP_USE_CLING
@@ -859,12 +920,13 @@ TEST(InterpreterTest, OutOfProcessWriteOnlyStdout) {
 #endif
 
 #ifdef LLVM_BINARY_DIR
-TYPED_TEST(CPPINTEROP_TEST_MODE, Interpreter_DetectResourceDir) {
+MEASURED_TYPED_TEST(CPPINTEROP_TEST_MODE, Interpreter_DetectResourceDir) {
 #ifdef __EMSCRIPTEN__
   GTEST_SKIP() << "Not applicable on Emscripten: no host clang to run";
 #endif
 #else
-TYPED_TEST(CPPINTEROP_TEST_MODE, Interpreter_DISABLED_DetectResourceDir) {
+MEASURED_TYPED_TEST(CPPINTEROP_TEST_MODE,
+                    Interpreter_DISABLED_DetectResourceDir) {
 #endif // LLVM_BINARY_DIR
 #ifdef _WIN32
   GTEST_SKIP() << "Disabled on Windows. Needs fixing.";
@@ -879,13 +941,18 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, Interpreter_DISABLED_DetectResourceDir) {
     EXPECT_STREQ(llvm::sys::path::filename(Detected).str().c_str(),
                  CLANG_VERSION_MAJOR_STRING);
   }
+  EXPECT_EQ(MEASURE_N(DetectResourceDir, "E DetectResourceDir(miss)",
+                      3)("/nonexistent/cppinterop-bench-clang"),
+            "");
+  EXPECT_NE(MEASURE(GetResourceDir)(), nullptr);
   llvm::SmallString<256> Clang(LLVM_BINARY_DIR);
   llvm::sys::path::append(Clang, "bin", "clang");
 
   if (!llvm::sys::fs::exists(llvm::Twine(Clang.str().str())))
     GTEST_SKIP() << "Test not run (Clang binary does not exist)";
 
-  std::string DetectedPath = Cpp::DetectResourceDir(Clang.str().str().c_str());
+  std::string DetectedPath = MEASURE_N(DetectResourceDir, "DetectResourceDir",
+                                       3)(Clang.str().str().c_str());
   llvm::SmallString<256> absPath(Cpp::GetResourceDir());
   EXPECT_TRUE(!llvm::sys::fs::make_absolute(absPath));
   llvm::SmallString<256> realPath;
@@ -893,7 +960,8 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, Interpreter_DISABLED_DetectResourceDir) {
   EXPECT_STREQ(DetectedPath.c_str(), realPath.str().str().c_str());
 }
 
-TYPED_TEST(CPPINTEROP_TEST_MODE, Interpreter_DetectSystemCompilerIncludePaths) {
+MEASURED_TYPED_TEST(CPPINTEROP_TEST_MODE,
+                    Interpreter_DetectSystemCompilerIncludePaths) {
 #ifdef __EMSCRIPTEN__
   GTEST_SKIP() << "Not applicable on Emscripten: no host compiler to run";
 #endif
@@ -901,16 +969,18 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, Interpreter_DetectSystemCompilerIncludePaths) {
   GTEST_SKIP() << "Disabled on Windows. Needs fixing.";
 #endif
   std::vector<std::string> includes;
-  Cpp::DetectSystemCompilerIncludePaths(includes);
+  MEASURE_N(DetectSystemCompilerIncludePaths,
+            "DetectSystemCompilerIncludePaths", 3)
+  (bench::out(includes));
   EXPECT_FALSE(includes.empty());
 }
 
-TYPED_TEST(CPPINTEROP_TEST_MODE, Interpreter_IncludePaths) {
+MEASURED_TYPED_TEST(CPPINTEROP_TEST_MODE, Interpreter_IncludePaths) {
   if (TypeParam::isOutOfProcess)
     GTEST_SKIP() << "Test fails for OOP JIT builds";
   TestFixture::CreateInterpreter();
   std::vector<std::string> includes;
-  Cpp::GetIncludePaths(includes);
+  MEASURE(GetIncludePaths)(bench::out(includes));
   EXPECT_FALSE(includes.empty());
 
   size_t len = includes.size();
@@ -930,16 +1000,21 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, Interpreter_IncludePaths) {
   Cpp::GetIncludePaths(includes);
   EXPECT_NE(std::find(includes.begin(), includes.end(), "/non/existent/"),
              std::end(includes));
+  // A path that is there is not added again.
+  MEASURE_N(AddIncludePath, "AddIncludePath(present)", 50)("/non/existent/");
+  includes.clear();
+  Cpp::GetIncludePaths(includes);
+  EXPECT_EQ(llvm::count(includes, "/non/existent/"), 1);
 }
 
-TYPED_TEST(CPPINTEROP_TEST_MODE, Interpreter_CodeCompletion) {
+MEASURED_TYPED_TEST(CPPINTEROP_TEST_MODE, Interpreter_CodeCompletion) {
 #ifdef _WIN32
   GTEST_SKIP() << "Disabled on Windows. Needs fixing.";
 #endif
   TestFixture::CreateInterpreter();
   std::vector<std::string> cc;
   Cpp::Declare("int foo = 12;");
-  Cpp::CodeComplete(cc, "f", 1, 2);
+  MEASURE_N(CodeComplete, "CodeComplete", 5)(bench::out(cc), "f", 1, 2);
   // We check only for 'float' and 'foo', because they
   // must be present in the result. Other hints may appear
   // there, depending on the implementation, but these two
@@ -951,16 +1026,16 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, Interpreter_CodeCompletion) {
   EXPECT_EQ(2U, cnt); // float and foo
 }
 
-TYPED_TEST(CPPINTEROP_TEST_MODE, Interpreter_GetLanguageCpp) {
+MEASURED_TYPED_TEST(CPPINTEROP_TEST_MODE, Interpreter_GetLanguageCpp) {
   // Default interpreter (C++14)
   TestFixture::CreateInterpreter();
-  EXPECT_EQ(Cpp::GetLanguage(nullptr), Cpp::InterpreterLanguage::CPlusPlus);
+  EXPECT_EQ(MEASURE(GetLanguage)(nullptr), Cpp::InterpreterLanguage::CPlusPlus);
 }
 
-TYPED_TEST(CPPINTEROP_TEST_MODE, Interpreter_GetLanguageStandardCpp) {
+MEASURED_TYPED_TEST(CPPINTEROP_TEST_MODE, Interpreter_GetLanguageStandardCpp) {
   // Other C++ standards
   TestFixture::CreateInterpreter({"-std=c++14"});
-  EXPECT_EQ(Cpp::GetLanguageStandard(nullptr),
+  EXPECT_EQ(MEASURE(GetLanguageStandard)(nullptr),
             Cpp::InterpreterLanguageStandard::cxx14);
 
   TestFixture::CreateInterpreter({"-std=c++17"});
@@ -1298,7 +1373,7 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, Interpreter_WrapperCacheIsPerInterpreter) {
                        "not a stale cache from deleted I1";
 }
 
-TYPED_TEST(CPPINTEROP_TEST_MODE, Interpreter_DLMIsPerInterpreter) {
+MEASURED_TYPED_TEST(CPPINTEROP_TEST_MODE, Interpreter_DLMIsPerInterpreter) {
   if (TypeParam::isOutOfProcess)
     GTEST_SKIP() << "Test fails for OOP JIT builds";
 #ifdef _WIN32
@@ -1333,8 +1408,16 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, Interpreter_DLMIsPerInterpreter) {
   ASSERT_TRUE(I1);
   Cpp::ActivateInterpreter(I1);
   Cpp::AddSearchPath(BinDir.str().c_str());
+  // A path that is there is not added again.
+  MEASURE_N(AddSearchPath, "AddSearchPath(present)", 50)(BinDir.str().c_str());
 
-  std::string R1 = Cpp::SearchLibrariesForSymbol(kSym, /*system_search=*/false);
+  std::string R1 =
+      MEASURE_N(SearchLibrariesForSymbol, "SearchLibrariesForSymbol",
+                10)(kSym, /*system_search=*/false);
+  EXPECT_EQ(MEASURE_N(SearchLibrariesForSymbol,
+                      "E SearchLibrariesForSymbol(miss)",
+                      10)("no_such_bench_sym", /*system_search=*/false),
+            "");
   if (R1.empty())
     GTEST_SKIP() << "TestSharedLib not found — cannot test DLM isolation";
 
@@ -1353,24 +1436,65 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, Interpreter_DLMIsPerInterpreter) {
 #endif // !EMSCRIPTEN
 
 // A null string is no code, no name and no path.
-TYPED_TEST(CPPINTEROP_TEST_MODE, Interpreter_NullString) {
+MEASURED_TYPED_TEST(CPPINTEROP_TEST_MODE, Interpreter_NullString) {
   TestFixture::CreateInterpreter();
   int x = 5;
   std::string err;
   std::vector<std::string> Paths;
-  EXPECT_EQ(Cpp::Declare(nullptr), 1);
-  EXPECT_EQ(Cpp::Process(nullptr), 1);
+  EXPECT_EQ(MEASURE(Declare, "E Declare(null)")(nullptr), 1);
+  EXPECT_EQ(MEASURE(Process, "E Process(null)")(nullptr), 1);
   EXPECT_EQ(Cpp::Evaluate(nullptr).getKind(), Cpp::Box::K_Unspecified);
-  EXPECT_EQ(Cpp::DetectResourceDir(nullptr), "");
+  EXPECT_EQ(MEASURE(DetectResourceDir, "E DetectResourceDir(null)")(nullptr),
+            "");
   Cpp::DetectSystemCompilerIncludePaths(Paths, nullptr);
   EXPECT_TRUE(Paths.empty());
   EXPECT_EQ(Cpp::GetFunctionAddress(static_cast<const char*>(nullptr)),
             nullptr);
-  EXPECT_TRUE(Cpp::InsertOrReplaceJitSymbol(nullptr, 0));
+  EXPECT_TRUE(MEASURE(InsertOrReplaceJitSymbol,
+                      "E InsertOrReplaceJitSymbol(null)")(nullptr, 0));
   EXPECT_FALSE(Cpp::InstantiateTemplateFunctionFromString(nullptr));
   EXPECT_FALSE(Cpp::LoadLibrary(nullptr, /*lookup=*/true, &err));
   EXPECT_FALSE(err.empty());
-  EXPECT_EQ(Cpp::ObjToString(nullptr, &x), "");
+  EXPECT_EQ(MEASURE(ObjToString, "E ObjToString(null)")(nullptr, &x), "");
   EXPECT_EQ(Cpp::SearchLibrariesForSymbol(nullptr), "");
   EXPECT_EQ(Cpp::Declare("int after_null = 1;"), 0);
+}
+
+// The calls that no enabled test of CppInterOpTests makes: the debug output's
+// (Interpreter_DebugFlag is disabled), and a library's load and unload
+// (DynamicLibraryManagerTests is another binary).
+MEASURED_TYPED_TEST(CPPINTEROP_TEST_MODE, Interpreter_MeasuredCalls) {
+  if (TypeParam::isOutOfProcess)
+    GTEST_SKIP() << "the regions are measured in-process";
+  TestFixture::CreateInterpreter({"-std=c++17"});
+  EXPECT_FALSE(MEASURE(IsDebugOutputEnabled)());
+  MEASURE(EnableDebugOutput)(false);
+  EXPECT_FALSE(Cpp::IsDebugOutputEnabled());
+
+#ifdef CPPINTEROP_BENCH_LIBDIR
+  Cpp::AddSearchPath(CPPINTEROP_BENCH_LIBDIR);
+  EXPECT_NE(MEASURE_N(LookupLibrary, "LookupLibrary", 50)("libTestSharedLib"),
+            "");
+  EXPECT_EQ(MEASURE_N(LookupLibrary, "E LookupLibrary(miss)",
+                      50)("libno-such-benchlib"),
+            "");
+  CPPINTEROP_MEASURE(LoadLibrary, "LoadLibrary", 20) {
+    measured.pause();
+    Cpp::UnloadLibrary("libTestSharedLib");
+    measured.resume();
+    bench::got(Cpp::LoadLibrary("libTestSharedLib"));
+  }
+  EXPECT_TRUE(bench::gotSet());
+  EXPECT_TRUE(
+      MEASURE_N(LoadLibrary, "LoadLibrary(loaded)", 50)("libTestSharedLib"));
+  EXPECT_FALSE(
+      MEASURE_N(LoadLibrary, "E LoadLibrary(miss)", 50)("libno-such-benchlib"));
+  CPPINTEROP_MEASURE(UnloadLibrary, "UnloadLibrary", 20) {
+    measured.pause();
+    Cpp::LoadLibrary("libTestSharedLib");
+    measured.resume();
+    Cpp::UnloadLibrary("libTestSharedLib");
+  }
+  MEASURE_N(UnloadLibrary, "E UnloadLibrary(miss)", 50)("libno-such-benchlib");
+#endif
 }
