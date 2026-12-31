@@ -133,13 +133,35 @@ inlined one has no entry: watch its caller), and implies Hot.
 | `BestOverloadFunctionMatch` | overload resolution of overloaded and templated calls |
 | `IsSubclass` | asked for each argument a binding converts to a base class |
 
+## Layout-sensitive rows
+
+Some rows count a different number of instructions when the heap or
+the stack starts elsewhere: a hash of pointers probes another number of
+times, the allocator walks other bins. Such a row can move by tens of
+percent between two builds of one commit. `BENCH_LAYOUT=<seed>`, 1 to 64
+(any other value exits with status 2), changes the layout: before the
+tests, it allocates and keeps blocks whose number and sizes depend on
+the seed, and before each test, blocks that depend on the seed and the
+test's name, half of them freed again. The process's own environment,
+which the stack starts after, is the runner's to pad.
+
+A caller of ci-workflows' benchmarks workflow can opt in to re-measure
+the tests of each 🔴 instructions row under a few seeds, base and head,
+`BENCH_FILTER` naming the tests; a row whose change depends on the
+layout is reported as layout-sensitive instead of 🔴 ([layout-sensitive
+rows](https://github.com/compiler-research/ci-workflows/blob/main/docs/benchmarks.md#layout-sensitive-rows)).
+bench-watch.json's `"tests"` gives each test's rows, by the test's gtest
+name.
+
 ## Command-line reference
 
 | command | does |
 |---|---|
 | `CppInterOpTests --bench` | runs the tests with regions in-process: each region's call 3 times, then N times between `bench_region_begin` and `bench_region_end`, which ci-workflows' benchmark-measure counts (instructions, allocations, retained bytes, time) |
 | `--bench --list` | lists the rows, tab-separated: row, N, function (`-` for a scenario), class, 1 if Hot |
-| `--bench --list-watch` | prints bench-watch.json: the hot functions, their rows and each row's class |
+| `--bench --list-watch` | prints bench-watch.json: the hot functions, their rows, each row's class and each test's rows |
 | `--bench --hot=S` | runs the `HOT_MEASURED_...` tests alone and measures only their Hot functions' regions, S×N calls each |
 | `--bench --startup` | creates an interpreter alone (the start-up's time and RSS) |
 | `BENCH_OPS=N` | replaces every region's N (also with `--hot`) |
+| `BENCH_FILTER=T1:T2` | `--bench` runs the tests named (gtest names, as bench-watch.json's `"tests"` has them) alone; fails if it names none |
+| `BENCH_LAYOUT=<seed>` | `--bench` runs on another heap layout ([layout-sensitive rows](#layout-sensitive-rows)) |

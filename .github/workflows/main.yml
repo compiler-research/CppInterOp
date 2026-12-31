@@ -399,6 +399,10 @@ jobs:
       startup-args: --startup
       hot-args: --hot=50
       watch-file: build-benchmarks/bench-watch.json
+      # A red row's tests run again on 4 other heap layouts a side, so that
+      # a row that only the layout moves is not shown red (docs/benchmarks.md
+      # of ci-workflows, layout-sensitive rows).
+      layouts: 4
       text-of: build-benchmarks/lib/libCppInterOp.so
       # #1251's Config.h; until it is generated, both sides read "off".
       check-mode-file: build-benchmarks/include/CppInterOp/Config.h

@@ -18,10 +18,12 @@
 //                           scenario), class and whether it is Hot (1),
 //                           tab-separated
 //   --bench --list-watch    bench-watch.json: the hot functions and their
-//                           rows, and each row's class
+//                           rows, each row's class and each test's rows
 //   --bench --startup       creates an interpreter alone
 //
-// BENCH_OPS, if set, is every region's N.
+// BENCH_OPS, if set, is every region's N. BENCH_FILTER, if set, names the
+// tests --bench runs; BENCH_LAYOUT, another heap layout (benchmarks/README.md,
+// layout-sensitive rows).
 //
 //===----------------------------------------------------------------------===//
 
@@ -29,13 +31,17 @@
 #include "Utils.h"
 
 #include "llvm/ADT/STLExtras.h"
+#include "llvm/ADT/StringRef.h"
 
 #include "gtest/gtest.h"
 
 #include <array>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <functional>
+#include <memory>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -58,6 +64,7 @@ long Ops = 0;
 long HotScale = 1;
 
 namespace {
+struct Test;
 struct Row {
   std::string Name;
   long N;
@@ -66,6 +73,8 @@ struct Row {
   APIClass Class;
   std::string File;
   int Line;
+  /// Its test, of tests(), which static initialization fills.
+  const Test* In;
   /// The outcome of its last test run, and the test run's number.
   bool Set = false;
   long long Value = 0;
@@ -153,7 +162,7 @@ void Region::add(BenchAPI API, APIClass Class, bool Scenario, const char* File,
       << "row \"" << Name
       << "\": a row is 1-200 printable ASCII characters, not starting with "
          "a space";
-  rows().push_back({Name, N, Scenario, API, Class, File, Line});
+  rows().push_back({Name, N, Scenario, API, Class, File, Line, T});
 }
 
 Region::Region(BenchAPI API, const char* Name, long N, const char* File,
@@ -319,7 +328,7 @@ static std::string json(const std::string& S) {
 }
 
 /// bench-watch.json, as ci-workflows' docs/benchmarks.md describes it:
-/// cppinterop-tblgen's parts with the rows.
+/// cppinterop-tblgen's parts with the rows, and each test's rows.
 static void listWatch() {
   std::string Out = R"({"version": 1, "watch": [)";
   const char* Sep = "";
@@ -344,6 +353,15 @@ static void listWatch() {
          Rows([](const Row& R) { return R.Class == APIClass::Name; }) + "]";   \
   Sep = ",";
 #include "CppInterOpBench.inc"
+  Out += "},\n \"tests\": {";
+  Sep = "";
+  for (const Test& T : tests()) {
+    const std::string Names = Rows([&](const Row& R) { return R.In == &T; });
+    if (Names.empty())
+      continue;
+    Out += Sep + std::string("\n  ") + json(T.Name) + ": [" + Names + "]";
+    Sep = ",";
+  }
   std::fputs((Out + "}}\n").c_str(), stdout);
 }
 
@@ -358,6 +376,62 @@ static long positive(const char* S) {
   char* End = nullptr;
   const long N = std::strtol(S, &End, 10);
   return End != S && !*End && N > 0 ? N : 0;
+}
+
+/// A heap block, freed with its owner: the blocks a layout keeps until exit
+/// are freed then, so that a leak checker reports none of them.
+using Block = std::unique_ptr<char[]>;
+static Block block(long Size) { return std::make_unique<char[]>(Size); }
+
+/// BENCH_LAYOUT=<seed>: blocks of the heap kept from the start, and at
+/// each test's start, so that the heap's and the mmaps' addresses differ by
+/// seed. A row whose count moves with them (a pointer hash's probes, the
+/// allocator's bins) is layout-sensitive, which ci-workflows' compare tells
+/// apart from a change of the code.
+static void skewLayout(long Seed) {
+  static std::vector<Block> Kept;
+  Kept.reserve((Seed * 37) + 2);
+  for (long I = 0; I < Seed * 37; ++I)
+    Kept.push_back(block(16 + ((I * Seed * 24) % 1000)));
+  // An odd-sized block shifts the heap's low address bits; a large one,
+  // mmapped, the later mmaps (the allocators' slabs).
+  Kept.push_back(block(Seed * 1072));
+  Kept.push_back(block((256 << 10) + (Seed * 4096 * 3)));
+}
+
+namespace {
+/// Before each test, blocks by the seed and the test's name, half of them
+/// freed: holes in the allocator's bins, which the start's skew leaves
+/// alone for the tests that a filtered run starts with.
+struct LayoutPad : ::testing::EmptyTestEventListener {
+  long Seed;
+  std::vector<Block> Kept;
+  explicit LayoutPad(long S) : Seed(S) {}
+  void OnTestStart(const ::testing::TestInfo& Info) override {
+    uint64_t H = std::hash<std::string_view>{}(Info.name()) ^
+                 (static_cast<uint64_t>(Seed) * 0x9e3779b9U);
+    const long Count = 3 + static_cast<long>(H % 23);
+    std::vector<Block> Holes; // freed on return
+    Holes.reserve(Count);
+    Kept.reserve(Kept.size() + Count);
+    for (long J = 0; J < Count; ++J) {
+      H = (H * 6364136223846793005U) + 1442695040888963407U;
+      (J % 2 ? Holes : Kept)
+          .push_back(block(16 + static_cast<long>((H >> 33) % 700)));
+    }
+  }
+};
+} // namespace
+
+/// Whether BENCH_FILTER's \p Names, separated by ':', has \p Name.
+static bool named(llvm::StringRef Names, llvm::StringRef Name) {
+  while (!Names.empty()) {
+    auto [One, Rest] = Names.split(':');
+    if (One == Name)
+      return true;
+    Names = Rest;
+  }
+  return false;
 }
 
 } // namespace bench
@@ -409,17 +483,37 @@ int main(int argc, char** argv) {
     return 0;
   }
   std::string Filter;
+  long Seed = 0;
   if (Bench) {
     if (RunMode == Mode::Test)
       RunMode = Mode::Measure;
     if (const char* E = std::getenv("BENCH_OPS"))
       Ops = positive(E);
+    if (const char* E = std::getenv("BENCH_LAYOUT")) {
+      Seed = positive(E);
+      // A layout run on the default layout would look like a stable row.
+      if (!Seed || Seed > 64) {
+        std::fputs("CppInterOpTests: BENCH_LAYOUT is a seed from 1 to 64\n",
+                   stderr);
+        return 2;
+      }
+    }
+    if (Seed)
+      skewLayout(Seed);
     // The tests with regions, in-process; with --hot, those of the Hot
-    // functions.
+    // functions; with BENCH_FILTER, those it names.
+    const char* Only = std::getenv("BENCH_FILTER");
     Filter = "--gtest_filter=";
     for (const Test& T : tests())
-      if (RunMode != Mode::Hot || T.Hot)
+      if ((RunMode != Mode::Hot || T.Hot) && (!Only || named(Only, T.Name)))
         Filter += (Filter.back() == '=' ? "" : ":") + T.Name;
+    // Why: gtest runs every test when the filter is empty.
+    if (Only && Filter.back() == '=') {
+      std::fputs("CppInterOpTests: BENCH_FILTER names no test with "
+                 "regions\n",
+                 stderr);
+      return 2;
+    }
     Args.push_back(Filter.data());
     // OutputCheck.cpp's capture of what each test prints: not measured.
     ::setenv("CPPINTEROP_TEST_OUTPUT", "off", 1);
@@ -432,6 +526,9 @@ int main(int argc, char** argv) {
         ::testing::UnitTest::GetInstance()->listeners();
     // NOLINTNEXTLINE(cppcoreguidelines-owning-memory): gtest's ownership.
     delete L.Release(L.default_result_printer());
+    if (Seed)
+      // NOLINTNEXTLINE(cppcoreguidelines-owning-memory): gtest takes it.
+      L.Append(new LayoutPad(Seed));
   } else {
     // NOLINTNEXTLINE(cppcoreguidelines-owning-memory): gtest takes it.
     ::testing::AddGlobalTestEnvironment(new Coverage);
