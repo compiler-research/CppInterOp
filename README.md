@@ -19,7 +19,16 @@ In such scenarios CppInterOp can be used to provide the necessary introspection 
 
 <div align="center">
 
-[Installation](#build-instructions) | [Documentation](https://cppinterop.readthedocs.io/en/latest/index.html) | [CppInterOp API Documentation](https://cppinterop.readthedocs.io/en/latest/build/html/index.html) | [![lite-badge](https://jupyterlite.rtfd.io/en/latest/_static/badge.svg)](https://compiler-research.github.io/CppInterOp/lab/index.html)
+[Installation](#build-instructions) | [Documentation](https://cppinterop.readthedocs.io/en/latest/index.html) | [CppInterOp API Documentation](https://cppinterop.readthedocs.io/en/latest/build/html/index.html) | [Perf Dashboard](https://compiler-research.org/ci-workflows/benchmarks/?repo=compiler-research/CppInterOp) | [![lite-badge](https://jupyterlite.rtfd.io/en/latest/_static/badge.svg)](https://compiler-research.github.io/CppInterOp/lab/index.html) 
+
+</div>
+
+<div align="center">
+
+<a href="https://compiler-research.org/ci-workflows/benchmarks/?repo=compiler-research/CppInterOp"><picture>
+<source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/compiler-research/CppInterOp/benchmark-results/docs/summary-dark.svg">
+<img alt="Nightly benchmarks: instructions per call of each API class over the last 90 nights" src="https://raw.githubusercontent.com/compiler-research/CppInterOp/benchmark-results/docs/summary.svg">
+</picture></a>
 
 </div>
 

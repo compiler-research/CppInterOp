@@ -1,3 +1,4 @@
+#include "BenchSupport.h"
 #include "Utils.h"
 
 #include "CppInterOp/CppInterOp.h"
@@ -12,7 +13,7 @@ using namespace TestUtils;
 using namespace llvm;
 using namespace clang;
 
-TYPED_TEST(CPPINTEROP_TEST_MODE, EnumReflection_IsEnumType) {
+MEASURED_TYPED_TEST(CPPINTEROP_TEST_MODE, EnumReflection_IsEnumType) {
   std::vector<Decl *> Decls;
   std::string code =  R"(
     enum class E {
@@ -34,13 +35,14 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, EnumReflection_IsEnumType) {
 
   GetAllTopLevelDecls(code, Decls);
 
-  EXPECT_TRUE(Cpp::IsEnumType(Cpp::GetVariableType(Decls[2])));
+  EXPECT_TRUE(MEASURE(IsEnumType)(Cpp::GetVariableType(Decls[2])));
   EXPECT_TRUE(Cpp::IsEnumType(Cpp::GetVariableType(Decls[3])));
   EXPECT_TRUE(Cpp::IsEnumType(Cpp::GetVariableType(Decls[4])));
   EXPECT_TRUE(Cpp::IsEnumType(Cpp::GetVariableType(Decls[5])));
 }
 
-TYPED_TEST(CPPINTEROP_TEST_MODE, EnumReflection_GetIntegerTypeFromEnumScope) {
+MEASURED_TYPED_TEST(CPPINTEROP_TEST_MODE,
+                    EnumReflection_GetIntegerTypeFromEnumScope) {
   std::vector<Decl *> Decls;
   std::string code = R"(
     enum Switch : bool {
@@ -77,7 +79,9 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, EnumReflection_GetIntegerTypeFromEnumScope) {
 
   GetAllTopLevelDecls(code, Decls);
 
-  EXPECT_EQ(Cpp::GetTypeAsString(Cpp::GetIntegerTypeFromEnumScope(Decls[0])), "bool");
+  EXPECT_EQ(
+      Cpp::GetTypeAsString(MEASURE(GetIntegerTypeFromEnumScope)(Decls[0])),
+      "bool");
   EXPECT_EQ(Cpp::GetTypeAsString(Cpp::GetIntegerTypeFromEnumScope(Decls[1])), "char");
   EXPECT_EQ(Cpp::GetTypeAsString(Cpp::GetIntegerTypeFromEnumScope(Decls[2])), "int");
   EXPECT_EQ(Cpp::GetTypeAsString(Cpp::GetIntegerTypeFromEnumScope(Decls[3])), "long long");
@@ -90,7 +94,8 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, EnumReflection_GetIntegerTypeFromEnumScope) {
   EXPECT_EQ(Cpp::GetTypeAsString(Cpp::GetIntegerTypeFromEnumScope(Decls[5])),"NULL TYPE");
 }
 
-TYPED_TEST(CPPINTEROP_TEST_MODE, EnumReflection_GetIntegerTypeFromEnumType) {
+MEASURED_TYPED_TEST(CPPINTEROP_TEST_MODE,
+                    EnumReflection_GetIntegerTypeFromEnumType) {
   std::vector<Decl *> Decls;
   std::string code = R"(
     enum Switch : bool {
@@ -140,7 +145,9 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, EnumReflection_GetIntegerTypeFromEnumType) {
   EXPECT_EQ(get_int_type_from_enum_var(Decls[5]), "NULL TYPE"); // When a nullptr is returned by GetVariableType()
   EXPECT_EQ(get_int_type_from_enum_var(Decls[6]), "bool");
   EXPECT_EQ(get_int_type_from_enum_var(Decls[7]), "char");
-  EXPECT_EQ(get_int_type_from_enum_var(Decls[8]), "int");
+  EXPECT_EQ(Cpp::GetTypeAsString(MEASURE(GetIntegerTypeFromEnumType)(
+                Cpp::GetVariableType(Decls[8]))),
+            "int");
   EXPECT_EQ(get_int_type_from_enum_var(Decls[9]), "long long");
 #ifdef _WIN32
   EXPECT_EQ(get_int_type_from_enum_var(Decls[10]), "int");
@@ -150,7 +157,7 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, EnumReflection_GetIntegerTypeFromEnumType) {
   EXPECT_EQ(get_int_type_from_enum_var(Decls[11]), "NULL TYPE"); // When a non Enum Type variable is used
 }
 
-TYPED_TEST(CPPINTEROP_TEST_MODE, EnumReflection_GetEnumConstants) {
+MEASURED_TYPED_TEST(CPPINTEROP_TEST_MODE, EnumReflection_GetEnumConstants) {
   std::vector<Decl *> Decls;
   std::string code = R"(
     enum ZeroEnum {
@@ -188,13 +195,13 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, EnumReflection_GetEnumConstants) {
 
   EXPECT_EQ(Cpp::GetEnumConstants(Decls[0]).size(), 0);
   EXPECT_EQ(Cpp::GetEnumConstants(Decls[1]).size(), 1);
-  EXPECT_EQ(Cpp::GetEnumConstants(Decls[2]).size(), 2);
+  EXPECT_EQ(MEASURE(GetEnumConstants)(Decls[2]).size(), 2);
   EXPECT_EQ(Cpp::GetEnumConstants(Decls[3]).size(), 3);
   EXPECT_EQ(Cpp::GetEnumConstants(Decls[4]).size(), 4);
   EXPECT_EQ(Cpp::GetEnumConstants(Decls[5]).size(), 0);
 }
 
-TYPED_TEST(CPPINTEROP_TEST_MODE, EnumReflection_GetEnumConstantType) {
+MEASURED_TYPED_TEST(CPPINTEROP_TEST_MODE, EnumReflection_GetEnumConstantType) {
   std::vector<Decl *> Decls;
   std::string code = R"(
     enum Enum0 {
@@ -214,7 +221,9 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, EnumReflection_GetEnumConstantType) {
 
   auto EnumConstants0 = Cpp::GetEnumConstants(Decls[0]);
 
-  EXPECT_EQ(get_enum_constant_type_as_str(EnumConstants0[0]), "Enum0");
+  EXPECT_EQ(
+      Cpp::GetTypeAsString(MEASURE(GetEnumConstantType)(EnumConstants0[0])),
+      "Enum0");
 
   auto EnumConstants1 = Cpp::GetEnumConstants(Decls[1]);
 
@@ -222,10 +231,12 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, EnumReflection_GetEnumConstantType) {
 
   EXPECT_EQ(get_enum_constant_type_as_str(Decls[1]), "NULL TYPE");
 
-  EXPECT_EQ(get_enum_constant_type_as_str(nullptr), "NULL TYPE");
+  EXPECT_EQ(Cpp::GetTypeAsString(MEASURE(
+                GetEnumConstantType, "E GetEnumConstantType(null)")(nullptr)),
+            "NULL TYPE");
 }
 
-TYPED_TEST(CPPINTEROP_TEST_MODE, EnumReflection_GetEnumConstantValue) {
+MEASURED_TYPED_TEST(CPPINTEROP_TEST_MODE, EnumReflection_GetEnumConstantValue) {
   std::vector<Decl *> Decls;
   std::string code = R"(
     enum Counter {
@@ -248,7 +259,7 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, EnumReflection_GetEnumConstantValue) {
   auto EnumConstants = Cpp::GetEnumConstants(Decls[0]);
 
   EXPECT_EQ(Cpp::GetEnumConstantValue(EnumConstants[0]), 0);
-  EXPECT_EQ(Cpp::GetEnumConstantValue(EnumConstants[1]), 1);
+  EXPECT_EQ(MEASURE(GetEnumConstantValue)(EnumConstants[1]), 1);
   EXPECT_EQ(Cpp::GetEnumConstantValue(EnumConstants[2]), 52);
   EXPECT_EQ(Cpp::GetEnumConstantValue(EnumConstants[3]), 53);
   EXPECT_EQ(Cpp::GetEnumConstantValue(EnumConstants[4]), 54);
@@ -262,7 +273,7 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, EnumReflection_GetEnumConstantValue) {
   EXPECT_EQ(Cpp::GetEnumConstantValue(HugeConstants[1]), (int64_t)-1);
 }
 
-TYPED_TEST(CPPINTEROP_TEST_MODE, EnumReflection_GetEnums) {
+MEASURED_TYPED_TEST(CPPINTEROP_TEST_MODE, EnumReflection_GetEnums) {
   std::string code = R"(
     enum Color {
       Red,
@@ -313,7 +324,7 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, EnumReflection_GetEnums) {
 
   Cpp::GetEnums(globalscope, enumNames1);
   Cpp::GetEnums(Animals_scope, enumNames2);
-  Cpp::GetEnums(myClass_scope, enumNames3);
+  MEASURE(GetEnums)(myClass_scope, bench::out(enumNames3));
   Cpp::GetEnums(unsupported_scope, enumNames4);
 
   // Check if the enum names are correctly retrieved

@@ -29,6 +29,8 @@ services and pushes it onto a stack.
     Arg<"const std::vector<const char*>&", "Args", "{}">,
     Arg<"const std::vector<const char*>&", "GpuArgs", "{}">
   ];
+  let Class = Generation;
+  let ErrorCase = false;
 }
 
 def GetInterpreter : CppInterOpAPI {
@@ -38,15 +40,19 @@ matter, since the library will function in the same way.
 \returns the current interpreter instance, if any.}];
 
   let ReturnType = "InterpRef";
+  let Class = Reflection;
+  let ErrorCase = false;
 }
 
 def DeleteInterpreter : CppInterOpAPI {
   let Doc = [{Deletes an instance of an interpreter.
 \param[in] I - the interpreter to be deleted, if nullptr, deletes the last.
+Also accepts the interpreter given to UseExternalInterpreter.
 \returns false on failure or if \c I is not tracked in the stack.}];
 
   let ReturnType = "bool";
   let Args = [Arg<"InterpRef", "I", "nullptr">];
+  let Class = Generation;
 }
 
 def Process : CppInterOpAPI {
@@ -55,6 +61,7 @@ def Process : CppInterOpAPI {
 
   let ReturnType = "int";
   let Args = [Arg<"const char*", "code">];
+  let Class = Generation;
 }
 
 def Declare : CppInterOpAPI {
@@ -66,6 +73,7 @@ def Declare : CppInterOpAPI {
     Arg<"const char*", "code">,
     Arg<"bool", "silent", "false">
   ];
+  let Class = Generation;
 }
 
 def Evaluate : CppInterOpAPI {
@@ -85,6 +93,7 @@ no-value-after-success.
   let Args = [
     Arg<"const char*", "code">
   ];
+  let Class = Generation;
 }
 
 // NOTE: The legacy C-ABI overload `intptr_t Evaluate(const char*, bool*)`
@@ -104,6 +113,7 @@ then global scope will be assumed.}];
     Arg<"const std::string&", "name">,
     Arg<"ConstDeclRef", "parent", "nullptr">
   ];
+  let Class = Lookup;
 }
 
 def GetNamed : CppInterOpAPI {
@@ -115,24 +125,31 @@ a specific named entity (functions, enums, etcetera).}];
     Arg<"const std::string&", "name">,
     Arg<"ConstDeclRef", "parent", "nullptr">
   ];
+  let Class = Lookup;
 }
 
 def IsVisibleName : CppInterOpAPI {
   let Doc = [{Checks whether unqualified name lookup of \c name from within
 \c parent (the global scope if null) finds any declaration, including
-overload sets and declarations made visible by using-directives.}];
+overload sets and declarations made visible by using-directives. A class
+\c parent is completed first, which instantiates a class template
+specialization; nothing is visible from a class or an enumeration without
+a definition.}];
 
   let ReturnType = "bool";
   let Args = [
     Arg<"const std::string&", "name">,
     Arg<"ConstDeclRef", "parent", "nullptr">
   ];
+  let Class = ASTMutation;
 }
 
 def GetGlobalScope : CppInterOpAPI {
   let Doc = "Gets the global scope of the whole C++  instance.";
 
   let ReturnType = "DeclRef";
+  let Class = Reflection;
+  let ErrorCase = false;
 }
 
 def IsNamespace : CppInterOpAPI {
@@ -140,6 +157,7 @@ def IsNamespace : CppInterOpAPI {
 
   let ReturnType = "bool";
   let Args = [Arg<"ConstDeclRef", "DRef">];
+  let Class = Reflection;
 }
 
 def IsClass : CppInterOpAPI {
@@ -147,6 +165,7 @@ def IsClass : CppInterOpAPI {
 
   let ReturnType = "bool";
   let Args = [Arg<"ConstDeclRef", "DRef">];
+  let Class = Reflection;
 }
 
 def GetType : CppInterOpAPI {
@@ -158,6 +177,7 @@ lookup honours using-directives and type aliases declared inside it; passing
   let ReturnType = "TypeRef";
   let Args = [Arg<"const std::string&", "name">,
               Arg<"ConstDeclRef", "parent", "nullptr">];
+  let Class = Lookup;
 }
 
 def GetTypeFromScope : CppInterOpAPI {
@@ -166,6 +186,7 @@ use it to declare variables in it.}];
 
   let ReturnType = "TypeRef";
   let Args = [Arg<"ConstDeclRef", "DRef">];
+  let Class = Reflection;
 }
 
 def GetScopeFromType : CppInterOpAPI {
@@ -173,11 +194,13 @@ def GetScopeFromType : CppInterOpAPI {
 
   let ReturnType = "DeclRef";
   let Args = [Arg<"ConstTypeRef", "TyRef">];
+  let Class = Reflection;
 }
 
 def SizeOf : CppInterOpAPI {
   let ReturnType = "size_t";
   let Args = [Arg<"ConstDeclRef", "DRef">];
+  let Class = ASTMutation;
 }
 
 // --- Functions with overloads ---
@@ -187,6 +210,8 @@ def GetFunctionAddress_str : CppInterOpAPI {
   let CppName = "GetFunctionAddress";
   let ReturnType = "void*";
   let Args = [Arg<"const char*", "mangled_name">];
+  let Hot = true;
+  let Class = Generation;
 }
 
 def GetFunctionAddress_fn : CppInterOpAPI {
@@ -194,6 +219,8 @@ def GetFunctionAddress_fn : CppInterOpAPI {
   let CppName = "GetFunctionAddress";
   let ReturnType = "void*";
   let Args = [Arg<"FuncRef", "method">];
+  let Hot = true;
+  let Class = Generation;
 }
 
 // --- Construction / destruction ---
@@ -214,6 +241,7 @@ new is used.}];
     Arg<"void*", "arena", "nullptr">,
     Arg<"size_t", "count", "1UL">
   ];
+  let Class = Generation;
 }
 
 def Destruct : CppInterOpAPI {
@@ -234,6 +262,7 @@ points to an array of objects
     Arg<"bool", "withFree", "true">,
     Arg<"size_t", "count", "0UL">
   ];
+  let Class = Generation;
 }
 
 // --- Auto-generated remaining dispatch entries ---
@@ -242,6 +271,8 @@ def GetResourceDir : CppInterOpAPI {
   let Doc = "Returns the resource-dir path (for headers).";
 
   let ReturnType = "const char*";
+  let Class = Generation;
+  let ErrorCase = false;
 }
 
 def AddIncludePath : CppInterOpAPI {
@@ -252,6 +283,8 @@ GetResourceDir() function.}];
   let Args = [
     Arg<"const char*", "dir">
   ];
+  let Class = Generation;
+  let ErrorCase = false;
 }
 
 def LoadLibrary : CppInterOpAPI {
@@ -272,6 +305,7 @@ calling dlopen.
     Arg<"bool", "lookup", "true">,
     Arg<"std::string*", "error", "nullptr">
   ];
+  let Class = Generation;
 }
 
 def ObjToString : CppInterOpAPI {
@@ -282,6 +316,7 @@ def ObjToString : CppInterOpAPI {
     Arg<"const char*", "TyRef">,
     Arg<"void*", "obj">
   ];
+  let Class = Generation;
 }
 
 def GetValueKind : CppInterOpAPI {
@@ -291,6 +326,7 @@ def GetValueKind : CppInterOpAPI {
   let Args = [
     Arg<"ConstTypeRef", "TyRef">
   ];
+  let Class = Reflection;
 }
 
 def GetNonReferenceType : CppInterOpAPI {
@@ -300,6 +336,7 @@ def GetNonReferenceType : CppInterOpAPI {
   let Args = [
     Arg<"ConstTypeRef", "TyRef">
   ];
+  let Class = Reflection;
 }
 
 def IsEnumType : CppInterOpAPI {
@@ -309,6 +346,7 @@ def IsEnumType : CppInterOpAPI {
   let Args = [
     Arg<"ConstTypeRef", "TyRef">
   ];
+  let Class = Reflection;
 }
 
 def GetLanguage : CppInterOpAPI {
@@ -318,6 +356,8 @@ def GetLanguage : CppInterOpAPI {
   let Args = [
     Arg<"InterpRef", "I", "nullptr">
   ];
+  let Class = Reflection;
+  let ErrorCase = false;
 }
 
 def GetLanguageStandard : CppInterOpAPI {
@@ -327,6 +367,8 @@ def GetLanguageStandard : CppInterOpAPI {
   let Args = [
     Arg<"InterpRef", "I", "nullptr">
   ];
+  let Class = Reflection;
+  let ErrorCase = false;
 }
 
 def GetReferencedType : CppInterOpAPI {
@@ -337,6 +379,7 @@ def GetReferencedType : CppInterOpAPI {
     Arg<"ConstTypeRef", "TyRef">,
     Arg<"bool", "rvalue", "false">
   ];
+  let Class = Reflection;
 }
 
 def IsPointerType : CppInterOpAPI {
@@ -346,6 +389,7 @@ def IsPointerType : CppInterOpAPI {
   let Args = [
     Arg<"ConstTypeRef", "TyRef">
   ];
+  let Class = Reflection;
 }
 
 def GetPointeeType : CppInterOpAPI {
@@ -355,6 +399,7 @@ def GetPointeeType : CppInterOpAPI {
   let Args = [
     Arg<"ConstTypeRef", "TyRef">
   ];
+  let Class = Reflection;
 }
 
 def GetPointerType : CppInterOpAPI {
@@ -364,6 +409,7 @@ def GetPointerType : CppInterOpAPI {
   let Args = [
     Arg<"ConstTypeRef", "TyRef">
   ];
+  let Class = Reflection;
 }
 
 def IsReferenceType : CppInterOpAPI {
@@ -373,6 +419,7 @@ def IsReferenceType : CppInterOpAPI {
   let Args = [
     Arg<"ConstTypeRef", "TyRef">
   ];
+  let Class = Reflection;
 }
 
 def GetTypeAsString : CppInterOpAPI {
@@ -382,6 +429,7 @@ def GetTypeAsString : CppInterOpAPI {
   let Args = [
     Arg<"ConstTypeRef", "TyRef">
   ];
+  let Class = Reflection;
 }
 
 def GetCanonicalType : CppInterOpAPI {
@@ -393,6 +441,7 @@ out of it.}];
   let Args = [
     Arg<"ConstTypeRef", "TyRef">
   ];
+  let Class = Reflection;
 }
 
 def HasTypeQualifier : CppInterOpAPI {
@@ -404,6 +453,7 @@ qual can be ORed value of enum QualKind}];
     Arg<"ConstTypeRef", "TyRef">,
     Arg<"QualKind", "qual">
   ];
+  let Class = Reflection;
 }
 
 def RemoveTypeQualifier : CppInterOpAPI {
@@ -415,6 +465,7 @@ qual can be ORed value of enum QualKind}];
     Arg<"ConstTypeRef", "TyRef">,
     Arg<"QualKind", "qual">
   ];
+  let Class = Reflection;
 }
 
 def GetUnderlyingType : CppInterOpAPI {
@@ -424,6 +475,7 @@ def GetUnderlyingType : CppInterOpAPI {
   let Args = [
     Arg<"ConstTypeRef", "TyRef">
   ];
+  let Class = Reflection;
 }
 
 def IsRecordType : CppInterOpAPI {
@@ -433,6 +485,7 @@ def IsRecordType : CppInterOpAPI {
   let Args = [
     Arg<"ConstTypeRef", "TyRef">
   ];
+  let Class = Reflection;
 }
 
 def GetVariableType : CppInterOpAPI {
@@ -442,6 +495,7 @@ def GetVariableType : CppInterOpAPI {
   let Args = [
     Arg<"ConstDeclRef", "var">
   ];
+  let Class = Reflection;
 }
 
 def GetComplexType : CppInterOpAPI {
@@ -451,6 +505,7 @@ def GetComplexType : CppInterOpAPI {
   let Args = [
     Arg<"ConstTypeRef", "element_type">
   ];
+  let Class = Reflection;
 }
 
 def GetUnderlyingScope : CppInterOpAPI {
@@ -461,6 +516,7 @@ underlying decl is not a class it returns the input unchanged.}];
   let Args = [
     Arg<"ConstDeclRef", "DRef">
   ];
+  let Class = Reflection;
 }
 
 def GetTemplatedDecl : CppInterOpAPI {
@@ -471,6 +527,7 @@ template the given declaration belongs to.}];
   let Args = [
     Arg<"DeclRef", "DRef">
   ];
+  let Class = Reflection;
 }
 
 def InstantiateTemplate : CppInterOpAPI {
@@ -495,6 +552,7 @@ variable templates
     Arg<"bool", "instantiate_body", "false">
   ];
   let Deprecated = "use the const std::vector<TemplateArgInfo>& overload";
+  let Class = Generation;
 }
 
 def InstantiateTemplateVec : CppInterOpAPI {
@@ -510,6 +568,7 @@ pointer+size overload with \c template_args.data() and
     Arg<"const std::vector<TemplateArgInfo>&", "template_args">,
     Arg<"bool", "instantiate_body", "false">
   ];
+  let Class = Generation;
 }
 
 def GetParentScope : CppInterOpAPI {
@@ -519,6 +578,7 @@ def GetParentScope : CppInterOpAPI {
   let Args = [
     Arg<"ConstDeclRef", "DRef">
   ];
+  let Class = Reflection;
 }
 
 def IsTemplate : CppInterOpAPI {
@@ -528,6 +588,7 @@ def IsTemplate : CppInterOpAPI {
   let Args = [
     Arg<"ConstDeclRef", "DRef">
   ];
+  let Class = Reflection;
 }
 
 def IsTypedefed : CppInterOpAPI {
@@ -537,6 +598,7 @@ def IsTypedefed : CppInterOpAPI {
   let Args = [
     Arg<"ConstDeclRef", "DRef">
   ];
+  let Class = Reflection;
 }
 
 def IsClassPolymorphic : CppInterOpAPI {
@@ -547,6 +609,7 @@ which means that the class contains or inherits a virtual function}];
   let Args = [
     Arg<"ConstDeclRef", "DRef">
   ];
+  let Class = Reflection;
 }
 
 def Demangle : CppInterOpAPI {
@@ -556,15 +619,18 @@ def Demangle : CppInterOpAPI {
   let Args = [
     Arg<"const std::string&", "mangled_name">
   ];
+  let Class = Lookup;
 }
 
 def GetSizeOfType : CppInterOpAPI {
-  let Doc = "Gets the size of the \"type\" that is passed in to this function.";
+  let Doc = [{Gets the size of the "type" that is passed in to this function.
+\returns 0 for an incomplete class or an array of one.}];
 
   let ReturnType = "size_t";
   let Args = [
     Arg<"ConstTypeRef", "TyRef">
   ];
+  let Class = ASTMutation;
 }
 
 def IsBuiltin : CppInterOpAPI {
@@ -574,6 +640,7 @@ def IsBuiltin : CppInterOpAPI {
   let Args = [
     Arg<"ConstTypeRef", "TyRef">
   ];
+  let Class = Reflection;
 }
 
 def IsComplete : CppInterOpAPI {
@@ -584,6 +651,7 @@ template instantiation if necessary.}];
   let Args = [
     Arg<"ConstDeclRef", "DRef">
   ];
+  let Class = ASTMutation;
 }
 
 def GetOrForceDefinition : CppInterOpAPI {
@@ -600,18 +668,21 @@ has no definition concept.}];
   let Args = [
     Arg<"DeclRef", "DRef">
   ];
+  let Class = ASTMutation;
 }
 
 def Allocate : CppInterOpAPI {
   let Doc = [{Allocates memory required by an object of a given class
 \param[in] scope Given class for which to allocate memory for
-\param[in] count is used to indicate the number of objects to allocate for.}];
+\param[in] count is used to indicate the number of objects to allocate for.
+\returns nullptr if \c count times the size of the class overflows size_t.}];
 
   let ReturnType = "ObjectRef";
   let Args = [
     Arg<"DeclRef", "DRef">,
     Arg<"size_t", "count", "1UL">
   ];
+  let Class = Generation;
 }
 
 def Deallocate : CppInterOpAPI {
@@ -625,6 +696,8 @@ def Deallocate : CppInterOpAPI {
     Arg<"ObjectRef", "address">,
     Arg<"size_t", "count", "1UL">
   ];
+  let Class = Generation;
+  let ErrorCase = false;
 }
 
 def IsAbstract : CppInterOpAPI {
@@ -636,6 +709,7 @@ forced into the AST (see GetOrForceDefinition).}];
   let Args = [
     Arg<"DeclRef", "DRef">
   ];
+  let Class = ASTMutation;
 }
 
 def IsEnumScope : CppInterOpAPI {
@@ -645,6 +719,7 @@ def IsEnumScope : CppInterOpAPI {
   let Args = [
     Arg<"ConstDeclRef", "DRef">
   ];
+  let Class = Reflection;
 }
 
 def IsEnumConstant : CppInterOpAPI {
@@ -655,18 +730,20 @@ each enum constant that is defined).}];
   let Args = [
     Arg<"ConstDeclRef", "DRef">
   ];
+  let Class = Reflection;
 }
 
 def IsAggregate : CppInterOpAPI {
   let Doc = [{Checks if the given class represents an aggregate type).
 \returns true if \c scope is an array or a C++ tag (as per C++
 [dcl.init.aggr]) \returns true if the scope supports aggregate
-initialization.}];
+initialization; false for a class that is only declared.}];
 
   let ReturnType = "bool";
   let Args = [
     Arg<"ConstDeclRef", "DRef">
   ];
+  let Class = Reflection;
 }
 
 def IsVariable : CppInterOpAPI {
@@ -676,6 +753,7 @@ def IsVariable : CppInterOpAPI {
   let Args = [
     Arg<"ConstDeclRef", "DRef">
   ];
+  let Class = Reflection;
 }
 
 def GetAllCppNames : CppInterOpAPI {
@@ -684,6 +762,7 @@ def GetAllCppNames : CppInterOpAPI {
     Arg<"ConstDeclRef", "DRef">,
     OutArg<"std::set<std::string>&", "names">
   ];
+  let Class = Reflection;
 }
 
 def GetUsingNamespaces : CppInterOpAPI {
@@ -693,6 +772,7 @@ def GetUsingNamespaces : CppInterOpAPI {
   let Args = [
     Arg<"ConstDeclRef", "DRef">
   ];
+  let Class = Reflection;
 }
 
 def GetCompleteName : CppInterOpAPI {
@@ -703,6 +783,7 @@ the name, it also gets the template arguments.}];
   let Args = [
     Arg<"ConstDeclRef", "DRef">
   ];
+  let Class = Reflection;
 }
 
 def GetDestructor : CppInterOpAPI {
@@ -712,6 +793,7 @@ def GetDestructor : CppInterOpAPI {
   let Args = [
     Arg<"ConstDeclRef", "DRef">
   ];
+  let Class = ASTMutation;
 }
 
 def IsVirtualMethod : CppInterOpAPI {
@@ -721,6 +803,7 @@ def IsVirtualMethod : CppInterOpAPI {
   let Args = [
     Arg<"ConstFuncRef", "method">
   ];
+  let Class = Reflection;
 }
 
 def GetNumBases : CppInterOpAPI {
@@ -733,6 +816,7 @@ only a declaration is loaded, the definition is first forced into the AST
   let Args = [
     Arg<"ConstDeclRef", "DRef">
   ];
+  let Class = ASTMutation;
 }
 
 def GetName : CppInterOpAPI {
@@ -743,6 +827,7 @@ namespace, variable, or a function).}];
   let Args = [
     Arg<"ConstDeclRef", "DRef">
   ];
+  let Class = Reflection;
 }
 
 def GetBaseClass : CppInterOpAPI {
@@ -757,17 +842,24 @@ only a declaration is loaded.}];
     Arg<"ConstDeclRef", "DRef">,
     Arg<"size_t", "ibase">
   ];
+  let Class = Lookup;
 }
 
 def IsSubclass : CppInterOpAPI {
   let Doc = [{Checks if the supplied Derived Class is a sub-class of the
-provided Base Class.}];
+provided Base Class.
+\param[in] check_access if true, the base must also be reachable through a
+public path and not be ambiguous, as a derived-to-base conversion outside the
+class and its friends requires. Access is ignored by default.}];
 
   let ReturnType = "bool";
   let Args = [
     Arg<"ConstDeclRef", "derived">,
-    Arg<"ConstDeclRef", "base">
+    Arg<"ConstDeclRef", "base">,
+    Arg<"bool", "check_access", "false">
   ];
+  let Hot = true;
+  let Class = Reflection;
 }
 
 def GetOperator : CppInterOpAPI {
@@ -780,6 +872,7 @@ def GetOperator : CppInterOpAPI {
     OutArg<"std::vector<FuncRef>&", "operators">,
     Arg<"OperatorArity", "kind", "kBoth">
   ];
+  let Class = Reflection;
 }
 
 def GetBaseClassOffset : CppInterOpAPI {
@@ -797,6 +890,7 @@ or if base is not a base of derived exactly once.}];
     Arg<"ConstDeclRef", "base">,
     Arg<"const void*", "address", "nullptr">
   ];
+  let Class = ASTMutation;
 }
 
 def GetClassMethods : CppInterOpAPI {
@@ -811,6 +905,7 @@ supplied as a parameter.
     Arg<"ConstDeclRef", "DRef">,
     OutArg<"std::vector<FuncRef>&", "methods">
   ];
+  let Class = ASTMutation;
 }
 
 def IsFunctionProtoType : CppInterOpAPI {
@@ -820,6 +915,7 @@ def IsFunctionProtoType : CppInterOpAPI {
   let Args = [
     Arg<"ConstTypeRef", "TyRef">
   ];
+  let Class = Reflection;
 }
 
 def GetOwnershipBehaviour : CppInterOpAPI {
@@ -831,6 +927,7 @@ ownership_takes and ownership_holds attributes.}];
   let Args = [
     Arg<"ConstFuncRef", "func">
   ];
+  let Class = Reflection;
 }
 
 def GetDeallocationIndexes : CppInterOpAPI {
@@ -842,6 +939,7 @@ GetOwnershipBehaviour reports OwnershipTakes or OwnershipHolds.}];
   let Args = [
     Arg<"ConstFuncRef", "func">
   ];
+  let Class = Reflection;
 }
 
 def GetAllocationSizeParamIndex : CppInterOpAPI {
@@ -853,6 +951,7 @@ not so annotated or the size argument was omitted.}];
   let Args = [
     Arg<"ConstFuncRef", "func">
   ];
+  let Class = Reflection;
 }
 
 def GetAllocType: CppInterOpAPI {
@@ -862,6 +961,7 @@ def GetAllocType: CppInterOpAPI {
   let Args = [
     Arg<"ConstFuncRef", "Fn">
   ];
+  let Class = Reflection;
 }
 
 def GetDeallocType : CppInterOpAPI {
@@ -872,6 +972,7 @@ def GetDeallocType : CppInterOpAPI {
     Arg<"ConstFuncRef", "Fn">,
     OutArg<"std::vector<DeallocType>&", "valPerParam">
   ];
+  let Class = Reflection;
 }
 
 def GetFnTypeSignature : CppInterOpAPI {
@@ -883,6 +984,7 @@ def GetFnTypeSignature : CppInterOpAPI {
     Arg<"ConstTypeRef", "fn_type">,
     OutArg<"std::vector<TypeRef>&", "sig">
   ];
+  let Class = Reflection;
 }
 
 def GetFunctionNumArgs : CppInterOpAPI {
@@ -892,6 +994,7 @@ def GetFunctionNumArgs : CppInterOpAPI {
   let Args = [
     Arg<"ConstFuncRef", "func">
   ];
+  let Class = Reflection;
 }
 
 def GetFunctionArgName : CppInterOpAPI {
@@ -902,6 +1005,7 @@ def GetFunctionArgName : CppInterOpAPI {
     Arg<"ConstFuncRef", "func">,
     Arg<"size_t", "param_index">
   ];
+  let Class = Reflection;
 }
 
 def GetFunctionArgType : CppInterOpAPI {
@@ -914,6 +1018,7 @@ from the GetFunctionNumArgs() function.}];
     Arg<"ConstFuncRef", "func">,
     Arg<"size_t", "iarg">
   ];
+  let Class = Reflection;
 }
 
 def IsConstMethod : CppInterOpAPI {
@@ -923,6 +1028,7 @@ def IsConstMethod : CppInterOpAPI {
   let Args = [
     Arg<"ConstFuncRef", "method">
   ];
+  let Class = Reflection;
 }
 
 def IsTemplatedFunction : CppInterOpAPI {
@@ -930,6 +1036,7 @@ def IsTemplatedFunction : CppInterOpAPI {
   let Args = [
     Arg<"ConstFuncRef", "func">
   ];
+  let Class = Reflection;
 }
 
 def IsStaticMethod : CppInterOpAPI {
@@ -939,6 +1046,7 @@ def IsStaticMethod : CppInterOpAPI {
   let Args = [
     Arg<"ConstFuncRef", "method">
   ];
+  let Class = Reflection;
 }
 
 def IsFunctionDeleted : CppInterOpAPI {
@@ -948,6 +1056,7 @@ def IsFunctionDeleted : CppInterOpAPI {
   let Args = [
     Arg<"ConstFuncRef", "function">
   ];
+  let Class = Reflection;
 }
 
 def IsPublicMethod : CppInterOpAPI {
@@ -957,6 +1066,7 @@ def IsPublicMethod : CppInterOpAPI {
   let Args = [
     Arg<"ConstFuncRef", "method">
   ];
+  let Class = Reflection;
 }
 
 def IsProtectedMethod : CppInterOpAPI {
@@ -966,6 +1076,7 @@ def IsProtectedMethod : CppInterOpAPI {
   let Args = [
     Arg<"ConstFuncRef", "method">
   ];
+  let Class = Reflection;
 }
 
 def IsPrivateMethod : CppInterOpAPI {
@@ -975,6 +1086,7 @@ def IsPrivateMethod : CppInterOpAPI {
   let Args = [
     Arg<"ConstFuncRef", "method">
   ];
+  let Class = Reflection;
 }
 
 def IsConstructor : CppInterOpAPI {
@@ -984,6 +1096,7 @@ def IsConstructor : CppInterOpAPI {
   let Args = [
     Arg<"ConstFuncRef", "method">
   ];
+  let Class = Reflection;
 }
 
 def IsDestructor : CppInterOpAPI {
@@ -993,6 +1106,7 @@ def IsDestructor : CppInterOpAPI {
   let Args = [
     Arg<"ConstFuncRef", "method">
   ];
+  let Class = Reflection;
 }
 
 def GetDatamembers : CppInterOpAPI {
@@ -1003,6 +1117,7 @@ def GetDatamembers : CppInterOpAPI {
     Arg<"DeclRef", "DRef">,
     OutArg<"std::vector<DeclRef>&", "datamembers">
   ];
+  let Class = ASTMutation;
 }
 
 def GetStaticDatamembers : CppInterOpAPI {
@@ -1015,6 +1130,7 @@ def GetStaticDatamembers : CppInterOpAPI {
     Arg<"ConstDeclRef", "DRef">,
     OutArg<"std::vector<DeclRef>&", "datamembers">
   ];
+  let Class = ASTMutation;
 }
 
 def LookupDatamember : CppInterOpAPI {
@@ -1025,6 +1141,7 @@ def LookupDatamember : CppInterOpAPI {
     Arg<"const std::string&", "name">,
     Arg<"ConstDeclRef", "parent">
   ];
+  let Class = Lookup;
 }
 
 def IsLambdaClass : CppInterOpAPI {
@@ -1034,6 +1151,7 @@ def IsLambdaClass : CppInterOpAPI {
   let Args = [
     Arg<"ConstTypeRef", "TyRef">
   ];
+  let Class = Reflection;
 }
 
 def GetQualifiedName : CppInterOpAPI {
@@ -1044,17 +1162,20 @@ named decl (a class, namespace, variable, or a function).}];
   let Args = [
     Arg<"ConstDeclRef", "DRef">
   ];
+  let Class = Reflection;
 }
 
 def GetVariableOffset : CppInterOpAPI {
   let Doc = [{Gets the address of the variable, you can use it to get the
-value stored in the variable.}];
+value stored in the variable. Returns 0 if the offset is not fixed by
+\c parent (e.g. a member of a virtual base).}];
 
   let ReturnType = "intptr_t";
   let Args = [
     Arg<"ConstDeclRef", "var">,
     Arg<"ConstDeclRef", "parent", "nullptr">
   ];
+  let Class = ASTMutation;
 }
 
 def IsPublicVariable : CppInterOpAPI {
@@ -1064,6 +1185,7 @@ def IsPublicVariable : CppInterOpAPI {
   let Args = [
     Arg<"ConstDeclRef", "var">
   ];
+  let Class = Reflection;
 }
 
 def IsProtectedVariable : CppInterOpAPI {
@@ -1073,6 +1195,7 @@ def IsProtectedVariable : CppInterOpAPI {
   let Args = [
     Arg<"ConstDeclRef", "var">
   ];
+  let Class = Reflection;
 }
 
 def IsPrivateVariable : CppInterOpAPI {
@@ -1082,6 +1205,7 @@ def IsPrivateVariable : CppInterOpAPI {
   let Args = [
     Arg<"ConstDeclRef", "var">
   ];
+  let Class = Reflection;
 }
 
 def IsStaticVariable : CppInterOpAPI {
@@ -1091,6 +1215,7 @@ def IsStaticVariable : CppInterOpAPI {
   let Args = [
     Arg<"ConstDeclRef", "var">
   ];
+  let Class = Reflection;
 }
 
 def IsConstVariable : CppInterOpAPI {
@@ -1100,6 +1225,7 @@ def IsConstVariable : CppInterOpAPI {
   let Args = [
     Arg<"ConstDeclRef", "var">
   ];
+  let Class = Reflection;
 }
 
 def GetDimensions : CppInterOpAPI {
@@ -1110,6 +1236,7 @@ def GetDimensions : CppInterOpAPI {
   let Args = [
     Arg<"ConstTypeRef", "TyRef">
   ];
+  let Class = Reflection;
 }
 
 def GetEnumConstants : CppInterOpAPI {
@@ -1119,6 +1246,7 @@ def GetEnumConstants : CppInterOpAPI {
   let Args = [
     Arg<"ConstDeclRef", "DRef">
   ];
+  let Class = Reflection;
 }
 
 def GetEnumConstantType : CppInterOpAPI {
@@ -1128,6 +1256,7 @@ def GetEnumConstantType : CppInterOpAPI {
   let Args = [
     Arg<"ConstDeclRef", "DRef">
   ];
+  let Class = Reflection;
 }
 
 def GetEnumConstantValue : CppInterOpAPI {
@@ -1139,6 +1268,7 @@ their two's complement representation).}];
   let Args = [
     Arg<"ConstDeclRef", "DRef">
   ];
+  let Class = Reflection;
 }
 
 def DumpScope : CppInterOpAPI {
@@ -1146,6 +1276,7 @@ def DumpScope : CppInterOpAPI {
   let Args = [
     Arg<"ConstDeclRef", "DRef">
   ];
+  let Class = Lookup;
 }
 
 def AddSearchPath : CppInterOpAPI {
@@ -1157,12 +1288,16 @@ def AddSearchPath : CppInterOpAPI {
     Arg<"bool", "isUser", "true">,
     Arg<"bool", "prepend", "false">
   ];
+  let Class = Generation;
+  let ErrorCase = false;
 }
 
 def IsDebugOutputEnabled : CppInterOpAPI {
   let Doc = "\\returns true if the debugging printouts on stderr are enabled.";
 
   let ReturnType = "bool";
+  let Class = Reflection;
+  let ErrorCase = false;
 }
 
 def EnableDebugOutput : CppInterOpAPI {
@@ -1176,6 +1311,8 @@ only debug output for jitcall events.}];
   let Args = [
     Arg<"bool", "value", "true">
   ];
+  let Class = Reflection;
+  let ErrorCase = false;
 }
 
 def GetDoxygenComment : CppInterOpAPI {
@@ -1190,6 +1327,7 @@ def GetDoxygenComment : CppInterOpAPI {
     Arg<"ConstDeclRef", "DRef">,
     Arg<"bool", "strip_comment_markers", "true">
   ];
+  let Class = Reflection;
 }
 
 def IsExplicit : CppInterOpAPI {
@@ -1199,6 +1337,7 @@ def IsExplicit : CppInterOpAPI {
   let Args = [
     Arg<"ConstFuncRef", "method">
   ];
+  let Class = Reflection;
 }
 
 
@@ -1206,9 +1345,10 @@ def IsExplicit : CppInterOpAPI {
 
 def ActivateInterpreter : CppInterOpAPI {
   let Doc = [{Activates an instance of an interpreter to DRef subsequent API
-requests.}];
+requests. Also accepts the interpreter given to UseExternalInterpreter.}];
   let ReturnType = "bool";
   let Args = [Arg<"InterpRef", "I">];
+  let Class = Generation;
 }
 
 def AddTypeQualifier : CppInterOpAPI {
@@ -1219,6 +1359,7 @@ qual can be ORed value of enum QualKind.}];
     Arg<"ConstTypeRef", "TyRef">,
     Arg<"QualKind", "qual">
   ];
+  let Class = Reflection;
 }
 
 def BeginStdStreamCapture : CppInterOpAPI {
@@ -1226,6 +1367,8 @@ def BeginStdStreamCapture : CppInterOpAPI {
 \param[in] fd_kind The stream to be captured.}];
   let ReturnType = "void";
   let Args = [Arg<"CaptureStreamKind", "fd_kind">];
+  let Class = Generation;
+  let ErrorCase = false;
 }
 
 def BestOverloadFunctionMatch : CppInterOpAPI {
@@ -1251,9 +1394,11 @@ ambiguous, the best viable candidates are appended to
     Arg<"const std::vector<FuncRef>&", "candidates">,
     Arg<"const std::vector<TemplateArgInfo>&", "explicit_types">,
     Arg<"const std::vector<TemplateArgInfo>&", "arg_types">,
-    Arg<"std::vector<FuncRef>&", "ambiguous_candidates">,
+    OutArg<"std::vector<FuncRef>&", "ambiguous_candidates">,
     Arg<"bool", "is_operator", "false">
   ];
+  let Hot = true;
+  let Class = ASTMutation;
 }
 
 def CodeComplete : CppInterOpAPI {
@@ -1269,6 +1414,8 @@ def CodeComplete : CppInterOpAPI {
     Arg<"unsigned", "complete_line", "1U">,
     Arg<"unsigned", "complete_column", "1U">
   ];
+  let Class = Generation;
+  let ErrorCase = false;
 }
 
 def DetectResourceDir : CppInterOpAPI {
@@ -1277,6 +1424,7 @@ In essence it asks clang to print its resource-dir and returns the path.
 \param[in] ClangBinaryName The name or full path of the compiler to ask.}];
   let ReturnType = "std::string";
   let Args = [Arg<"const char*", "ClangBinaryName", "\"clang\"">];
+  let Class = Generation;
 }
 
 def DetectSystemCompilerIncludePaths : CppInterOpAPI {
@@ -1288,11 +1436,15 @@ def DetectSystemCompilerIncludePaths : CppInterOpAPI {
     OutArg<"std::vector<std::string>&", "Paths">,
     Arg<"const char*", "CompilerName", "\"c++\"">
   ];
+  let Class = Generation;
+  let ErrorCase = false;
 }
 
 def EndStdStreamCapture : CppInterOpAPI {
   let Doc = "Ends recording the standard stream and returns the result as a string.";
   let ReturnType = "std::string";
+  let Class = Generation;
+  let ErrorCase = false;
 }
 
 def ExistsFunctionTemplate : CppInterOpAPI {
@@ -1303,6 +1455,7 @@ templated function of that type within the parent scope.}];
     Arg<"const std::string&", "name">,
     Arg<"ConstDeclRef", "parent", "nullptr">
   ];
+  let Class = Reflection;
 }
 
 def GetClassTemplateArgs : CppInterOpAPI {
@@ -1314,6 +1467,7 @@ def GetClassTemplateArgs : CppInterOpAPI {
     Arg<"ConstDeclRef", "templ_instance">,
     OutArg<"std::vector<TemplateArgInfo>&", "args">
   ];
+  let Class = Reflection;
 }
 
 def GetClassTemplateInstantiationArgs : CppInterOpAPI {
@@ -1327,6 +1481,7 @@ def GetClassTemplateInstantiationArgs : CppInterOpAPI {
     Arg<"ConstDeclRef", "templ_instance">,
     OutArg<"std::vector<TemplateArgInfo>&", "args">
   ];
+  let Class = Reflection;
 }
 
 def GetClassTemplatedMethods : CppInterOpAPI {
@@ -1340,12 +1495,16 @@ that is supplied as a parameter.}];
     Arg<"ConstDeclRef", "parent">,
     OutArg<"std::vector<FuncRef>&", "funcs">
   ];
+  let Class = ASTMutation;
 }
 
 def GetDefaultConstructor : CppInterOpAPI {
-  let Doc = "\\returns the default constructor of a class, if any.";
+  let Doc = [{\returns the default constructor of a class, if any; nullptr for
+a class in a dependent context (a class template's pattern, a member of one,
+or a partial specialization), whose members depend on template parameters.}];
   let ReturnType = "FuncRef";
   let Args = [Arg<"DeclRef", "DRef">];
+  let Class = ASTMutation;
 }
 
 def GetEnumConstantDatamembers : CppInterOpAPI {
@@ -1359,6 +1518,7 @@ def GetEnumConstantDatamembers : CppInterOpAPI {
     OutArg<"std::vector<DeclRef>&", "datamembers">,
     Arg<"bool", "include_enum_class", "true">
   ];
+  let Class = ASTMutation;
 }
 
 def GetEnums : CppInterOpAPI {
@@ -1368,6 +1528,7 @@ def GetEnums : CppInterOpAPI {
     Arg<"ConstDeclRef", "DRef">,
     OutArg<"std::vector<std::string>&", "Result">
   ];
+  let Class = Reflection;
 }
 
 def GetFunctionArgDefault : CppInterOpAPI {
@@ -1377,18 +1538,21 @@ def GetFunctionArgDefault : CppInterOpAPI {
     Arg<"ConstFuncRef", "func">,
     Arg<"size_t", "param_index">
   ];
+  let Class = Reflection;
 }
 
 def GetFunctionRequiredArgs : CppInterOpAPI {
   let Doc = "Gets the number of Required Arguments for the provided function.";
   let ReturnType = "size_t";
   let Args = [Arg<"ConstFuncRef", "func">];
+  let Class = Reflection;
 }
 
 def GetFunctionReturnType : CppInterOpAPI {
   let Doc = "Gets the return type of the provided function.";
   let ReturnType = "TypeRef";
   let Args = [Arg<"ConstFuncRef", "func">];
+  let Class = ASTMutation;
 }
 
 def IsAllocator : CppInterOpAPI {
@@ -1397,6 +1561,7 @@ def IsAllocator : CppInterOpAPI {
   let Args = [
     Arg<"ConstFuncRef", "func">
   ];
+  let Class = Reflection;
 }
 
 def IsDeallocator : CppInterOpAPI {
@@ -1413,6 +1578,7 @@ def IsDeallocator : CppInterOpAPI {
     Arg<"ConstFuncRef", "func">,
     OutArg<"std::vector<DeallocType>&", "VPP">
   ];
+  let Class = Reflection;
 }
 
 def GetFunctionSignature : CppInterOpAPI {
@@ -1420,6 +1586,7 @@ def GetFunctionSignature : CppInterOpAPI {
 form: void N::f(int i, double d, long l = 0, char ch = 'a').}];
   let ReturnType = "std::string";
   let Args = [Arg<"ConstFuncRef", "func">];
+  let Class = Reflection;
 }
 
 def GetFunctionTemplatedDecls : CppInterOpAPI {
@@ -1430,6 +1597,7 @@ un-instantiated/non-overloaded templated methods.}];
     Arg<"ConstDeclRef", "DRef">,
     OutArg<"std::vector<FuncRef>&", "methods">
   ];
+  let Class = ASTMutation;
 }
 
 def GetFunctionsUsingName : CppInterOpAPI {
@@ -1440,6 +1608,7 @@ passed as a parameter in this function.}];
     Arg<"ConstDeclRef", "DRef">,
     Arg<"const std::string&", "name">
   ];
+  let Class = Reflection;
 }
 
 def GetIncludePaths : CppInterOpAPI {
@@ -1452,6 +1621,8 @@ def GetIncludePaths : CppInterOpAPI {
     Arg<"bool", "withSystem", "false">,
     Arg<"bool", "withFlags", "false">
   ];
+  let Class = Reflection;
+  let ErrorCase = false;
 }
 
 def GetIntegerTypeFromEnumScope : CppInterOpAPI {
@@ -1459,6 +1630,7 @@ def GetIntegerTypeFromEnumScope : CppInterOpAPI {
 represents, so that you can store it properly in a box.}];
   let ReturnType = "TypeRef";
   let Args = [Arg<"ConstDeclRef", "DRef">];
+  let Class = Reflection;
 }
 
 def GetIntegerTypeFromEnumType : CppInterOpAPI {
@@ -1466,18 +1638,21 @@ def GetIntegerTypeFromEnumType : CppInterOpAPI {
 the enum represents.}];
   let ReturnType = "TypeRef";
   let Args = [Arg<"ConstTypeRef", "DRef">];
+  let Class = Reflection;
 }
 
 def GetOperatorArity : CppInterOpAPI {
   let Doc = "\\returns arity of the operator or kNone.";
   let ReturnType = "OperatorArity";
   let Args = [Arg<"ConstFuncRef", "op">];
+  let Class = Reflection;
 }
 
 def GetOperatorFromSpelling : CppInterOpAPI {
   let Doc = "\\returns operator representing the string.";
   let ReturnType = "Operator";
   let Args = [Arg<"const std::string&", "op">];
+  let Class = Reflection;
 }
 
 def GetQualifiedCompleteName : CppInterOpAPI {
@@ -1485,25 +1660,33 @@ def GetQualifiedCompleteName : CppInterOpAPI {
 the "qualified" name, it also gets the template arguments.}];
   let ReturnType = "std::string";
   let Args = [Arg<"ConstDeclRef", "DRef">];
+  let Class = Reflection;
 }
 
 def GetScopeFromCompleteName : CppInterOpAPI {
-  let Doc = [{When the namespace is known, then the parent doesn't need
-to be specified. This will probably be phased-out in
-future versions of the interop library.}];
+  let Doc = [{Gets the scope that a qualified name such as \c A::B::C
+names, as GetScope of each part in the scope that the part before it names.
+A leading \c :: names the global scope, as do \c :: and an empty name
+alone. \returns nullptr if a part names no scope or is empty after the
+first.}];
   let ReturnType = "DeclRef";
   let Args = [Arg<"const std::string&", "name">];
+  let Class = Lookup;
 }
 
 def GetSpellingFromOperator : CppInterOpAPI {
   let Doc = "\\returns string representation of the operator.";
   let ReturnType = "std::string";
   let Args = [Arg<"Operator", "op">];
+  let Class = Reflection;
+  let ErrorCase = false;
 }
 
 def GetVersion : CppInterOpAPI {
   let Doc = "\\returns the version string information of the library.";
   let ReturnType = "std::string";
+  let Class = Reflection;
+  let ErrorCase = false;
 }
 
 def GetBuildInfo : CppInterOpAPI {
@@ -1513,12 +1696,15 @@ filtered cmake cache flags). Embedded in trace reproducers and bug
 reports so a reviewer can compare their build to the reporter's.}];
 
   let ReturnType = "std::string";
+  let Class = Reflection;
+  let ErrorCase = false;
 }
 
 def HasDefaultConstructor : CppInterOpAPI {
   let Doc = "\\returns if a class has a default constructor.";
   let ReturnType = "bool";
   let Args = [Arg<"ConstDeclRef", "DRef">];
+  let Class = Reflection;
 }
 
 def InsertOrReplaceJitSymbol : CppInterOpAPI {
@@ -1530,6 +1716,7 @@ This is useful for providing implementations for symbols not linked in.
     Arg<"const char*", "linker_mangled_name">,
     Arg<"uint64_t", "address">
   ];
+  let Class = Generation;
 }
 
 def InstantiateTemplateFunctionFromString : CppInterOpAPI {
@@ -1537,6 +1724,7 @@ def InstantiateTemplateFunctionFromString : CppInterOpAPI {
 This function parses and instantiates a template function.}];
   let ReturnType = "FuncRef";
   let Args = [Arg<"const char*", "function_template">];
+  let Class = Generation;
 }
 
 def IsTemplateParmType : CppInterOpAPI {
@@ -1545,6 +1733,7 @@ def IsTemplateParmType : CppInterOpAPI {
   let Args = [
     Arg<"ConstTypeRef", "TyRef">
   ];
+  let Class = Reflection;
 }
 
 def IsPackExpansionType : CppInterOpAPI {
@@ -1553,12 +1742,14 @@ def IsPackExpansionType : CppInterOpAPI {
   let Args = [
     Arg<"ConstTypeRef", "TyRef">
   ];
+  let Class = Reflection;
 }
 
 def IsFunction : CppInterOpAPI {
   let Doc = "Checks if the scope is a function.";
   let ReturnType = "bool";
   let Args = [Arg<"ConstDeclRef", "DRef">];
+  let Class = Reflection;
 }
 
 def HasAttribute : CppInterOpAPI {
@@ -1572,18 +1763,21 @@ kind, AttrKind::None that it has none.}];
     Arg<"ConstDeclRef", "DRef">,
     Arg<"AttrKind", "kind">
   ];
+  let Class = Reflection;
 }
 
 def IsFunctionPointerType : CppInterOpAPI {
   let Doc = "Checks if the type is a function pointer.";
   let ReturnType = "bool";
   let Args = [Arg<"ConstTypeRef", "TyRef">];
+  let Class = Reflection;
 }
 
 def IsMethod : CppInterOpAPI {
   let Doc = "Checks if the provided parameter is a method.";
   let ReturnType = "bool";
   let Args = [Arg<"ConstFuncRef", "method">];
+  let Class = Reflection;
 }
 
 def IsOperator : CppInterOpAPI {
@@ -1591,6 +1785,7 @@ def IsOperator : CppInterOpAPI {
 overloaded operator.}];
   let ReturnType = "bool";
   let Args = [Arg<"ConstFuncRef", "func">];
+  let Class = Reflection;
 }
 
 def IsConversionOperator : CppInterOpAPI {
@@ -1598,12 +1793,14 @@ def IsConversionOperator : CppInterOpAPI {
 conversion operator, e.g. `operator int()`.}];
   let ReturnType = "bool";
   let Args = [Arg<"ConstFuncRef", "func">];
+  let Class = Reflection;
 }
 
 def IsPODType : CppInterOpAPI {
   let Doc = "Checks if the provided parameter is a Plain Old Data Type (POD).";
   let ReturnType = "bool";
   let Args = [Arg<"ConstTypeRef", "TyRef">];
+  let Class = Reflection;
 }
 
 def IsSmartPtrType : CppInterOpAPI {
@@ -1611,12 +1808,14 @@ def IsSmartPtrType : CppInterOpAPI {
 operator->.}];
   let ReturnType = "bool";
   let Args = [Arg<"ConstTypeRef", "TyRef">];
+  let Class = Reflection;
 }
 
 def IsTemplateSpecialization : CppInterOpAPI {
   let Doc = "Checks if it is a class template specialization class.";
   let ReturnType = "bool";
   let Args = [Arg<"ConstDeclRef", "DRef">];
+  let Class = Reflection;
 }
 
 def IsTypeDerivedFrom : CppInterOpAPI {
@@ -1626,6 +1825,7 @@ def IsTypeDerivedFrom : CppInterOpAPI {
     Arg<"ConstTypeRef", "derived">,
     Arg<"ConstTypeRef", "base">
   ];
+  let Class = Reflection;
 }
 
 def LookupConstructors : CppInterOpAPI {
@@ -1637,6 +1837,7 @@ supplied as a parameter.}];
     Arg<"ConstDeclRef", "parent">,
     OutArg<"std::vector<FuncRef>&", "funcs">
   ];
+  let Class = ASTMutation;
 }
 
 def LookupLibrary : CppInterOpAPI {
@@ -1644,6 +1845,7 @@ def LookupLibrary : CppInterOpAPI {
 \\returns the path to the library.}];
   let ReturnType = "std::string";
   let Args = [Arg<"const char*", "lib_name">];
+  let Class = Lookup;
 }
 
 def MakeFunctionCallable_interp : CppInterOpAPI {
@@ -1657,6 +1859,9 @@ a uniform interface to call it from compiled code.}];
     Arg<"InterpRef", "I">,
     Arg<"ConstFuncRef", "func">
   ];
+  let Hot = true;
+  let Watch = ["Cpp::(anonymous namespace)::make_wrapper"];
+  let Class = Generation;
 }
 
 def SearchLibrariesForSymbol : CppInterOpAPI {
@@ -1667,6 +1872,7 @@ potentially mangled symbol name.}];
     Arg<"const char*", "mangled_name">,
     Arg<"bool", "search_system", "true">
   ];
+  let Class = Lookup;
 }
 
 def Undo : CppInterOpAPI {
@@ -1675,6 +1881,8 @@ def Undo : CppInterOpAPI {
 \\returns 0 on success, non-zero on failure.}];
   let ReturnType = "int";
   let Args = [Arg<"unsigned", "N", "1">];
+  let Class = Generation;
+  let ErrorCase = false;
 }
 
 def UnloadLibrary : CppInterOpAPI {
@@ -1682,13 +1890,26 @@ def UnloadLibrary : CppInterOpAPI {
 by calling dlclose.}];
   let ReturnType = "void";
   let Args = [Arg<"const char*", "lib_stem">];
+  let Class = Generation;
 }
 
 def UseExternalInterpreter : CppInterOpAPI {
   let Doc = [{Sets the Interpreter instance with an external interpreter,
-meant to be called before any other API calls.}];
+meant to be called before any other API calls. \c I is the interpreter the
+caller created: a \c clang::Interpreter* with clang-repl, a
+\c cling::Interpreter* with cling. The caller keeps owning it and must keep
+it alive while it is registered. While registered, \c I's diagnostics pass
+through CppInterOp's consumer first. Call DeleteInterpreter before destroying
+\c I; it gives \c I's DiagnosticsEngine back the consumer it had, and leaves
+\c I alive. With clang-repl, CppInterOp registers its own handle that
+borrows \c I: ActivateInterpreter and DeleteInterpreter take either, every
+other API only the handle that GetInterpreter() returns. It runs in-process,
+without the setup that CreateInterpreter adds (among others output
+redirection, out-of-process execution, device compilation and the runtime
+declarations).}];
   let ReturnType = "void";
   let Args = [Arg<"InterpRef", "I">];
+  let Class = Generation;
 }
 
 def MakeFunctionCallable : CppInterOpAPI {
@@ -1698,6 +1919,8 @@ uniform interface to call it from compiled code.}];
   let NoCWrapper = true;
   let ReturnType = "JitCall";
   let Args = [Arg<"ConstFuncRef", "func">];
+  let Hot = true;
+  let Class = Generation;
 }
 
 // --- Runtime vtable overlay: replace virtual slots on a live object ---
@@ -1742,12 +1965,17 @@ overlay does not touch and is rejected outright -- see \returns.
            callback also must not destroy this overlay (the original dtor
            still has to run after it returns). Stack-only destruction (D1)
            does not trigger the callback. Pass nullptr to skip the dtor
-           hook entirely (zero per-call overhead, slot not patched).
+           hook entirely (zero per-call overhead, slot not patched). A
+           non-null \c on_destroy needs \c base's vtable to start with
+           its virtual destructor: the first virtual function declared in
+           the root of its primary-base chain.
 \param[in] cleanup_data Opaque pointer passed back to \c on_destroy.
 \returns nullptr if \c inst is null, \c methods or \c overlay_fns is
          null while \c n_overlays is not 0, any method is null or not
-         virtual, \c base is not a polymorphic class, or \c base has
-         multiple polymorphic direct bases or any virtual base.}];
+         virtual, any of \c overlay_fns is null, \c base is not a
+         polymorphic class, \c base has multiple polymorphic direct bases
+         or any virtual base, or \c on_destroy is not null and \c base's
+         vtable does not start with its virtual destructor.}];
   let NoCWrapper = true;
   let ReturnType = "VTableOverlay*";
   let Args = [
@@ -1760,6 +1988,7 @@ overlay does not touch and is rejected outright -- see \returns.
     Arg<"VTableOverlayDtorHook", "on_destroy", "nullptr">,
     Arg<"void*", "cleanup_data", "nullptr">
   ];
+  let Class = Generation;
 }
 
 def DestroyVTableOverlay : CppInterOpAPI {
@@ -1768,6 +1997,7 @@ overlay. Null-safe.}];
   let NoCWrapper = true;
   let ReturnType = "void";
   let Args = [Arg<"VTableOverlay*", "overlay">];
+  let Class = Generation;
 }
 
 def IsIntegerType : CppInterOpAPI {
@@ -1778,12 +2008,14 @@ If \p s is non-null, it is set to the signedness of the type.}];
     Arg<"ConstTypeRef", "TyRef">,
     Arg<"Signedness*", "s", "nullptr">
   ];
+  let Class = Reflection;
 }
 
 def IsFloatingType : CppInterOpAPI {
   let Doc = "Checks if type has a floating representation.";
   let ReturnType = "bool";
   let Args = [Arg<"ConstTypeRef", "TyRef">];
+  let Class = Reflection;
 }
 
 def IsSameType : CppInterOpAPI {
@@ -1794,6 +2026,7 @@ i.e. have the same canonical type.}];
     Arg<"ConstTypeRef", "type_a">,
     Arg<"ConstTypeRef", "type_b">
   ];
+  let Class = Reflection;
 }
 
 def IsFunctionConversion : CppInterOpAPI {
@@ -1806,10 +2039,12 @@ function types, or pointers or member pointers to function types.
     Arg<"ConstTypeRef", "from">,
     Arg<"ConstTypeRef", "to">
   ];
+  let Class = Reflection;
 }
 
 def IsVoidPointerType : CppInterOpAPI {
   let Doc = "Checks if type is a void pointer.";
   let ReturnType = "bool";
   let Args = [Arg<"ConstTypeRef", "TyRef">];
+  let Class = Reflection;
 }

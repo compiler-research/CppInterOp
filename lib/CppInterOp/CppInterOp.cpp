@@ -20,6 +20,10 @@
 #include "Sins.h" // for access to private members
 #include "Tracing.h"
 
+#ifndef CPPINTEROP_USE_CLING
+#include "CppInterOpInterpreter.h"
+#endif
+
 // MSan workaround for clang-repl <= 23: __clang_Interpreter_SetValueNoAlloc
 // receives JIT-emitted values through varargs, and MSan cannot track shadow
 // across that JIT/native boundary -- the returned Value carries correct bits
@@ -102,6 +106,7 @@
 #include "llvm/Support/Error.h"
 #include "llvm/Support/FileSystem.h"
 #include "llvm/Support/ManagedStatic.h"
+#include "llvm/Support/MathExtras.h"
 #include "llvm/Support/Path.h"
 #include "llvm/Support/Process.h"
 #include "llvm/Support/Signals.h"
@@ -119,10 +124,10 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
-#include <deque>
 #include <iostream>
 #include <iterator>
 #include <limits>
+#include <list>
 #include <map>
 #include <memory>
 #include <optional>
@@ -211,9 +216,9 @@ struct InterpreterShutdown {
 };
 
 // Function-static storage for interpreters
-static std::deque<InterpreterInfo>&
+static std::list<InterpreterInfo>&
 GetInterpreters(bool SetCrashHandler = true) {
-  static llvm::ManagedStatic<std::deque<InterpreterInfo>> sInterpreters;
+  static llvm::ManagedStatic<std::list<InterpreterInfo>> sInterpreters;
   static std::once_flag ProcessInitialized;
   std::call_once(ProcessInitialized, [SetCrashHandler]() {
     if (SetCrashHandler)
@@ -249,8 +254,8 @@ GetInterpreters(bool SetCrashHandler = true) {
 
 // Global crash handler for the entire process
 static void DefaultProcessCrashHandler(void*) {
-  // Access the static deque via the getter
-  std::deque<InterpreterInfo>& Interps = GetInterpreters();
+  // Access the static list via the getter
+  std::list<InterpreterInfo>& Interps = GetInterpreters();
 
   llvm::errs() << "\n**************************************************\n";
   llvm::errs() << "  CppInterOp CRASH DETECTED\n";
@@ -286,9 +291,12 @@ static void DefaultProcessCrashHandler(void*) {
   llvm::sys::Process::Exit(/*RetCode=*/1, /*NoCleanup=*/false);
 }
 
+/// \p Owned: CppInterOp deletes \p I. \p SetCrashHandler: CppInterOp, not
+/// a host, owns the process's signal handlers.
 static void RegisterInterpreter(compat::Interpreter* I, bool Owned,
+                                bool SetCrashHandler,
                                 std::vector<std::string> ArgvStorage = {}) {
-  std::deque<InterpreterInfo>& Interps = GetInterpreters(Owned);
+  std::list<InterpreterInfo>& Interps = GetInterpreters(SetCrashHandler);
   Interps.emplace_back(I, Owned, std::move(ArgvStorage));
   InstallDiagConsumer(&Interps.back());
 }
@@ -317,7 +325,7 @@ CPPINTEROP_API InterpreterInfo* GetInterpInfo(InterpRef I) {
 
 InterpRef GetInterpreter() {
   INTEROP_TRACE();
-  std::deque<InterpreterInfo>& Interps = GetInterpreters();
+  std::list<InterpreterInfo>& Interps = GetInterpreters();
   if (Interps.empty())
     return INTEROP_RETURN(nullptr);
   return INTEROP_RETURN(Interps.back().Interpreter);
@@ -329,8 +337,31 @@ void UseExternalInterpreter(InterpRef I) {
     return INTEROP_VOID_RETURN();
   assert(GetInterpreters(false).empty() && "sInterpreter already in use!");
   SkipShutDown = true;
-  RegisterInterpreter(unwrap<compat::Interpreter>(I), /*Owned=*/false);
+#ifdef CPPINTEROP_USE_CLING
+  RegisterInterpreter(unwrap<compat::Interpreter>(I), /*Owned=*/false,
+                      /*SetCrashHandler=*/false);
+#else
+  // I is the host's clang::Interpreter, not our wrapper around one. Own a
+  // wrapper that borrows it; deleting the wrapper leaves I alone. The
+  // registry owns the wrapper.
+  // NOLINTNEXTLINE(cppcoreguidelines-owning-memory)
+  RegisterInterpreter(new compat::Interpreter(*unwrap<clang::Interpreter>(I)),
+                      /*Owned=*/true, /*SetCrashHandler=*/false);
+#endif
   return INTEROP_VOID_RETURN();
+}
+
+/// Whether \p Info is \p I: CppInterOp's handle or, with clang-repl, the
+/// host's interpreter that UseExternalInterpreter was given.
+static bool IsInterpreter(const InterpreterInfo& Info, InterpRef I) {
+  if (Info.Interpreter == unwrap<compat::Interpreter>(I))
+    return true;
+#ifndef CPPINTEROP_USE_CLING
+  const clang::Interpreter& Inner = *Info.Interpreter;
+  return &Inner == unwrap<clang::Interpreter>(I);
+#else
+  return false;
+#endif
 }
 
 bool ActivateInterpreter(InterpRef I) {
@@ -338,41 +369,45 @@ bool ActivateInterpreter(InterpRef I) {
   if (!I)
     return INTEROP_RETURN(false);
 
-  std::deque<InterpreterInfo>& Interps = GetInterpreters();
-  auto* Interp = unwrap<compat::Interpreter>(I);
-  auto found =
-      std::find_if(Interps.begin(), Interps.end(), [Interp](const auto& Info) {
-        return Info.Interpreter == Interp;
-      });
+  std::list<InterpreterInfo>& Interps = GetInterpreters();
+  auto found = llvm::find_if(Interps, [I](const InterpreterInfo& Info) {
+    return IsInterpreter(Info, I);
+  });
   if (found == Interps.end())
     return INTEROP_RETURN(false);
 
-  if (std::next(found) != Interps.end()) // if not already last element.
-    std::rotate(found, found + 1, Interps.end());
+  // Relinks the node: the info, and pointers into it, stay where they are.
+  Interps.splice(Interps.end(), Interps, found);
 
   return INTEROP_RETURN(true); // success
 }
 
+/// Erase \p It, giving a host that keeps the interpreter its consumer back
+/// first, while the interpreter is still alive.
+static void UnregisterInterpreter(std::list<InterpreterInfo>& Interps,
+                                  std::list<InterpreterInfo>::iterator It) {
+  UninstallDiagConsumer(*It);
+  Interps.erase(It); // Triggers ~InterpreterInfo() and potential delete
+}
+
 bool DeleteInterpreter(InterpRef I /*=nullptr*/) {
   INTEROP_TRACE(I);
-  std::deque<InterpreterInfo>& Interps = GetInterpreters();
+  std::list<InterpreterInfo>& Interps = GetInterpreters();
   if (Interps.empty())
     return INTEROP_RETURN(false);
 
   if (!I) {
-    Interps.pop_back(); // Triggers ~InterpreterInfo() and potential delete
+    UnregisterInterpreter(Interps, std::prev(Interps.end()));
     return INTEROP_RETURN(true);
   }
 
-  auto* Interp = unwrap<compat::Interpreter>(I);
-  auto found =
-      std::find_if(Interps.begin(), Interps.end(), [Interp](const auto& Info) {
-        return Info.Interpreter == Interp;
-      });
+  auto found = llvm::find_if(Interps, [I](const InterpreterInfo& Info) {
+    return IsInterpreter(Info, I);
+  });
   if (found == Interps.end())
     return INTEROP_RETURN(false); // failure
 
-  Interps.erase(found);
+  UnregisterInterpreter(Interps, found);
   return INTEROP_RETURN(true);
 }
 
@@ -654,9 +689,11 @@ bool IsAggregate(ConstDeclRef DRef) {
     if (ValD->getType()->isArrayType())
       return INTEROP_RETURN(true);
 
-  // struct, class, union
-  if (const auto* CXXRD = dyn_cast_or_null<CXXRecordDecl>(D))
-    return INTEROP_RETURN(CXXRD->isAggregate());
+  // struct, class, union; only a definition knows whether it is one.
+  if (const auto* CXXRD = dyn_cast_or_null<CXXRecordDecl>(D)) {
+    CXXRD = CXXRD->getDefinition();
+    return INTEROP_RETURN(CXXRD && CXXRD->isAggregate());
+  }
 
   return INTEROP_RETURN(false);
 }
@@ -1066,8 +1103,14 @@ size_t GetSizeOfType(ConstTypeRef TyRef) {
   if (!TyRef)
     return INTEROP_RETURN(0);
   QualType QT = QualType::getFromOpaquePtr(TyRef.data);
-  if (const auto* RT = QT->getAs<RecordType>())
-    return INTEROP_RETURN(SizeOf(RT->getDecl()));
+  // A class without a layout (incomplete or invalid), or an array of one,
+  // has no size. SizeOf is 0 only for such a class: an empty class has
+  // size 1.
+  if (const auto* RT = QT->getBaseElementTypeUnsafe()->getAs<RecordType>()) {
+    size_t Size = SizeOf(RT->getDecl());
+    if (!Size || !QT->isArrayType())
+      return INTEROP_RETURN(Size);
+  }
 
   auto TI = getSema().getASTContext().getTypeInfo(QT);
   size_t TypeSize = TI.Width;
@@ -1312,16 +1355,24 @@ DeclRef GetScope(const std::string& name, ConstDeclRef parent) {
 
 DeclRef GetScopeFromCompleteName(const std::string& name) {
   INTEROP_TRACE(name);
+  if (name.empty() || name == "::")
+    return INTEROP_RETURN(GetGlobalScope());
   std::string delim = "::";
   size_t start = 0;
   size_t end = name.find(delim);
   DeclRef curr_scope = nullptr;
-  while (end != std::string::npos) {
-    curr_scope = GetScope(name.substr(start, end - start), curr_scope);
+  while (true) {
+    std::string part = name.substr(start, end - start);
+    // GetScope("") is the global scope, which only a leading "::" names.
+    if (part.empty() && start != 0)
+      return INTEROP_RETURN(nullptr);
+    curr_scope = GetScope(part, curr_scope);
+    // A null scope means the global one to GetScope: stop at a missing part.
+    if (!curr_scope || end == std::string::npos)
+      return INTEROP_RETURN(curr_scope);
     start = end + delim.length();
     end = name.find(delim, start);
   }
-  return INTEROP_RETURN(GetScope(name.substr(start, end), curr_scope));
 }
 
 // Sema::CurScope is private, but we need to reseat it briefly to drive
@@ -1412,6 +1463,9 @@ clang::NamedDecl* LookupUnqualified(clang::Sema& S,
 
 DeclRef GetNamed(const std::string& name, ConstDeclRef parent /*= nullptr*/) {
   INTEROP_TRACE(name, parent);
+  // Lookup finds nothing by an empty name: do not complete the parent.
+  if (name.empty())
+    return INTEROP_RETURN(nullptr);
   clang::DeclContext* Within = nullptr;
   if (parent) {
     auto* D = unwrap<clang::Decl>(GetUnderlyingScope(parent));
@@ -1469,6 +1523,9 @@ DeclRef GetNamed(const std::string& name, ConstDeclRef parent /*= nullptr*/) {
 
 bool IsVisibleName(const std::string& name, ConstDeclRef parent /*= nullptr*/) {
   INTEROP_TRACE(name, parent);
+  // Lookup finds nothing by an empty name: do not complete the parent.
+  if (name.empty())
+    return INTEROP_RETURN(false);
   clang::DeclContext* Within = nullptr;
   if (parent) {
     auto* D = unwrap<clang::Decl>(GetUnderlyingScope(parent));
@@ -1476,6 +1533,14 @@ bool IsVisibleName(const std::string& name, ConstDeclRef parent /*= nullptr*/) {
     // Nothing is visible from a parent that is not a scope.
     if (!Within)
       return INTEROP_RETURN(false);
+    // Lookup in a class or an enumeration needs its definition. Complete
+    // the class, instantiating it if needed, as GetNamed does.
+    if (llvm::isa<clang::TagDecl>(D)) {
+      Within = llvm::dyn_cast_or_null<clang::DeclContext>(
+          unwrap<clang::Decl>(GetOrForceDefinition(DeclRef(D))));
+      if (!Within)
+        return INTEROP_RETURN(false);
+    }
   }
   compat::SynthesizingCodeRAII RAII(&getInterp());
   if (Within)
@@ -1556,10 +1621,31 @@ DeclRef GetBaseClass(ConstDeclRef DRef, size_t ibase) {
   return INTEROP_RETURN(nullptr);
 }
 
+// Paths to a base that also find ambiguities. GCC's -Wmaybe-uninitialized
+// false-positives on its construction only under ASan:
+// -fsanitize=address keeps the SmallDenseMap's union storage live across
+// poison/unpoison calls and blocks the SROA pass that normally folds away
+// the LargeRep read on the Small==true branch. The load survives into the
+// IR the uninit pass sees, and it can no longer prove the `Small` guard.
+// Clang's analyzer does not false-positive here; plain-O2 GCC does not
+// either. Narrow the suppression to GCC + ASan.
+#if defined(__GNUC__) && !defined(__clang__) && defined(__SANITIZE_ADDRESS__)
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wmaybe-uninitialized"
+#endif
+static CXXBasePaths MakeBasePaths() {
+  return CXXBasePaths(/*FindAmbiguities=*/true, /*RecordPaths=*/true,
+                      /*DetectVirtual=*/false);
+}
+#if defined(__GNUC__) && !defined(__clang__) && defined(__SANITIZE_ADDRESS__)
+#pragma GCC diagnostic pop
+#endif
+
 // FIXME: Consider dropping this interface as it seems the same as
 // IsTypeDerivedFrom.
-bool IsSubclass(ConstDeclRef derived, ConstDeclRef base) {
-  INTEROP_TRACE(derived, base);
+bool IsSubclass(ConstDeclRef derived, ConstDeclRef base,
+                bool check_access /*=false*/) {
+  INTEROP_TRACE(derived, base, check_access);
   if (derived == base)
     return INTEROP_RETURN(true);
 
@@ -1574,6 +1660,24 @@ bool IsSubclass(ConstDeclRef derived, ConstDeclRef base) {
 
   const auto* Derived = cast<CXXRecordDecl>(derived_D);
   const auto* Base = cast<CXXRecordDecl>(base_D);
+  if (check_access) {
+    // Outside the class and its friends a derived-to-base conversion needs a
+    // public path, and one base subobject [conv.ptr]p3. Of several paths to
+    // the base the most accessible counts.
+    auto& S = getSema();
+    CXXBasePaths Paths = MakeBasePaths();
+    compat::SynthesizingCodeRAII RAII(&getInterp());
+    QualType BaseTy = QualType::getFromOpaquePtr(GetTypeFromScope(Base).data);
+    if (!S.IsDerivedFrom(
+            GetValidSLoc(S),
+            QualType::getFromOpaquePtr(GetTypeFromScope(Derived).data), BaseTy,
+            Paths) ||
+        Paths.isAmbiguous(S.getASTContext().getCanonicalType(BaseTy)))
+      return INTEROP_RETURN(false);
+    return INTEROP_RETURN(llvm::any_of(Paths, [](const CXXBasePath& Path) {
+      return Path.Access == AS_public;
+    }));
+  }
   return INTEROP_RETURN(
       IsTypeDerivedFrom(GetTypeFromScope(Derived), GetTypeFromScope(Base)));
 }
@@ -1684,22 +1788,7 @@ int64_t GetBaseClassOffset(ConstDeclRef derived, ConstDeclRef base,
     return INTEROP_RETURN(0);
   const auto* DCXXRD = cast<CXXRecordDecl>(DD);
   const auto* BCXXRD = cast<CXXRecordDecl>(BD);
-  // GCC's -Wmaybe-uninitialized false-positives here only under ASan:
-  // -fsanitize=address keeps the SmallDenseMap's union storage live across
-  // poison/unpoison calls and blocks the SROA pass that normally folds away
-  // the LargeRep read on the Small==true branch. The load survives into the
-  // IR the uninit pass sees, and it can no longer prove the `Small` guard.
-  // Clang's analyzer does not false-positive here; plain-O2 GCC does not
-  // either. Narrow the suppression to GCC + ASan.
-#if defined(__GNUC__) && !defined(__clang__) && defined(__SANITIZE_ADDRESS__)
-#pragma GCC diagnostic push
-#pragma GCC diagnostic ignored "-Wmaybe-uninitialized"
-#endif
-  CXXBasePaths Paths(/*FindAmbiguities=*/true, /*RecordPaths=*/true,
-                     /*DetectVirtual=*/false);
-#if defined(__GNUC__) && !defined(__clang__) && defined(__SANITIZE_ADDRESS__)
-#pragma GCC diagnostic pop
-#endif
+  CXXBasePaths Paths = MakeBasePaths();
   ASTContext& C = getSema().getASTContext();
   // There is no offset of a class that is not a base, nor of a base that
   // occurs more than once, as in a diamond without virtual inheritance.
@@ -1763,6 +1852,12 @@ static void GetClassDecls(ConstDeclRef DRef, std::vector<HandleType>& methods) {
       }
       if (CXXCD->isDeleted())
         continue;
+      // The derived class declares its own default constructor whenever it
+      // inherits one, and inherited copy and move constructors are never
+      // candidates ([over.match.funcs]). Base(int = 0) and Base(...) stay.
+      if ((CXXCD->getNumParams() == 0 && !CXXCD->isVariadic()) ||
+          CXXCD->isCopyOrMoveConstructor())
+        continue;
 
       // Result is appended to the decls, i.e. CXXRD, iterator
       // non-shadowed decl will be push_back later
@@ -1801,6 +1896,11 @@ FuncRef GetDefaultConstructor(compat::Interpreter& interp, DeclRef DRef) {
     return nullptr;
 
   auto* CXXRD = unwrap<clang::CXXRecordDecl>(DRef);
+  // A class template's pattern, a member of one, or a partial
+  // specialization: Sema declares no special member in a dependent context,
+  // and LookupDefaultConstructor asserts there.
+  if (CXXRD->isDependentContext())
+    return nullptr;
   compat::SynthesizingCodeRAII RAII(&getInterp());
   return interp.getCI()->getSema().LookupDefaultConstructor(CXXRD);
 }
@@ -3543,6 +3643,28 @@ constexpr int kDeletingDtorSlot = 0;
 constexpr int kDeletingDtorSlot = 1;
 #endif
 
+// True if kDeletingDtorSlot, which on_destroy patches, holds RD's deleting
+// destructor. It holds a user method if the destructor is not virtual, and
+// another entry if a virtual function is declared before the destructor.
+static bool hasDeletingDtorAtFixedSlot(const CXXRecordDecl* RD) {
+  ASTContext& C = getASTContext();
+  ArrayRef<VTableComponent> Slots;
+  if (C.getTargetInfo().getCXXABI().isMicrosoft()) {
+    auto* VTC = llvm::cast<MicrosoftVTableContext>(C.getVTableContext());
+    Slots = VTC->getVFTableLayout(RD, CharUnits::Zero()).vtable_components();
+    // The vftable points past its RTTI entry, which leads the layout.
+    if (!Slots.empty() && Slots.front().isRTTIKind())
+      Slots = Slots.drop_front();
+  } else {
+    auto* VTC = llvm::cast<ItaniumVTableContext>(C.getVTableContext());
+    const VTableLayout& L = VTC->getVTableLayout(RD);
+    Slots = L.vtable_components().drop_front(L.getAddressPointIndices()[0]);
+  }
+  return Slots.size() > kDeletingDtorSlot &&
+         Slots[kDeletingDtorSlot].getKind() ==
+             VTableComponent::CK_DeletingDtorPointer;
+}
+
 VTableOverlay*
 MakeVTableOverlay(void* inst, ConstDeclRef base, const ConstFuncRef* methods,
                   void* const* overlay_fns, std::size_t n_overlays,
@@ -3550,7 +3672,10 @@ MakeVTableOverlay(void* inst, ConstDeclRef base, const ConstFuncRef* methods,
                   VTableOverlayDtorHook on_destroy, void* cleanup_data) {
   INTEROP_TRACE(inst, base, methods, overlay_fns, n_overlays,
                 n_extra_prefix_slots, on_destroy, cleanup_data);
-  if (!inst || (n_overlays && (!methods || !overlay_fns)))
+  // A null function would crash the next virtual call through its slot.
+  if (!inst || (n_overlays && (!methods || !overlay_fns)) ||
+      llvm::is_contained(llvm::ArrayRef<void*>(overlay_fns, n_overlays),
+                         nullptr))
     return INTEROP_RETURN(nullptr);
   // Refuse layouts the single-primary-vptr overlay cannot fully express,
   // so the caller cannot silently produce mis-dispatching objects. Must run
@@ -3560,6 +3685,8 @@ MakeVTableOverlay(void* inst, ConstDeclRef base, const ConstFuncRef* methods,
   if (RD)
     RD = RD->getDefinition();
   if (!RD || !RD->isPolymorphic() || hasComplexVTableLayout(RD))
+    return INTEROP_RETURN(nullptr);
+  if (on_destroy && !hasDeletingDtorAtFixedSlot(RD))
     return INTEROP_RETURN(nullptr);
 
   int total_method_slots = vtableMethodSlotCount(base);
@@ -3794,6 +3921,24 @@ intptr_t GetVariableOffset(compat::Interpreter& I, Decl* D,
 
   auto& C = I.getSema().getASTContext();
 
+  // A member of an anonymous struct or union, as lookup finds it. At
+  // namespace scope the anonymous union is a variable: add the offsets of
+  // the fields that lead to the member to its address. In a class, the walk
+  // below adds the offsets of the anonymous objects that hold the field.
+  if (auto* IFD = llvm::dyn_cast<IndirectFieldDecl>(D)) {
+    if (VarDecl* VD = IFD->getVarDecl()) {
+      intptr_t Addr = GetVariableOffset(I, VD, nullptr);
+      if (!Addr)
+        return 0;
+      for (NamedDecl* ND : llvm::drop_begin(IFD->chain()))
+        Addr +=
+            C.toCharUnitsFromBits(C.getFieldOffset(llvm::cast<FieldDecl>(ND)))
+                .getQuantity();
+      return Addr;
+    }
+    D = IFD->getAnonField();
+  }
+
   if (auto* FD = llvm::dyn_cast<FieldDecl>(D)) {
     compat::SynthesizingCodeRAII RAII(&getInterp());
     clang::RecordDecl* FieldParentRecordDecl = FD->getParent();
@@ -3801,6 +3946,9 @@ intptr_t GetVariableOffset(compat::Interpreter& I, Decl* D,
     while (FieldParentRecordDecl->isAnonymousStructOrUnion()) {
       clang::RecordDecl* anon = FieldParentRecordDecl;
       FieldParentRecordDecl = llvm::dyn_cast<RecordDecl>(anon->getParent());
+      // An anonymous union at namespace scope is a variable, not a field.
+      if (!FieldParentRecordDecl)
+        return 0;
       for (auto F = FieldParentRecordDecl->field_begin();
            F != FieldParentRecordDecl->field_end(); ++F) {
         const auto* RT = F->getType()->getAs<RecordType>();
@@ -3845,6 +3993,14 @@ intptr_t GetVariableOffset(compat::Interpreter& I, Decl* D,
         RD = RD->getCanonicalDecl();
         while (BaseCXXRD != RD) {
           CXXRecordDecl* Parent = direction.at(RD);
+          // The offset of a virtual base depends on the complete object, and
+          // the layout of Parent has none for it.
+          if (llvm::any_of(Parent->bases(), [&](const CXXBaseSpecifier& B) {
+                return B.isVirtual() &&
+                       B.getType()->getAsCXXRecordDecl()->getCanonicalDecl() ==
+                           RD;
+              }))
+            return 0;
           offset +=
               C.getASTRecordLayout(Parent).getBaseClassOffset(RD).getQuantity();
           RD = Parent;
@@ -3859,9 +4015,14 @@ intptr_t GetVariableOffset(compat::Interpreter& I, Decl* D,
   if (auto* VD = llvm::dyn_cast<VarDecl>(D)) {
     auto GD = GlobalDecl(VD);
     std::string mangledName;
-    compat::maybeMangleDeclName(GD, mangledName);
-    void* address = llvm::sys::DynamicLibrary::SearchForAddressOfSymbol(
-        mangledName.c_str());
+    // No loaded binary defines a variable without external linkage. A symbol
+    // of the same spelling that one exports is not this variable.
+    void* address = nullptr;
+    if (VD->hasExternalFormalLinkage()) {
+      compat::maybeMangleDeclName(GD, mangledName);
+      address = llvm::sys::DynamicLibrary::SearchForAddressOfSymbol(
+          mangledName.c_str());
+    }
 
     // Instantiate an available inline definition before a lookup falls back
     // to the heavier library symbol resolution. Leave externally supplied
@@ -3968,6 +4129,8 @@ intptr_t GetVariableOffset(compat::Interpreter& I, Decl* D,
         return ForceCodeGen(VD, I);
       return llvm::Error::success();
     }();
+    if (mangledName.empty())
+      compat::maybeMangleDeclName(GD, mangledName);
     // The emission also fails for what earlier input left behind; the
     // variable can still be there.
     auto VDAorErr = compat::getSymbolAddress(I, StringRef(mangledName));
@@ -5994,21 +6157,6 @@ InterpRef CreateInterpreter(const std::vector<const char*>& Args /*={}*/,
   auto* I = Interp.release();
 #endif
 
-  // Honor -mllvm.
-  //
-  // FIXME: Remove this, one day.
-  // This should happen AFTER plugins have been loaded!
-  const CompilerInstance* Clang = I->getCI();
-  if (!Clang->getFrontendOpts().LLVMArgs.empty()) {
-    unsigned NumArgs = Clang->getFrontendOpts().LLVMArgs.size();
-    auto Args = std::make_unique<const char*[]>(NumArgs + 2);
-    Args[0] = "clang (LLVM option parsing)";
-    for (unsigned i = 0; i != NumArgs; ++i)
-      Args[i + 1] = Clang->getFrontendOpts().LLVMArgs[i].c_str();
-    Args[NumArgs + 1] = nullptr;
-    llvm::cl::ParseCommandLineOptions(NumArgs + 1, Args.get());
-  }
-
   if (!T.isWasm())
     AddLibrarySearchPaths(ResourceDir, I);
 
@@ -6025,7 +6173,8 @@ InterpRef CreateInterpreter(const std::vector<const char*>& Args /*={}*/,
   )");
   }
 
-  RegisterInterpreter(I, /*Owned=*/true, std::move(ArgvStorage));
+  RegisterInterpreter(I, /*Owned=*/true, /*SetCrashHandler=*/true,
+                      std::move(ArgvStorage));
 
 // Define runtime symbols in the JIT dylib for clang-repl
 #if !defined(CPPINTEROP_USE_CLING) && !defined(__EMSCRIPTEN__)
@@ -6184,8 +6333,7 @@ int Process(const char* code) {
 // doesn't list (`__int128`, `_BitInt`, `_Float16`, ...), so by the time
 // we get here QT is non-null and BT->getKind() is one of the enumerated
 // arms. Records, pointers and references fall through to K_PtrOrObj.
-// See memory/clang_value_wide_types_gap.md for the upstream follow-up
-// that would broaden Value's coverage.
+// Supporting the wider types needs clang::Value to cover them upstream.
 static Cpp::Box::Kind classifyByQualType(clang::QualType QT) {
   if (const auto* BT = QT->getAs<clang::BuiltinType>()) {
     switch (BT->getKind()) {
@@ -6341,8 +6489,13 @@ bool InsertOrReplaceJitSymbol(compat::Interpreter& I,
   using namespace llvm;
   using namespace llvm::orc;
 
+  llvm::orc::LLJIT* JitPtr = compat::getExecutionEngine(I);
+  if (!JitPtr) {
+    errs() << "[InsertOrReplaceJitSymbol] error: the executor has no LLJIT\n";
+    return true;
+  }
+  llvm::orc::LLJIT& Jit = *JitPtr;
   auto Symbol = compat::getSymbolAddress(I, linker_mangled_name);
-  llvm::orc::LLJIT& Jit = *compat::getExecutionEngine(I);
   llvm::orc::ExecutionSession& ES = Jit.getExecutionSession();
   JITDylib& DyLib = *Jit.getProcessSymbolsJITDylib().get();
 
@@ -6364,7 +6517,7 @@ bool InsertOrReplaceJitSymbol(compat::Interpreter& I,
 
   // Let's inject it.
   llvm::orc::SymbolMap InjectedSymbols;
-  auto& DL = compat::getExecutionEngine(I)->getDataLayout();
+  auto& DL = Jit.getDataLayout();
   char GlobalPrefix = DL.getGlobalPrefix();
   std::string tmp(linker_mangled_name);
   if (GlobalPrefix != '\0') {
@@ -6847,7 +7000,12 @@ void GetOperator(ConstDeclRef DRef, Operator op,
 
 ObjectRef Allocate(DeclRef DRef, size_t count) {
   INTEROP_TRACE(DRef, count);
-  return INTEROP_RETURN((ObjectRef)::operator new(Cpp::SizeOf(DRef) * count));
+  // A product that wraps would allocate less than count objects need.
+  bool Overflowed = false;
+  size_t Size = llvm::SaturatingMultiply(Cpp::SizeOf(DRef), count, &Overflowed);
+  if (Overflowed)
+    return INTEROP_RETURN(nullptr);
+  return INTEROP_RETURN((ObjectRef)::operator new(Size));
 }
 
 void Deallocate(DeclRef DRef, ObjectRef address, size_t count) {

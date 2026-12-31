@@ -1,42 +1,43 @@
 name: clang-tidy-review
 
+# clang-tidy on the lines a pull request changes, with the .clang-tidy
+# nearest each file. clang-tidy-review-post.yml posts the result. See
+# compiler-research/ci-workflows docs/clang-tidy-review.md.
+
 on:
   pull_request:
-    paths:
-      - '**.h'
-      - '**.cpp'
+    paths: ['**.c', '**.cc', '**.cpp', '**.cxx', '**.h', '**.hh', '**.hpp',
+            '**.hxx', '**.cu', '**.cuh', '**/.clang-tidy']
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number }}
   cancel-in-progress: true
 
+permissions:
+  contents: read
+
 jobs:
   review:
     runs-on: ubuntu-24.04
+    timeout-minutes: 60
     steps:
-      - name: Checkout PR branch
-        uses: actions/checkout@v6
-
-      - name: Run clang-tidy
-        uses: ZedThree/clang-tidy-review@v0.21.0
-        id: review
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
-          build_dir: build
-          apt_packages: cmake,wget,lsb-release,software-properties-common,gnupg,zlib1g-dev,libzstd-dev
-          split_workflow: true
-          config_file: .clang-tidy
-          cmake_command: >
-            wget https://apt.llvm.org/llvm.sh &&
-            chmod +x llvm.sh &&
-            ./llvm.sh 22 all &&
-            cmake . -B build -DCMAKE_BUILD_TYPE="Release"
-            -DLLVM_DIR="/usr/lib/llvm-22/lib/cmake/llvm"
-            -DClang_DIR="/usr/lib/llvm-22/lib/cmake/clang"
-            -DBUILD_SHARED_LIBS=ON
-            -DCMAKE_EXPORT_COMPILE_COMMANDS=ON &&
-            cd build &&
-            cmake --build . --target CppInterOpTableGen --parallel $(nproc) &&
-            cmake --build . --target googletest --parallel $(nproc)
+          # The head, not the merge commit: comments go on its lines.
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0     # the merge base with the base branch
+          persist-credentials: false
 
-      - name: Upload artifacts
-        uses: ZedThree/clang-tidy-review/upload@v0.21.0
+      - uses: compiler-research/ci-workflows/actions/setup-clang-tidy@main
+        with:
+          version: '22'
+          os: ubuntu-24.04
+          cmake-args: -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=ON
+          # The headers the sources include that the build makes: the
+          # tablegen'd API and the measured tests' view of it, and those of
+          # googletest and Google Benchmark.
+          build-targets: >-
+            CppInterOpTableGen CppInterOpBenchInc googletest
+            googlebenchmark
+
+      - uses: compiler-research/ci-workflows/actions/clang-tidy-review@main
