@@ -23,6 +23,15 @@ In such scenarios CppInterOp can be used to provide the necessary introspection 
 
 </div>
 
+<div align="center">
+
+<a href="https://compiler-research.org/ci-workflows/benchmarks/?repo=compiler-research/CppInterOp"><picture>
+<source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/compiler-research/CppInterOp/benchmark-results/docs/summary-dark.svg">
+<img alt="Nightly benchmarks: instructions per call of each API class over the last 90 nights" src="https://raw.githubusercontent.com/compiler-research/CppInterOp/benchmark-results/docs/summary.svg">
+</picture></a>
+
+</div>
+
 ## CppInterOp Introduction
 
 The CppInterOp library provides a minimalist approach for other languages to
