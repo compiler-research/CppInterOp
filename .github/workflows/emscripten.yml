@@ -33,6 +33,9 @@ jobs:
         # comparing them work uniformly under act and github-hosted.
         include:
           - { name: ubu24-arm-emscr-llvm23,   os: ubuntu-24.04-arm, arch: arm64,  clang-runtime: &clang_rt '23', wasm: 'true', deploy: true }
+          - { name: ubu24-arm-emscr-llvm23-debug,   os: ubuntu-24.04-arm, arch: arm64,  clang-runtime: &clang_rt '23', wasm: 'true', build-profile: 'debug' }
+          - { name: ubu24-arm-emscr-llvm23-asan,   os: ubuntu-24.04-arm, arch: arm64,  clang-runtime: &clang_rt '23', wasm: 'true', build-profile: 'asan' }
+          - { name: ubu24-arm-emscr-llvm23-ubsan,   os: ubuntu-24.04-arm, arch: arm64,  clang-runtime: &clang_rt '23', wasm: 'true', build-profile: 'ubsan' }
           # The macOS row lives in `build-macos` below, which waits for the
           # runner to be picked.
           - { name: ubu24-x86-emscr-llvm23,   os: ubuntu-24.04,     arch: x86_64, clang-runtime: *clang_rt, wasm: 'true' }
@@ -80,7 +83,7 @@ jobs:
       uses: compiler-research/ci-workflows/actions/setup-recipe@main
       with:
         recipe: llvm-wasm
-        version: ${{ matrix.clang-runtime }}-emsdk${{env.EM_VERSION}}
+        version: ${{ matrix.clang-runtime }}-emsdk${{env.EM_VERSION}}${{ matrix.build-profile && format('-{0}', matrix.build-profile) || '' }}
         os: ${{ matrix.os }}
         arch: ${{ matrix.arch }}
 
@@ -119,7 +122,8 @@ jobs:
       with:
         clang_runtime: ${{ matrix.clang-runtime }}
         wasm: ${{ matrix.wasm }}
-
+        build-profile: ${{ matrix.build-profile }}
+ 
     # If the author of a PR has a xeus-cpp branch of the same name in their fork,
     # test the two together.
     - name: Find matching xeus-cpp branch
