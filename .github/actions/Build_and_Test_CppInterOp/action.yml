@@ -306,8 +306,8 @@ runs:
                 "-DLLVM_USE_SANITIZER=Address"
                 "-DCPPINTEROP_LIBRARY_WASM_FLAGS=-O2"
                 "-DCPPINTEROP_EXTRA_WASM_FLAGS=-fwasm-exceptions"
-                "-DCMAKE_CXX_FLAGS_RELEASE=-O2 -gsource-map -DNDEBUG"
-                "-DCMAKE_C_FLAGS_RELEASE=-O2 -gsource-map -DNDEBUG"
+                "-DCMAKE_CXX_FLAGS_RELEASE=-O2 -g0 -DNDEBUG"
+                "-DCMAKE_C_FLAGS_RELEASE=-O2 -g0 -DNDEBUG"
             )
             ;;
           ubsan)
