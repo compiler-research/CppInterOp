@@ -2305,6 +2305,7 @@ struct AllocationTraverser : RecursiveASTVisitor<AllocationTraverser> {
   }
 
   bool TraverseIfStmt(clang::IfStmt* IS) {
+    TraverseStmt(IS->getInit());
     TraverseStmt(IS->getConditionVariableDeclStmt());
     TraverseStmt(IS->getCond());
     auto* undoLogCopy = undoLog;
