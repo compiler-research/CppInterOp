@@ -4293,7 +4293,12 @@ template int instantiation_in_host<int>();
 MEASURED_TYPED_TEST(CPPINTEROP_TEST_MODE,
                     FunctionReflection_GetFunctionCallWrapper) {
 #ifdef __EMSCRIPTEN__
-  GTEST_SKIP() << "Test fails for Emscipten builds";
+  // Emscripten's dynamic linker keeps one process-global symbol table, so
+  // JIT'd definitions outlive the test that made them. An earlier test's
+  // `void f1(int)` is what this test's `int f1(int)` wrapper links against
+  // (same mangled name, mismatched type), and the `C::C()` defined here in
+  // turn shadows FunctionReflection_ConstructArray's.
+  GTEST_SKIP() << "JIT'd symbols collide across tests under Emscripten";
 #endif
 #if defined(CPPINTEROP_USE_CLING) && defined(_WIN32)
   GTEST_SKIP() << "Disabled, invoking functions containing printf does not work with Cling on Windows";
@@ -5705,9 +5710,6 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, FunctionReflection_ConstructNested) {
 }
 
 TYPED_TEST(CPPINTEROP_TEST_MODE, FunctionReflection_ConstructArray) {
-#if defined(EMSCRIPTEN)
-  GTEST_SKIP() << "Test fails for Emscripten builds";
-#endif
 #ifdef _WIN32
   GTEST_SKIP() << "Disabled on Windows. Needs fixing.";
 #endif
