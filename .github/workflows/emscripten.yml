@@ -122,7 +122,7 @@ jobs:
       with:
         clang_runtime: ${{ matrix.clang-runtime }}
         wasm: ${{ matrix.wasm }}
-        build-profile: ${{ matrix.build-profile }}
+        build_profile: ${{ matrix.build-profile }}
  
     # If the author of a PR has a xeus-cpp branch of the same name in their fork,
     # test the two together.
