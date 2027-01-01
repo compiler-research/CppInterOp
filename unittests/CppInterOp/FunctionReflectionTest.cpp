@@ -2345,6 +2345,24 @@ MEASURED_TYPED_TEST(CPPINTEROP_TEST_MODE, FunctionReflection_GetAllocType) {
     void* func71(){
       return func71_helper();
     }
+
+    // Conditional expressions in returns and a local initializer.
+    int* func72(bool b) { return b ? new int : nullptr; }
+    int* func73(bool b) {
+      int* p = b ? nullptr : new int[2];
+      return p;
+    }
+    int* func74(bool b) { return b ? new int(1) : new int(2); }
+    int* func75(bool b) { return b ? new int : new int[2]; }
+    int* func76(bool b, int* p) { return b ? new int : p; }
+    int* func77(bool b, bool c) {
+      int* p = b ? nullptr : nullptr;
+      if (c)
+        p = new int;
+      return p;
+    }
+    int* func78(int n) { return n ? func78(n - 1) : new int; }
+    int* func79(int n) { return n ? new int : func79(n + 1); }
     )";
   std::string include_flag =
       "-I" + std::string(CPPINTEROP_SRC_DIR) + "/unittests/CppInterOp/APINotes";
@@ -2421,6 +2439,14 @@ MEASURED_TYPED_TEST(CPPINTEROP_TEST_MODE, FunctionReflection_GetAllocType) {
   TESTAC(59, Malloc);
   TESTAC(70, Unknown);
   TESTAC(71, Malloc);
+  TESTAC(72, New);
+  TESTAC(73, NewArr);
+  TESTAC(74, New);
+  TESTAC(75, Unknown);
+  TESTAC(76, Unknown);
+  TESTAC(77, New);
+  TESTAC(78, New);
+  TESTAC(79, New);
 #undef TESTAC
 
   Cpp::DeleteInterpreter();

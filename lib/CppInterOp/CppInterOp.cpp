@@ -2505,6 +2505,19 @@ struct AllocationTraverser : RecursiveASTVisitor<AllocationTraverser> {
       parExpr = CE->getSubExpr();
     }
 
+    // Check null-to-pointer conversions first: the entire conditional
+    // may have been converted from nullptr_t.
+    if (const auto* CO = dyn_cast<ConditionalOperator>(finExpr)) {
+      auto thenValue = handleExpr(CO->getTrueExpr());
+      auto elseValue = handleExpr(CO->getFalseExpr());
+      // As in VisitReturnStmt, ignore an unresolved recursive call.
+      if (!thenValue)
+        return elseValue;
+      if (!elseValue)
+        return thenValue;
+      return join(thenValue, elseValue);
+    }
+
     return AllocType::None;
   }
 };
