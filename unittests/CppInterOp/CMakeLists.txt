@@ -248,19 +248,6 @@ if(BUILD_SHARED_LIBS AND CPPINTEROP_SHARED_LIBRARY_VERSIONING AND UNIX
     "soname: \\[libCppInterOp\\.so\\.${_soname_version}\\]")
 endif()
 
-# Cross-TU VTableOverlay perf check, built as part of the test suite.
-# Standalone-only (its Google Benchmark dependency is provisioned only then;
-# keeps it out of embedded host builds such as ROOT). Excluded on WASM
-# (Google Benchmark's WASM support is shaky, and the dispatch-cost claim is
-# about CPU, not JS, execution). The dispatch loop is compiled into
-# TestSharedLib so the call site cannot be devirtualized in this TU.
-if(CPPINTEROP_BUILT_STANDALONE AND NOT EMSCRIPTEN AND BUILD_SHARED_LIBS)
-  add_cppinterop_unittest(VTableOverlayCrossTUBench
-    VTableOverlayCrossTUBench.cpp)
-  target_link_libraries(VTableOverlayCrossTUBench PRIVATE benchmark TestSharedLib)
-  add_dependencies(VTableOverlayCrossTUBench TestSharedLib)
-endif()
-
 # Downstream-DSO dlopen check that mirrors libcppyy-backend's contract:
 # a SHARED lib using <CppInterOp/Dispatch.h> without linking against
 # CppInterOp, dlopen'd by a standalone exec that also doesn't link.

@@ -44,6 +44,10 @@ struct Repl {
                                    sizeof(void*)) +
            x;
   }
+  // Adds the int that the overlay's extra prefix slot 0 points to.
+  int add_extra_slot(int x) {
+    return *static_cast<int*>(Cpp::VTableOverlayExtraSlot(this, 0)) + x;
+  }
   int foo() { return reinterpret_cast<A*>(this)->m_x + 10; }
   int bar() {
     B* b = reinterpret_cast<B*>(this);
@@ -143,6 +147,9 @@ TEST(VTableOverlay, PreservesPrefixAndUnrelatedSlots) {
   EXPECT_EQ(now[-2], prefix_m2);
 #endif
   EXPECT_EQ(now[kAlpha], alpha_slot); // unrelated slot copied verbatim
+  // The replacement itself, not a trampoline: a call through the slot
+  // costs what a call of an override does.
+  EXPECT_EQ(now[kBeta], MethodAddr(&Repl::negate));
   ov.reset();
   Cpp::Destruct(inst, B);
 }
@@ -490,9 +497,11 @@ TEST(VTableOverlay, DestructorHookFires) {
 
   struct State { int fires = 0; void* last_inst = nullptr; };
   State state;
+  Cpp::ConstFuncRef beta = FindMethod(B, "beta");
+  void* fn = MethodAddr(&Repl::negate);
   auto* ov = Cpp::MakeVTableOverlay(
-      inst, B, /*methods=*/nullptr, /*overlay_fns=*/nullptr,
-      /*n_overlays=*/0, /*n_extra_prefix_slots=*/0,
+      inst, B, &beta, &fn,
+      /*n_overlays=*/1, /*n_extra_prefix_slots=*/0,
       /*on_destroy=*/
       [](void* i, void* data) {
         auto* s = static_cast<State*>(data);
@@ -502,6 +511,8 @@ TEST(VTableOverlay, DestructorHookFires) {
       /*cleanup_data=*/&state);
   ASSERT_NE(ov, nullptr);
   EXPECT_EQ(state.fires, 0); // not fired yet
+  // With a hook, the overlaid slot still holds the replacement itself.
+  EXPECT_EQ((*static_cast<void***>(inst))[kBeta], fn);
 
   Cpp::Destruct(inst, B); // runs the wrapped deleting dtor
 
@@ -688,7 +699,57 @@ TEST(VTableOverlay, SetsExtraPrefixSlots) {
   EXPECT_EQ(slot0, reinterpret_cast<void*>(uintptr_t{0xC0FFEE}));
   EXPECT_EQ(slot1, reinterpret_cast<void*>(uintptr_t{0xDEADBEEF}));
   // The overlaid slot still dispatches normally; extra-slot data is opaque.
+  EXPECT_EQ((*static_cast<void***>(inst))[kBeta], MethodAddr(&Repl::negate));
   EXPECT_EQ(call_slot(inst, kBeta, 5), -5);
   ov.reset();
   Cpp::Destruct(inst, B);
 }
+
+// OverlayDispatchOnce of TestSharedLib makes the virtual call frob(x) in
+// another library, compiled ahead of time, as a binding's caller is. The
+// library is loaded, not linked: Interpreter_MeasuredCalls measures its load.
+#ifdef CPPINTEROP_BENCH_LIBDIR
+TEST(VTableOverlay, DispatchesAcrossDSO) {
+  Cpp::CreateInterpreter({"-include", "new"});
+  Cpp::AddSearchPath(CPPINTEROP_BENCH_LIBDIR);
+  std::string Err;
+  ASSERT_TRUE(Cpp::LoadLibrary("libTestSharedLib", /*lookup=*/true, &Err))
+      << Err;
+  Cpp::Declare("struct OverlayBase {"
+               "  OverlayBase();"
+               "  virtual ~OverlayBase();"
+               "  virtual int frob(int x);"
+               "};");
+  Cpp::DeclRef Base = Cpp::GetNamed("OverlayBase");
+  void* inst = Base ? Cpp::Construct(Base).data : nullptr;
+  auto Dispatch = TestUtils::BitCastFn<int (*)(void*, int)>(
+      Cpp::GetFunctionAddress("OverlayDispatchOnce"));
+  EXPECT_NE(inst, nullptr);
+  EXPECT_NE(Dispatch, nullptr);
+  if (inst && Dispatch) {
+    EXPECT_EQ(Dispatch(inst, 7), 7); // OverlayBase::frob
+    Cpp::ConstFuncRef Frob = FindMethod(Base, "frob");
+    {
+      auto ov = Cpp::MakeUniqueVTableOverlay(
+          inst, Base, {{Frob, MethodAddr(&Repl::negate)}});
+      EXPECT_TRUE(ov);
+      EXPECT_EQ(Dispatch(inst, 7), -7);
+    }
+    int State = 100;
+    {
+      auto ov = Cpp::MakeUniqueVTableOverlay(
+          inst, Base, {{Frob, MethodAddr(&Repl::add_extra_slot)}},
+          /*n_extra_prefix_slots=*/1);
+      EXPECT_TRUE(ov);
+      if (ov) {
+        Cpp::VTableOverlayExtraSlot(inst, 0) = &State;
+        EXPECT_EQ(Dispatch(inst, 7), 107);
+      }
+    }
+    EXPECT_EQ(Dispatch(inst, 7), 7); // restored
+  }
+  if (inst)
+    Cpp::Destruct(inst, Base);
+  Cpp::UnloadLibrary("libTestSharedLib");
+}
+#endif // CPPINTEROP_BENCH_LIBDIR

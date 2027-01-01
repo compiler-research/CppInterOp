@@ -35,9 +35,8 @@ jobs:
           cmake-args: -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=ON
           # The headers the sources include that the build makes: the
           # tablegen'd API and the measured tests' view of it, and those of
-          # googletest and Google Benchmark.
+          # googletest.
           build-targets: >-
             CppInterOpTableGen CppInterOpBenchInc googletest
-            googlebenchmark
 
       - uses: compiler-research/ci-workflows/actions/clang-tidy-review@main
