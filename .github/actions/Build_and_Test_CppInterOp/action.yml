@@ -28,6 +28,10 @@ inputs:
     required: false
     default: 'false'
     description: 'matrix.wasm. Gates emscripten cross-build vs native steps.'
+  build_profile:
+    required: false
+    default: ''
+    description: 'Selects build flags for CppInterOp build.'
 
 runs:
   using: composite
@@ -289,6 +293,33 @@ runs:
       shell: bash -l {0}
       run: |
         set -e
+        WASM_CMAKE_ARGS=()
+
+        case "${{ inputs.build_profile }}" in
+          debug)
+            WASM_CMAKE_ARGS+=(
+                "-DCPPINTEROP_LIBRARY_WASM_FLAGS=-Oz -gsource-map"
+            )
+            ;;
+          asan)
+            WASM_CMAKE_ARGS+=(
+                "-DLLVM_USE_SANITIZER=Address"
+                "-DCPPINTEROP_LIBRARY_WASM_FLAGS=-O2"
+                "-DCPPINTEROP_EXTRA_WASM_FLAGS=-fwasm-exceptions"
+                "-DCMAKE_CXX_FLAGS_RELEASE=-O2 -g0 -DNDEBUG"
+                "-DCMAKE_C_FLAGS_RELEASE=-O2 -g0 -DNDEBUG"
+            )
+            ;;
+          ubsan)
+            WASM_CMAKE_ARGS+=(
+                "-DLLVM_USE_SANITIZER=Undefined"
+                "-DCPPINTEROP_LIBRARY_WASM_FLAGS=-O2"
+                "-DCPPINTEROP_EXTRA_WASM_FLAGS=-fwasm-exceptions"
+                "-DCMAKE_CXX_FLAGS_RELEASE=-O2 -g0 -DNDEBUG"
+                "-DCMAKE_C_FLAGS_RELEASE=-O2 -g0 -DNDEBUG"
+            )
+            ;;
+        esac
         micromamba create -f environment-wasm.yml --platform=emscripten-wasm32 -c https://prefix.dev/emscripten-forge/6x -c https://prefix.dev/conda-forge
         export SYSROOT_PATH=$PWD/emsdk-cache/emsdk-main/upstream/emscripten/cache/sysroot
         export PREFIX=$MAMBA_ROOT_PREFIX/envs/CppInterOp-wasm
@@ -329,7 +360,7 @@ runs:
                 -DCMAKE_INSTALL_PREFIX=$PREFIX      \
                 -DCMAKE_FIND_ROOT_PATH_MODE_PACKAGE=ON            \
                 -DLLVM_ENABLE_WERROR=On                      \
-                -DSYSROOT_PATH=$SYSROOT_PATH                     \
+                -DSYSROOT_PATH=$SYSROOT_PATH        "${WASM_CMAKE_ARGS[@]}"             \
                 ../
         fi
         emmake ninja check-cppinterop
@@ -456,6 +487,16 @@ runs:
       shell: bash -l {0}
       run: |
         set -e
+        WASM_CMAKE_ARGS=()
+
+        case "${{ inputs.build_profile }}" in
+          debug)
+            WASM_CMAKE_ARGS+=("-DCPPINTEROP_LIBRARY_WASM_FLAGS=-Oz -gsource-map")
+            ;;
+          asan|ubsan)
+            WASM_CMAKE_ARGS+=("-DCPPINTEROP_LIBRARY_WASM_FLAGS=-O2")
+            ;;
+        esac
         # Build CppInterOp next to cling and llvm-project.
         # See native-shared site above re: stale build/ on local repro.
         rm -rf build_static
@@ -486,7 +527,7 @@ runs:
                 -DCMAKE_INSTALL_PREFIX=${{ env.PREFIX }}     \
                 -DCMAKE_FIND_ROOT_PATH_MODE_PACKAGE=ON            \
                 -DLLVM_ENABLE_WERROR=On                      \
-                -DSYSROOT_PATH=${{ env.SYSROOT_PATH }}                  \
+                -DSYSROOT_PATH=${{ env.SYSROOT_PATH }}        "${WASM_CMAKE_ARGS[@]}"          \
                 ../
         fi
         os="${{ matrix.os }}"
@@ -540,6 +581,16 @@ runs:
       shell: pwsh
       run: |
         $PSNativeCommandUseErrorActionPreference = $true
+        $wasmCmakeArgs = @()
+
+        switch ("${{ inputs.build_profile }}".ToLower()) {
+            "debug" {
+                $wasmCmakeArgs = @("-DCPPINTEROP_LIBRARY_WASM_FLAGS=-Oz -gsource-map")
+            }
+            { $_ -in "asan", "ubsan" } {
+                $wasmCmakeArgs = @("-DCPPINTEROP_LIBRARY_WASM_FLAGS=-O2")
+            }
+        }
         micromamba create -f environment-wasm.yml --platform=emscripten-wasm32 -c https://prefix.dev/emscripten-forge/6x -c https://prefix.dev/conda-forge
         $env:PWD_DIR= $PWD.Path.Replace('\', '/')
         $env:SYSROOT_PATH="$env:PWD_DIR/emsdk-cache/emsdk-main/upstream/emscripten/cache/sysroot"
@@ -594,7 +645,7 @@ runs:
                 -DCMAKE_INSTALL_PREFIX="$env:PREFIX"      `
                 -DCMAKE_FIND_ROOT_PATH_MODE_PACKAGE=ON            `
                 -DLLVM_ENABLE_WERROR=On                      `
-                -DSYSROOT_PATH="$env:SYSROOT_PATH"                     `
+                -DSYSROOT_PATH="$env:SYSROOT_PATH"         @wasmCmakeArgs             `
                 ..\
         }
         emmake ninja check-cppinterop
@@ -633,7 +684,14 @@ runs:
       shell: pwsh
       run: |
         $PSNativeCommandUseErrorActionPreference = $true
-
+        switch ("${{ inputs.build_profile }}".ToLower()) {
+            "debug" {
+                $wasmCmakeArgs = @("-DCPPINTEROP_LIBRARY_WASM_FLAGS=-Oz -gsource-map")
+            }
+            { $_ -in "asan", "ubsan" } {
+                $wasmCmakeArgs = @("-DCPPINTEROP_LIBRARY_WASM_FLAGS=-O2")
+            }
+        }
         # Build CppInterOp next to cling and llvm-project.
         # See bash sites above re: stale build/ on local repro paths.
         if (Test-Path build_static) { Remove-Item -Recurse -Force build_static }
@@ -667,7 +725,7 @@ runs:
                 -DCMAKE_INSTALL_PREFIX=${{ env.PREFIX }}      `
                 -DCMAKE_FIND_ROOT_PATH_MODE_PACKAGE=ON            `
                 -DLLVM_ENABLE_WERROR=On                      `
-                -DSYSROOT_PATH=${{ env.SYSROOT_PATH }}                    `
+                -DSYSROOT_PATH=${{ env.SYSROOT_PATH }}         @wasmCmakeArgs            `
                 ..\
         }
         $env:EMCC_CORES=2

@@ -114,11 +114,13 @@ TEST_F(NoTracingTest, ParsesSignatureOncePerCallSite) {
 // Tests: basic tracing
 // ---------------------------------------------------------------------------
 
+#if !defined(NDEBUG) && GTEST_HAS_DEATH_TEST
 TEST_F(TracingTest, DetectUnannotatedBranch) {
-#ifndef NDEBUG
-  EXPECT_DEATH({ UnannotatedFunction(5); }, "Unannotated exit branch detected");
-#endif
+  EXPECT_DEATH(
+      { UnannotatedFunction(5); },
+      "Unannotated exit branch detected");
 }
+#endif
 
 // A function where INTEROP_TRACE is missing an argument — simulates a
 // developer adding a parameter but forgetting to update the trace call.
@@ -127,11 +129,13 @@ void MissingTraceArg(int x, int y) {
   return INTEROP_VOID_RETURN();
 }
 
+#if !defined(NDEBUG) && GTEST_HAS_DEATH_TEST
 TEST_F(TracingTest, DetectMissingTraceArgument) {
-#ifndef NDEBUG
-  EXPECT_DEATH({ MissingTraceArg(1, 2); }, "argument count mismatch");
-#endif
+  EXPECT_DEATH(
+      { MissingTraceArg(1, 2); },
+      "argument count mismatch");
 }
+#endif
 
 // A function with an out-param where INTEROP_OUT is forgotten.
 void MissingOutParam(int x, std::vector<void*>& out) {
@@ -140,12 +144,15 @@ void MissingOutParam(int x, std::vector<void*>& out) {
   return INTEROP_VOID_RETURN();
 }
 
+#if !defined(NDEBUG) && GTEST_HAS_DEATH_TEST
 TEST_F(TracingTest, DetectMissingOutParam) {
-#ifndef NDEBUG
   std::vector<void*> v;
-  EXPECT_DEATH({ MissingOutParam(1, v); }, "argument count mismatch");
-#endif
+
+  EXPECT_DEATH(
+      { MissingOutParam(1, v); },
+      "argument count mismatch");
 }
+#endif
 
 TEST_F(TracingTest, CountParamsHandlesVoidParamList) {
   // MSVC's __FUNCSIG__ uses "(void)" for zero-parameter functions.
@@ -217,12 +224,15 @@ void Process(int* x) {
   (void)x;
 }
 
+#if !defined(NDEBUG) && GTEST_HAS_DEATH_TEST
 TEST_F(TracingTest, DetectOutCoverageMismatch) {
-#ifndef NDEBUG
   int dummy = 0;
-  EXPECT_DEATH({ Process(&dummy); }, "INTEROP_OUT coverage mismatch");
-#endif
+
+  EXPECT_DEATH(
+      { Process(&dummy); },
+      "INTEROP_OUT coverage mismatch");
 }
+#endif
 
 TEST_F(TracingTest, ValidAnnotatedBranch) {
   EXPECT_EQ(AnnotatedFunction(5), 10);

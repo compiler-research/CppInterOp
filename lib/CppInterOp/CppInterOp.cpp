@@ -6056,6 +6056,10 @@ InterpRef CreateInterpreter(const std::vector<const char*>& Args /*={}*/,
     ArgvStorage.push_back(ResourceDir);
   }
   ArgvStorage.push_back("-std=c++14");
+#ifdef __EMSCRIPTEN__
+  ArgvStorage.push_back("-Xclang");
+  ArgvStorage.push_back("-iwithsysroot/include/compat");
+#endif
 #ifdef _WIN32
   // FIXME : Workaround Sema::PushDeclContext assert on windows
   ArgvStorage.push_back("-fno-delayed-template-parsing");
