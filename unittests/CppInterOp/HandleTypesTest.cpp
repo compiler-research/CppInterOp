@@ -117,6 +117,10 @@ TEST(HandleTypes, Hash) {
 // function pointer to a handle-taking one. Verify that the struct{void*}
 // calling convention is byte-identical to passing void*. A union swaps
 // the function-pointer type without triggering -Wcast-function-type.
+// This covers arguments only: the same layout does not give the same
+// return convention. MSVC x64 returns a type with a user-defined
+// constructor, as Cpp::DeclRef, through a hidden pointer argument, not
+// in RAX like void*; so the C API returns the constructor-less CppDeclRef.
 TEST(HandleTypes, AbiCompatibleWithVoidPtr) {
   union {
     bool (*void_ptr_fn)(void*);
