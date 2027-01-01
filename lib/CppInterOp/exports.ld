@@ -96,3 +96,5 @@
 -Wl,--export=_ZN5clang11Interpreter15ParseAndExecuteEN4llvm9StringRefEPNS_5ValueE
 -Wl,--export=_ZN5clang18DiagnosticConsumer16HandleDiagnosticENS_17DiagnosticsEngine5LevelERKNS_10DiagnosticE
 -Wl,--export=_ZNK5clang18DiagnosticConsumer25IncludeInDiagnosticCountsEv
+-Wl,--export=_ZTVN5clang17ExternalASTSourceE
+-Wl,--export=_ZTVN5clang18DiagnosticConsumerE
