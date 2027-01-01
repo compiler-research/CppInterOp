@@ -1,24 +1,33 @@
 codecov:
   require_ci_to_pass: no
   notify:
-    # Report once both coverage jobs have uploaded: osx26-arm-clang-llvm23-cov
-    # and the self-hosted CUDA row measure different code, and a report from
-    # one of them alone reads as a drop in project coverage. Keep this the
-    # number of rows with `coverage: true` in main.yml.
-    after_n_builds: 2
+    # Report once every upload is in: the unit tests' of
+    # osx26-arm-clang-llvm23-cov and of the self-hosted CUDA row, which
+    # measure different code, and the benchmark rows' of the CUDA row. A
+    # report from fewer reads as a drop in coverage. Keep this the number of
+    # rows with `coverage: true` in main.yml, plus one.
+    after_n_builds: 3
 
 coverage:
   precision: 2
   round: down
   range: "75...100"
 
+  # The unit tests' statuses stay codecov/project and codecov/patch; the
+  # benchmark rows' codecov/patch/benchmarks only informs.
   status:
     # DynamicLibraryManagerSymbol.cpp covers a few lines more or fewer from
     # run to run with no change to it; do not fail on that.
     project:
       default:
+        flags: [unittests]
         threshold: 0.1%
-    patch: yes
+    patch:
+      default:
+        flags: [unittests]
+      benchmarks:
+        flags: [benchmarks]
+        informational: true
     changes: no
 
 parsers:
