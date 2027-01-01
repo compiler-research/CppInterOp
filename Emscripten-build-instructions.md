@@ -216,17 +216,17 @@ It is possible to run the Emscripten tests in a headless browser. To do this we 
 We will run our tests in a fresh installed browser. Installing the browsers, and running the tests within the installed browsers will be platform dependent. To do this for Chrome and Firefox on MacOS execute the following
 
 ```bash
-wget "https://download.mozilla.org/?product=firefox-latest&os=osx&lang=en-US" -O Firefox-latest.dmg
-hdiutil attach Firefox-latest.dmg
+wget "https://ftp.mozilla.org/pub/firefox/releases/162.0/mac-EME-free/en-GB/Firefox%20162.0.dmg" -O Firefox.dmg
+hdiutil attach Firefox.dmg
 cp -r /Volumes/Firefox/Firefox.app $PWD
 hdiutil detach /Volumes/Firefox
 cd ./Firefox.app/Contents/MacOS/
 export PATH="$PWD:$PATH"
 cd -
 
-wget https://dl.google.com/chrome/mac/stable/accept_tos%3Dhttps%253A%252F%252Fwww.google.com%252Fintl%252Fen_ph%252Fchrome%252Fterms%252F%26_and_accept_tos%3Dhttps%253A%252F%252Fpolicies.google.com%252Fterms/googlechrome.pkg
-pkgutil --expand-full googlechrome.pkg google-chrome
-cd ./google-chrome/GoogleChrome.pkg/Payload/Google\ Chrome.app/Contents/MacOS/
+wget https://storage.googleapis.com/chrome-for-testing-public/159.0.8154.112/mac-arm64/chrome-mac-arm64.zip
+unzip chrome-mac-arm64.zip
+cd chrome-mac-arm64/Google\ Chrome\ for\ Testing.app/Contents/MacOS
 export PATH="$PWD:$PATH"
 cd -
 
@@ -235,9 +235,9 @@ emrun --browser="firefox" --kill_exit --timeout 60 --browser-args="--headless"  
 echo "Running DynamicLibraryManagerTests in Firefox"
 emrun --browser="firefox" --kill_exit --timeout 60 --browser-args="--headless"  DynamicLibraryManagerTests.html
 echo "Running CppInterOpTests in Google Chrome"
-emrun --browser="Google Chrome" --kill_exit --timeout 60 --browser-args="--headless --no-sandbox"  CppInterOpTests.html
+emrun --browser="Google Chrome for Testing" --kill_exit --timeout 60 --browser-args="--headless --no-sandbox"  CppInterOpTests.html
 echo "Running DynamicLibraryManagerTests in Google Chrome"          
-emrun --browser="Google Chrome" --kill_exit --timeout 60 --browser-args="--headless --no-sandbox"  DynamicLibraryManagerTests.html
+emrun --browser="Google Chrome for Testing" --kill_exit --timeout 60 --browser-args="--headless --no-sandbox"  DynamicLibraryManagerTests.html
 ```
 
 To run tests in Safari you can make use of safaridriver. How to enable this will depend on
@@ -262,8 +262,8 @@ cd ./chrome/opt/google/chrome/
 export PATH="$PWD:$PATH"
 cd -
 
-wget https://ftp.mozilla.org/pub/firefox/releases/138.0.1/linux-x86_64/en-GB/firefox-138.0.1.tar.xz
-tar -xJf firefox-138.0.1.tar.xz
+wget https://ftp.mozilla.org/pub/firefox/releases/162.0/linux-x86_64/en-GB/firefox-162.0.tar.xz
+tar -xJf firefox-162.0.tar.xz
 cd ./firefox
 export PATH="$PWD:$PATH"
 cd -
@@ -282,8 +282,8 @@ and on Ubuntu Arm execute the following (Google Chrome is not available on Ubunt
 so we currently only run in Firefox on this platform, unlike other plaforms)
 
 ```bash
-wget https://ftp.mozilla.org/pub/firefox/releases/138.0.1/linux-aarch64/en-GB/firefox-138.0.1.tar.xz
-tar -xJf firefox-138.0.1.tar.xz
+wget https://ftp.mozilla.org/pub/firefox/releases/162.0/linux-aarch64/en-GB/firefox-162.0.tar.xz
+tar -xJf firefox-162.0.tar.xz
 cd ./firefox
 export PATH="$PWD:$PATH"
 cd -
@@ -297,18 +297,18 @@ emrun --browser="firefox" --kill_exit --timeout 60 --browser-args="--headless"  
 To do this on Windows x86 execute the following
 
 ```powershell
-Invoke-WebRequest -Uri "https://commondatastorage.googleapis.com/chromium-browser-snapshots/Win/1411573/chrome-win.zip" -OutFile "$PWD\chrome-win.zip" -Verbose
-Expand-Archive -Path "$PWD\chrome-win.zip" -DestinationPath "$PWD" -Force -Verbose
-Invoke-WebRequest -Uri "https://download.mozilla.org/?product=firefox-latest-ssl&os=win64&lang=en-US" -OutFile "firefox-setup.exe" -Verbose
+curl.exe -o chrome-win64.zip "https://storage.googleapis.com/chrome-for-testing-public/159.0.8154.59/win64/chrome-win64.zip"
+Expand-Archive -Path "$PWD\chrome-win64.zip" -DestinationPath "$PWD" -Force -Verbose
+Invoke-WebRequest -Uri "https://ftp.mozilla.org/pub/firefox/releases/162.0/win64/en-GB/Firefox%20Setup%20162.0.exe" -OutFile "firefox-setup.exe" -Verbose
 & "C:\Program Files\7-Zip\7z.exe" x "firefox-setup.exe"
-$env:PATH="$PWD\core;$PWD\chrome-win;$env:PATH"
+$env:PATH="$PWD\core;$PWD\chrome-win64;$env:PATH"
 echo "Running CppInterOpTests in Firefox"
 python.exe $env:EMSDK/upstream/emscripten/emrun.py --browser="firefox.exe" --kill_exit --timeout 60 --browser-args="--headless"  CppInterOpTests.html
 echo "Running DynamicLibraryManagerTests in Firefox"
 python.exe $env:EMSDK/upstream/emscripten/emrun.py --browser="firefox.exe" --kill_exit --timeout 60 --browser-args="--headless"  DynamicLibraryManagerTests.html
-echo "Running CppInterOpTests in Chromium"
+echo "Running CppInterOpTests in Chrome"
 python.exe $env:EMSDK/upstream/emscripten/emrun.py --browser="chrome.exe" --kill_exit --timeout 60 --browser-args="--headless --no-sandbox"  CppInterOpTests.html
-echo "Running DynamicLibraryManagerTests in Chromium"
+echo "Running DynamicLibraryManagerTests in Chrome"
 python.exe $env:EMSDK/upstream/emscripten/emrun.py --browser="chrome.exe" --kill_exit --timeout 60 --browser-args="--headless --no-sandbox"  DynamicLibraryManagerTests.html
 ```
 
