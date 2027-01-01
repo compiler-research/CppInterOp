@@ -305,12 +305,14 @@ runs:
             WASM_CMAKE_ARGS+=(
                 "-DLLVM_USE_SANITIZER=Address"
                 "-DCPPINTEROP_LIBRARY_WASM_FLAGS=-O2"
+                "-DCPPINTEROP_EXTRA_WASM_FLAGS=-fwasm-exceptions"
             )
             ;;
           ubsan)
             WASM_CMAKE_ARGS+=(
                 "-DLLVM_USE_SANITIZER=Undefined"
                 "-DCPPINTEROP_LIBRARY_WASM_FLAGS=-O2"
+                "-DCPPINTEROP_EXTRA_WASM_FLAGS=-fwasm-exceptions"
             )
             ;;
         esac
