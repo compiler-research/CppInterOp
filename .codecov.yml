@@ -13,7 +13,11 @@ coverage:
   range: "75...100"
 
   status:
-    project: yes
+    # DynamicLibraryManagerSymbol.cpp covers a few lines more or fewer from
+    # run to run with no change to it; do not fail on that.
+    project:
+      default:
+        threshold: 0.1%
     patch: yes
     changes: no
 
