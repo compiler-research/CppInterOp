@@ -231,6 +231,7 @@ runs:
             fi
           fi
         fi
+        cmake --build . --target run-cppinterop-benchmarks --parallel ${{ env.ncpus }}
         echo "CB_PYTHON_DIR=$CB_PYTHON_DIR" >> $GITHUB_ENV
         echo "CPPINTEROP_BUILD_DIR=$CPPINTEROP_BUILD_DIR" >> $GITHUB_ENV
         echo "CPPINTEROP_DIR=$CPPINTEROP_DIR" >> $GITHUB_ENV
@@ -283,6 +284,7 @@ runs:
                 -DClang_DIR="$env:LLVM_BUILD_DIR\lib\cmake\clang"  -DCODE_COVERAGE=${{ env.CODE_COVERAGE }}  -DCMAKE_INSTALL_PREFIX="$env:CPPINTEROP_DIR"  ..\
         }
         cmake --build . --config ${{ env.BUILD_TYPE }} --target check-cppinterop --parallel ${{ env.ncpus }}
+        cmake --build . --target run-cppinterop-benchmarks --parallel ${{ env.ncpus }}
 
     - name: Emscripten build of CppInterOp on Unix systems (shared library)
       if: ${{ runner.os != 'Windows' && inputs.wasm == 'true' }}
@@ -332,7 +334,8 @@ runs:
                 -DSYSROOT_PATH=$SYSROOT_PATH                     \
                 ../
         fi
-        emmake ninja check-cppinterop
+        emmake ninja -j ${{ env.ncpus }} check-cppinterop
+        emmake ninja -j ${{ env.ncpus }}  run-cppinterop-benchmarks
         os="${{ matrix.os }}"
         if [[ "${os}" != macos* ]] ; then
           actual_size=$(stat -c%s "./lib/libCppInterOp.so")
@@ -491,6 +494,7 @@ runs:
         fi
         os="${{ matrix.os }}"
         EMCC_CORES=1 emmake ninja -j 1 check-cppinterop
+        EMCC_CORES=1 emmake ninja -j 1 run-cppinterop-benchmarks
         cd ./unittests/CppInterOp/
         os="${{ matrix.os }}"
         if [[ "${os}" == "macos"* && "${RUNNER_ENVIRONMENT}" == self-hosted ]]; then

@@ -12,6 +12,7 @@ set(CMAKE_CXX_EXTENSIONS NO)
 option(CPPINTEROP_USE_CLING "Use Cling as backend" OFF)
 option(CPPINTEROP_USE_REPL "Use clang-repl as backend" ON)
 option(CPPINTEROP_ENABLE_TESTING "Enable the CppInterOp testing infrastructure." ON)
+option(CPPINTEROP_ENABLE_BENCHMARKS "Enable the CppInterOp benchmark infrastructure." ON)
 
 #=Set OFF to suppress install() rules and route CppInterOp through
 # add_llvm_library(... BUILDTREE_ONLY)
@@ -626,6 +627,10 @@ if(CPPINTEROP_ENABLE_CLAD)
   add_subdirectory(plugins/clad)
 endif()
 add_subdirectory(lib)
+
+if (CPPINTEROP_ENABLE_BENCHMARKS)
+  add_subdirectory(benchmarks)
+endif(CPPINTEROP_ENABLE_BENCHMARKS)
 
 configure_file(
   ${CMAKE_CURRENT_SOURCE_DIR}/cmake/CppInterOp/CppInterOpConfig.cmake.in
