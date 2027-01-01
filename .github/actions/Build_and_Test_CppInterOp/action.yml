@@ -304,10 +304,10 @@ runs:
           asan)
             WASM_CMAKE_ARGS+=(
                 "-DLLVM_USE_SANITIZER=Address"
-                "-DCPPINTEROP_LIBRARY_WASM_FLAGS=-Oz"
+                "-DCPPINTEROP_LIBRARY_WASM_FLAGS=-O3"
                 "-DCPPINTEROP_EXTRA_WASM_FLAGS=-fwasm-exceptions"
-                "-DCMAKE_CXX_FLAGS_RELEASE=-Oz -g0 -DNDEBUG"
-                "-DCMAKE_C_FLAGS_RELEASE=-Oz -g0 -DNDEBUG"
+                "-DCMAKE_CXX_FLAGS_RELEASE=-O3 -g0 -DNDEBUG"
+                "-DCMAKE_C_FLAGS_RELEASE=-O3 -g0 -DNDEBUG"
                 "-DCMAKE_EXE_LINKER_FLAGS=-s ALLOW_MEMORY_GROWTH=1"
             )
             ;;
