@@ -299,8 +299,11 @@ runs:
           debug)
             WASM_CMAKE_ARGS+=("-DCPPINTEROP_LIBRARY_WASM_FLAGS=-Oz -gsource-map")
             ;;
-          asan|ubsan)
-            WASM_CMAKE_ARGS+=("-DCPPINTEROP_LIBRARY_WASM_FLAGS=-O2")
+          asan)
+            WASM_CMAKE_ARGS+=("-DCPPINTEROP_LIBRARY_WASM_FLAGS=-O2 -DLLVM_USE_SANITIZER=Address")
+            ;;
+          ubsan)
+            WASM_CMAKE_ARGS+=("-DCPPINTEROP_LIBRARY_WASM_FLAGS=-O2 -DLLVM_USE_SANITIZER=Undefined")
             ;;
         esac
         micromamba create -f environment-wasm.yml --platform=emscripten-wasm32 -c https://prefix.dev/emscripten-forge/6x -c https://prefix.dev/conda-forge
