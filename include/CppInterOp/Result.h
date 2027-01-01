@@ -525,9 +525,12 @@ public:
 };
 
 namespace detail {
-/// Whether \p Bits is a boxed error: not 0, and not only a reason.
+/// Whether \p Bits is a boxed error: not 0, and not only a reason. Without a
+/// branch, so that the static analyzer can inline it at any call depth: the
+/// result of a call that it does not inline is unknown, and with it the
+/// analyzer reported a null Header in releaseBox.
 inline bool isBox(uintptr_t Bits) noexcept {
-  return Bits != 0 && (Bits & 1U) == 0;
+  return (Bits != 0) & ((Bits & 1U) == 0);
 }
 /// Takes and drops one reference to the boxed error \p Bits. Out of line and
 /// cold, so that the copies and destructors of Error and Result, which are
