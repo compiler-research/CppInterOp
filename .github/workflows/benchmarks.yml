@@ -1,0 +1,100 @@
+name: Benchmarks
+
+# The cost of each API function: the measured regions of the unit tests
+# (benchmarks/README.md), run by ci-workflows' reusable benchmarks
+# workflow, which builds with the benchmarks CMake preset
+# (CMakePresets.json). One workflow for both uses, so that the nightly
+# and the pull requests are measured on the same machine and toolchain:
+# - a pull request against its base: ci-status shows the comparison as
+#   the status comment's Perf line, as soon as this run finishes rather
+#   than with CI's slowest job. Report only: .github/benchmarks/
+#   thresholds.json gates nothing yet, and no required check waits for it.
+# - nightly (or by hand): main against a second build of itself, both
+#   records kept on the benchmark-results branch: the history of main,
+#   and the rebuild noise a Perf line is read against (ci-workflows
+#   docs/benchmarks.md, Nightly). Until a maintainer creates that branch,
+#   publish writes nothing.
+
+on:
+  pull_request:
+    branches: [main]
+  schedule:
+    - cron: '30 2 * * *'
+  workflow_dispatch:
+
+# A newer push cancels a pull request's older run; a nightly is never
+# cancelled.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions: {}
+
+jobs:
+  # The Dell sleeps between runs, as in main.yml's prepare-dell.
+  wake-dell:
+    if: github.repository == 'compiler-research/CppInterOp'
+    runs-on: [self-hosted, spotter]
+    steps:
+      - uses: compiler-research/ci-workflows/actions/wake-on-lan@main
+        with:
+          mac: a4:bb:6d:51:d5:d2
+          target-host: 192.168.100.30
+
+  benchmarks:
+    needs: wake-dell
+    uses: compiler-research/ci-workflows/.github/workflows/benchmarks.yml@main
+    permissions:
+      contents: read
+      pull-requests: read    # the rows the CI users accepted (/ci perf)
+    with:
+      # A pull request's inputs; a nightly times every case and compares
+      # two builds of one commit (ci-workflows docs/benchmarks.md).
+      mode: ${{ github.event_name == 'pull_request' && 'pull-request' || 'nightly' }}
+      # The Dell's job gate can hold a job for 90 minutes before it starts
+      # its two builds.
+      timeout-minutes: ${{ github.event_name == 'pull_request' && 120 || 240 }}
+      # The Dell's runner, the only one labelled bench, so that every run
+      # is measured on the same machine.
+      runs-on: '["self-hosted","bench"]'
+      env-label: dell-bench-u24.04-r2
+      # LLVM without assertions: they add cost to every row and code
+      # that only checking builds run.
+      llvm-flavor: noasserts
+      llvm-version: '23'
+      cmake-preset: benchmarks
+      bench-command: build-benchmarks/unittests/CppInterOp/bin/Release/CppInterOpTests --bench
+      startup-args: --startup
+      hot-args: ${{ github.event_name == 'pull_request' && '--hot=50' || '' }}
+      # Its categories are the dashboard's classes.
+      watch-file: build-benchmarks/bench-watch.json
+      # A red row's tests run again on 4 other heap layouts a side, so that
+      # a row that only the layout moves is not shown red (docs/benchmarks.md
+      # of ci-workflows, layout-sensitive rows).
+      layouts: ${{ github.event_name == 'pull_request' && 4 || 0 }}
+      text-of: build-benchmarks/lib/libCppInterOp.so
+      # #1251's Config.h; until it is generated, both sides read "off".
+      check-mode-file: ${{ github.event_name == 'pull_request' && 'build-benchmarks/include/CppInterOp/Config.h' || '' }}
+      check-mode-macro: ${{ github.event_name == 'pull_request' && 'CPPINTEROP_ENABLE_ABI_BREAKING_CHECKS' || '' }}
+
+  # The only job that can write: on a hosted runner, it runs none of
+  # this repository's code, and checks the records before it appends them.
+  publish:
+    if: github.event_name != 'pull_request'
+    needs: benchmarks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    concurrency:
+      group: benchmark-results
+      cancel-in-progress: false
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: benchmark-records
+          path: ${{ runner.temp }}/benchmark-records
+      - uses: compiler-research/ci-workflows/actions/benchmark-publish@main
+        with:
+          records: ${{ runner.temp }}/benchmark-records
+          env-label: dell-bench-u24.04-r2    # the benchmarks job's
