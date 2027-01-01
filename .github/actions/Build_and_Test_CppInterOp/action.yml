@@ -308,6 +308,7 @@ runs:
                 "-DCPPINTEROP_EXTRA_WASM_FLAGS=-fwasm-exceptions"
                 "-DCMAKE_CXX_FLAGS_RELEASE=-O2 -g0 -DNDEBUG"
                 "-DCMAKE_C_FLAGS_RELEASE=-O2 -g0 -DNDEBUG"
+                "-DCMAKE_EXE_LINKER_FLAGS=-s ALLOW_MEMORY_GROWTH=1"
             )
             ;;
           ubsan)
@@ -320,7 +321,6 @@ runs:
             )
             ;;
         esac
-        export EMCC_CFLAGS="-s ALLOW_MEMORY_GROWTH=1"
         micromamba create -f environment-wasm.yml --platform=emscripten-wasm32 -c https://prefix.dev/emscripten-forge/6x -c https://prefix.dev/conda-forge
         export SYSROOT_PATH=$PWD/emsdk-cache/emsdk-main/upstream/emscripten/cache/sysroot
         export PREFIX=$MAMBA_ROOT_PREFIX/envs/CppInterOp-wasm
