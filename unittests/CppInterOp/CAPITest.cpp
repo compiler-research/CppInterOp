@@ -4,6 +4,7 @@
 #include "Utils.h"
 
 #include "CppInterOp/CXCppInterOp.h"
+#include "CppInterOp/CppInterOpTypes.h"
 
 #include "gtest/gtest.h"
 
@@ -43,8 +44,8 @@ TYPED_TEST(CppInterOpTest, CAPI_GetBaseClassOffsetWithAddress) {
   };
   Hidden hidden;
   CAPIDerived* p = &hidden;
-  auto derived = cppinterop_GetScope("CAPIDerived", nullptr);
-  auto base = cppinterop_GetScope("CAPIBase", nullptr);
+  Cpp::DeclRef derived = cppinterop_GetScope("CAPIDerived", {});
+  Cpp::DeclRef base = cppinterop_GetScope("CAPIBase", {});
   int64_t expected = (char*)(CAPIBase*)p - (char*)p;
   ASSERT_NE(cppinterop_GetBaseClassOffset(derived, base, nullptr), expected);
   EXPECT_EQ(cppinterop_GetBaseClassOffset(derived, base, p), expected);
@@ -60,21 +61,21 @@ TYPED_TEST(CppInterOpTest, CAPI_ScopeQueries) {
   TestFixture::CreateInterpreter();
   Cpp::Declare("namespace CAPINs { class Foo {}; }");
 
-  auto global = cppinterop_GetGlobalScope();
+  Cpp::DeclRef global = cppinterop_GetGlobalScope();
   EXPECT_NE(global, nullptr);
 
-  auto ns = cppinterop_GetScope("CAPINs", nullptr);
+  Cpp::DeclRef ns = cppinterop_GetScope("CAPINs", {});
   EXPECT_NE(ns, nullptr);
   EXPECT_TRUE(cppinterop_IsNamespace(ns));
   EXPECT_FALSE(cppinterop_IsClass(ns));
 
-  auto foo = cppinterop_GetScope("Foo", ns);
+  Cpp::DeclRef foo = cppinterop_GetScope("Foo", ns);
   EXPECT_NE(foo, nullptr);
   EXPECT_TRUE(cppinterop_IsClass(foo));
   EXPECT_TRUE(cppinterop_IsComplete(foo));
   EXPECT_GT(cppinterop_SizeOf(foo), 0U);
 
-  auto parent = cppinterop_GetParentScope(foo);
+  Cpp::DeclRef parent = cppinterop_GetParentScope(foo);
   EXPECT_EQ(parent, ns);
 
   char* name = cppinterop_GetName(foo);
@@ -82,15 +83,25 @@ TYPED_TEST(CppInterOpTest, CAPI_ScopeQueries) {
   free(name); // NOLINT
 }
 
+extern "C" int capi_c_scope_queries(void);
+
+// The same queries from C (CAPITestC.c): a C caller sees the handles as
+// plain structs and expects them back the C way.
+TYPED_TEST(CppInterOpTest, CAPI_ScopeQueriesFromC) {
+  TestFixture::CreateInterpreter();
+  Cpp::Declare("namespace CAPICNs { class Foo {}; }");
+  EXPECT_EQ(capi_c_scope_queries(), 1);
+}
+
 TYPED_TEST(CppInterOpTest, CAPI_TypeQueries) {
   TestFixture::CreateInterpreter();
   Cpp::Declare("class CAPIType { int x; };");
 
-  auto scope = cppinterop_GetNamed("CAPIType", nullptr);
-  auto type = cppinterop_GetTypeFromScope(scope);
+  Cpp::DeclRef scope = cppinterop_GetNamed("CAPIType", {});
+  Cpp::TypeRef type = cppinterop_GetTypeFromScope(scope);
   EXPECT_NE(type, nullptr);
 
-  auto back = cppinterop_GetScopeFromType(type);
+  Cpp::DeclRef back = cppinterop_GetScopeFromType(type);
   EXPECT_EQ(back, scope);
 
   EXPECT_FALSE(cppinterop_IsPointerType(type));
@@ -106,18 +117,17 @@ TYPED_TEST(CppInterOpTest, CAPI_FunctionQueries) {
   TestFixture::CreateInterpreter();
   Cpp::Declare("int capi_add(int a, int b) { return a + b; }");
 
-  auto fn = cppinterop_GetNamed("capi_add", nullptr);
+  Cpp::DeclRef fn = cppinterop_GetNamed("capi_add", {});
   EXPECT_NE(fn, nullptr);
   EXPECT_TRUE(cppinterop_IsFunction(fn));
-  // The C-API spelling (CppConstFuncRef) is reachable here via the alias
-  // in CXCppInterOp.h. Cross-kind narrowing is explicit via struct-init
-  // from .data, same as on the C++ side.
+  // Cross-kind narrowing is explicit via struct-init from .data, same as
+  // on the C++ side.
   CppConstFuncRef fnAsFunc{fn.data};
   EXPECT_FALSE(cppinterop_IsMethod(fnAsFunc));
   EXPECT_EQ(cppinterop_GetFunctionNumArgs(fnAsFunc), 2U);
   EXPECT_EQ(cppinterop_GetFunctionRequiredArgs(fnAsFunc), 2U);
 
-  auto ret = cppinterop_GetFunctionReturnType(fnAsFunc);
+  Cpp::TypeRef ret = cppinterop_GetFunctionReturnType(fnAsFunc);
   EXPECT_NE(ret, nullptr);
 
   char* sig = cppinterop_GetFunctionSignature(fnAsFunc);
@@ -130,8 +140,8 @@ TYPED_TEST(CppInterOpTest, CAPI_VariableQueries) {
   TestFixture::CreateInterpreter();
   Cpp::Declare("namespace CAPIVarNs { int gvar = 99; }");
 
-  auto ns = cppinterop_GetNamed("CAPIVarNs", nullptr);
-  auto var = cppinterop_GetNamed("gvar", ns);
+  Cpp::DeclRef ns = cppinterop_GetNamed("CAPIVarNs", {});
+  Cpp::DeclRef var = cppinterop_GetNamed("gvar", ns);
   EXPECT_NE(var, nullptr);
   EXPECT_TRUE(cppinterop_IsVariable(var));
 }
@@ -140,7 +150,7 @@ TYPED_TEST(CppInterOpTest, CAPI_EnumQueries) {
   TestFixture::CreateInterpreter();
   Cpp::Declare("enum CAPIEnum { A, B, C };");
 
-  auto e = cppinterop_GetNamed("CAPIEnum", nullptr);
+  Cpp::DeclRef e = cppinterop_GetNamed("CAPIEnum", {});
   EXPECT_TRUE(cppinterop_IsEnumScope(e));
 }
 
@@ -148,7 +158,7 @@ TYPED_TEST(CppInterOpTest, CAPI_TemplateQueries) {
   TestFixture::CreateInterpreter();
   Cpp::Declare("template<typename T> struct CAPITmpl { T val; };");
 
-  auto tmpl = cppinterop_GetNamed("CAPITmpl", nullptr);
+  Cpp::DeclRef tmpl = cppinterop_GetNamed("CAPITmpl", {});
   EXPECT_TRUE(cppinterop_IsTemplate(tmpl));
   EXPECT_FALSE(cppinterop_IsTemplateSpecialization(tmpl));
 }
@@ -165,11 +175,11 @@ TYPED_TEST(CppInterOpTest, CAPI_ClassMemberQueries) {
     };
   )");
 
-  auto cls = cppinterop_GetNamed("CAPICls", nullptr);
+  Cpp::DeclRef cls = cppinterop_GetNamed("CAPICls", {});
   EXPECT_TRUE(cppinterop_HasDefaultConstructor(cls));
   EXPECT_TRUE(cppinterop_IsClassPolymorphic(cls));
 
-  auto dtor = cppinterop_GetDestructor(cls);
+  Cpp::FuncRef dtor = cppinterop_GetDestructor(cls);
   EXPECT_NE(dtor, nullptr);
 }
 
@@ -180,8 +190,8 @@ TYPED_TEST(CppInterOpTest, CAPI_Construct) {
   TestFixture::CreateInterpreter(args);
   Cpp::Declare("struct CAPIObj { int x = 7; };");
 
-  auto scope = cppinterop_GetNamed("CAPIObj", nullptr);
-  auto obj = cppinterop_Construct(scope, nullptr, 1);
+  Cpp::DeclRef scope = cppinterop_GetNamed("CAPIObj", {});
+  Cpp::ObjectRef obj = cppinterop_Construct(scope, nullptr, 1);
   EXPECT_NE(obj, nullptr);
   cppinterop_Destruct(obj, scope, true, 0);
 }
@@ -192,8 +202,8 @@ TYPED_TEST(CppInterOpTest, CAPI_EnumFunctions) {
   TestFixture::CreateInterpreter();
   Cpp::Declare("const int ci = 42;");
 
-  auto scope = cppinterop_GetNamed("ci", nullptr);
-  auto type = cppinterop_GetVariableType(scope);
+  Cpp::DeclRef scope = cppinterop_GetNamed("ci", {});
+  Cpp::TypeRef type = cppinterop_GetVariableType(scope);
 
   // HasTypeQualifier takes QualKind (unsigned in C).
   // QualKind::kConst == 1U
@@ -201,7 +211,7 @@ TYPED_TEST(CppInterOpTest, CAPI_EnumFunctions) {
   EXPECT_FALSE(cppinterop_HasTypeQualifier(type, /*kVolatile=*/2U));
 
   // RemoveTypeQualifier returns the unqualified type.
-  auto unqual = cppinterop_RemoveTypeQualifier(type, /*kConst=*/1U);
+  Cpp::TypeRef unqual = cppinterop_RemoveTypeQualifier(type, /*kConst=*/1U);
   EXPECT_FALSE(cppinterop_HasTypeQualifier(unqual, /*kConst=*/1U));
 
   // HasAttribute takes AttrKind (unsigned in C).
@@ -211,7 +221,7 @@ TYPED_TEST(CppInterOpTest, CAPI_EnumFunctions) {
 
   // GetLanguage returns an InterpreterLanguage enum as unsigned char.
   // CXX == 5 (Unknown=0, Asm=1, CIR=2, LLVM_IR=3, C=4, CXX=5)
-  EXPECT_EQ(cppinterop_GetLanguage(nullptr), 5);
+  EXPECT_EQ(cppinterop_GetLanguage({}), 5);
 }
 
 // Exercises the hand-written cppinterop_Evaluate C bridge. The C++ overload
@@ -246,7 +256,7 @@ TYPED_TEST(CppInterOpTest, CAPI_CollectionReturn) {
   TestFixture::CreateInterpreter();
   Cpp::Declare("enum CAPIColEnum { X, Y, Z };");
 
-  auto e = cppinterop_GetNamed("CAPIColEnum", nullptr);
+  Cpp::DeclRef e = cppinterop_GetNamed("CAPIColEnum", {});
   Cpp::CppInterOpArray constants = cppinterop_GetEnumConstants(e);
   EXPECT_EQ(constants.size, 3U);
   EXPECT_NE(constants.data, nullptr);
@@ -263,7 +273,7 @@ TYPED_TEST(CppInterOpTest, CAPI_CollectionOutParam) {
     };
   )");
 
-  auto cls = cppinterop_GetNamed("CAPIMembers", nullptr);
+  Cpp::DeclRef cls = cppinterop_GetNamed("CAPIMembers", {});
   Cpp::CppInterOpArray members = cppinterop_GetDatamembers(cls);
   EXPECT_EQ(members.size, 2U); // a and b (not static c)
   cppinterop_DisposeArray(members);
@@ -277,7 +287,7 @@ TYPED_TEST(CppInterOpTest, CAPI_StringCollectionOutParam) {
   TestFixture::CreateInterpreter();
   Cpp::Declare("namespace CAPIStrNs { enum E1 { P, Q }; enum E2 { R }; }");
 
-  auto ns = cppinterop_GetNamed("CAPIStrNs", nullptr);
+  Cpp::DeclRef ns = cppinterop_GetNamed("CAPIStrNs", {});
   Cpp::CppInterOpStringArray enums = cppinterop_GetEnums(ns);
   EXPECT_EQ(enums.size, 2U);
   // Verify the enum names are present (order may vary).
@@ -300,7 +310,7 @@ TYPED_TEST(CppInterOpTest, CAPI_StringCollectionOutParam) {
 TYPED_TEST(CppInterOpTest, CAPI_CreateInterpreterInParam) {
   // Test the vector in-param pattern: CreateInterpreter(ptr, size, ptr, size).
   const char* args[] = {"-std=c++17"};
-  auto I = cppinterop_CreateInterpreter(args, 1, nullptr, 0);
+  Cpp::InterpRef I = cppinterop_CreateInterpreter(args, 1, nullptr, 0);
   EXPECT_NE(I, nullptr);
 }
 
@@ -314,7 +324,7 @@ TYPED_TEST(CppInterOpTest, CAPI_GetClassTemplatedMethods) {
     };
   )");
 
-  auto cls = cppinterop_GetNamed("CAPITmplMethods", nullptr);
+  Cpp::DeclRef cls = cppinterop_GetNamed("CAPITmplMethods", {});
   ASSERT_NE(cls, nullptr);
 
   // "get" has templated methods.

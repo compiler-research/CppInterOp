@@ -83,7 +83,8 @@ if(NOT WIN32)
   )
 endif()
 
-# CAPITestC.c is a pure C compilation test. Build it as a separate object
+# CAPITestC.c is C: it must compile as C, and the tests call its functions
+# to use the C API as a C client does. Build it as a separate object
 # library so it does not inherit C++-only flags (-Wno-deprecated-copy,
 # -fno-rtti) that GCC's C frontend rejects under -Werror.
 add_library(CAPITestC OBJECT CAPITestC.c)

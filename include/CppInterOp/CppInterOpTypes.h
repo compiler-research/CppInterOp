@@ -61,19 +61,20 @@
 /// DeclRef is expected). Layout is identical across all handles — a
 /// single pointer — so they are trivially copyable and ABI-stable.
 ///
-/// The C and C++ views are declared independently:
-///   * C sees `struct CppDeclRef { void* data; }` etc. at global scope,
-///     prefixed so they don't collide with generic names from other
-///     C libraries.
-///   * C++ sees `Cpp::DeclRef` etc. in namespace `Cpp`, no prefix —
+/// There are two spellings:
+///   * `struct CppDeclRef { void* data; }` etc. at global scope, prefixed
+///     so they don't collide with generic names from other C libraries.
+///     These are the C API's types, in C and in C++ alike.
+///   * `Cpp::DeclRef` etc. in namespace `Cpp` (C++ only), no prefix —
 ///     the namespace already disambiguates.
-/// Both have identical layout, so a C-linkage function exchanging these
-/// structs across the boundary is byte-identical regardless of which
-/// view names it. The TableGen-emitted C-API .inc adds C++ typedef
-/// aliases (`using CppDeclRef = Cpp::DeclRef;`) so the generated C
-/// wrappers compile under C++ using the prefixed C-side names.
-
-#ifndef __cplusplus
+/// Both have the same layout, but layout does not decide how a value is
+/// returned: on the MSVC ABIs a struct comes back in a register only if
+/// it has no user-defined constructor, otherwise through a hidden
+/// pointer argument. The C-linkage functions therefore exchange the
+/// prefixed structs, which must stay without constructors, and each
+/// Cpp:: handle converts implicitly to and from its C twin (a mutable
+/// handle also to the const C twin; never const to mutable), so C++
+/// callers and the wrappers pass one where the other is expected.
 
 typedef struct CppDeclRef {
   void* data;
@@ -100,7 +101,7 @@ typedef struct CppConstFuncRef {
   const void* data;
 } CppConstFuncRef;
 
-#else // __cplusplus
+#ifdef __cplusplus
 
 namespace Cpp {
 
@@ -109,6 +110,9 @@ struct DeclRef {
   DeclRef() : data(nullptr) {}
   DeclRef(void* P) : data(P) {}
   DeclRef(decltype(nullptr)) : data(nullptr) {}
+  DeclRef(CppDeclRef C) : data(C.data) {}
+  operator CppDeclRef() const { return {data}; }
+  operator CppConstDeclRef() const { return {data}; }
   explicit operator bool() const { return data != nullptr; }
   friend bool operator==(DeclRef a, DeclRef b) { return a.data == b.data; }
   friend bool operator!=(DeclRef a, DeclRef b) { return !(a == b); }
@@ -119,6 +123,9 @@ struct TypeRef {
   TypeRef() : data(nullptr) {}
   TypeRef(void* P) : data(P) {}
   TypeRef(decltype(nullptr)) : data(nullptr) {}
+  TypeRef(CppTypeRef C) : data(C.data) {}
+  operator CppTypeRef() const { return {data}; }
+  operator CppConstTypeRef() const { return {data}; }
   explicit operator bool() const { return data != nullptr; }
   friend bool operator==(TypeRef a, TypeRef b) { return a.data == b.data; }
   friend bool operator!=(TypeRef a, TypeRef b) { return !(a == b); }
@@ -129,6 +136,9 @@ struct FuncRef {
   FuncRef() : data(nullptr) {}
   FuncRef(void* P) : data(P) {}
   FuncRef(decltype(nullptr)) : data(nullptr) {}
+  FuncRef(CppFuncRef C) : data(C.data) {}
+  operator CppFuncRef() const { return {data}; }
+  operator CppConstFuncRef() const { return {data}; }
   explicit operator bool() const { return data != nullptr; }
   friend bool operator==(FuncRef a, FuncRef b) { return a.data == b.data; }
   friend bool operator!=(FuncRef a, FuncRef b) { return !(a == b); }
@@ -139,6 +149,8 @@ struct ObjectRef {
   ObjectRef() : data(nullptr) {}
   ObjectRef(void* P) : data(P) {}
   ObjectRef(decltype(nullptr)) : data(nullptr) {}
+  ObjectRef(CppObjectRef C) : data(C.data) {}
+  operator CppObjectRef() const { return {data}; }
   explicit operator bool() const { return data != nullptr; }
   friend bool operator==(ObjectRef a, ObjectRef b) { return a.data == b.data; }
   friend bool operator!=(ObjectRef a, ObjectRef b) { return !(a == b); }
@@ -149,6 +161,8 @@ struct InterpRef {
   InterpRef() : data(nullptr) {}
   InterpRef(void* P) : data(P) {}
   InterpRef(decltype(nullptr)) : data(nullptr) {}
+  InterpRef(CppInterpRef C) : data(C.data) {}
+  operator CppInterpRef() const { return {data}; }
   explicit operator bool() const { return data != nullptr; }
   friend bool operator==(InterpRef a, InterpRef b) { return a.data == b.data; }
   friend bool operator!=(InterpRef a, InterpRef b) { return !(a == b); }
@@ -163,6 +177,9 @@ struct ConstDeclRef {
   ConstDeclRef(const void* P) : data(P) {}
   ConstDeclRef(DeclRef d) : data(d.data) {}
   ConstDeclRef(decltype(nullptr)) : data(nullptr) {}
+  ConstDeclRef(CppConstDeclRef C) : data(C.data) {}
+  ConstDeclRef(CppDeclRef C) : data(C.data) {}
+  operator CppConstDeclRef() const { return {data}; }
   explicit operator bool() const { return data != nullptr; }
   friend bool operator==(ConstDeclRef a, ConstDeclRef b) {
     return a.data == b.data;
@@ -176,6 +193,9 @@ struct ConstTypeRef {
   ConstTypeRef(const void* P) : data(P) {}
   ConstTypeRef(TypeRef d) : data(d.data) {}
   ConstTypeRef(decltype(nullptr)) : data(nullptr) {}
+  ConstTypeRef(CppConstTypeRef C) : data(C.data) {}
+  ConstTypeRef(CppTypeRef C) : data(C.data) {}
+  operator CppConstTypeRef() const { return {data}; }
   explicit operator bool() const { return data != nullptr; }
   friend bool operator==(ConstTypeRef a, ConstTypeRef b) {
     return a.data == b.data;
@@ -189,6 +209,9 @@ struct ConstFuncRef {
   ConstFuncRef(const void* P) : data(P) {}
   ConstFuncRef(FuncRef d) : data(d.data) {}
   ConstFuncRef(decltype(nullptr)) : data(nullptr) {}
+  ConstFuncRef(CppConstFuncRef C) : data(C.data) {}
+  ConstFuncRef(CppFuncRef C) : data(C.data) {}
+  operator CppConstFuncRef() const { return {data}; }
   explicit operator bool() const { return data != nullptr; }
   friend bool operator==(ConstFuncRef a, ConstFuncRef b) {
     return a.data == b.data;

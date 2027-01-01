@@ -98,12 +98,12 @@ def CMap_int64_t   : CTypeMap<"int64_t", "int64_t">;
 def CMap_uint64_t  : CTypeMap<"uint64_t", "uint64_t">;
 def CMap_boolp     : CTypeMap<"bool*", "bool*">;
 
-// Opaque handle types. C consumers see these as the prefixed global
-// structs (CppDeclRef etc.) declared in CppInterOpTypes.h. C++ TUs that
-// include CXCppInterOp.h get `using CppDeclRef = Cpp::DeclRef;` aliases
-// from that header, so the same .inc declarations compile as either
-// language. C++ TUs that include only the C++ API (CppInterOp.h) never
-// see the CppDeclRef spelling at all.
+// Opaque handle types. The C API spells them as the prefixed global
+// structs (CppDeclRef etc.) declared in CppInterOpTypes.h, in C and in
+// C++ alike: the Cpp:: handles have constructors, so the MSVC ABIs
+// return them through a hidden pointer argument where a C caller
+// expects a register. The Cpp:: handles convert implicitly to and from
+// the structs, so the wrappers need no conversion here.
 def CMap_DeclRef       : CTypeMap<"DeclRef", "CppDeclRef">;
 def CMap_TypeRef       : CTypeMap<"TypeRef", "CppTypeRef">;
 def CMap_FuncRef       : CTypeMap<"FuncRef", "CppFuncRef">;

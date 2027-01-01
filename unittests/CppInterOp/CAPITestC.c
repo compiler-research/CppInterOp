@@ -2,6 +2,7 @@
  * This file verifies that CppInterOpTypes.h and ALL generated function
  * declarations in CXCppInterOp.inc are valid C. If any generated
  * signature uses a C++-only type, this file will fail to compile.
+ * capi_c_scope_queries also calls wrappers from C at run time.
  */
 
 #include "CppInterOp/CppInterOpTypes.h"
@@ -52,4 +53,34 @@ int capi_c_test_main(void) {
   (void)&cppinterop_GetLanguage;
   (void)&cppinterop_GetBaseClassOffset;
   return 0;
+}
+
+/* Called by CAPI_ScopeQueriesFromC after it declares
+ * `namespace CAPICNs { class Foo {}; }`. Handles cross the boundary as
+ * arguments and as return values, compiled as C: a wrapper whose C++
+ * definition returns its handle differently from what a C caller
+ * expects (on MSVC x64, a return type with a constructor comes back
+ * through a hidden pointer, not RAX) crashes or fails here. Returns 1
+ * if every answer is right.
+ */
+int capi_c_scope_queries(void) {
+  CppDeclRef global = cppinterop_GetGlobalScope();
+  CppConstDeclRef parent;
+  CppDeclRef ns;
+  CppDeclRef foo;
+  CppDeclRef back;
+
+  parent.data = global.data;
+  ns = cppinterop_GetScope("CAPICNs", parent);
+  if (!global.data || !ns.data)
+    return 0;
+  parent.data = ns.data;
+  if (!cppinterop_IsNamespace(parent))
+    return 0;
+  foo = cppinterop_GetScope("Foo", parent);
+  parent.data = foo.data;
+  if (!foo.data || !cppinterop_IsClass(parent))
+    return 0;
+  back = cppinterop_GetParentScope(parent);
+  return back.data == ns.data;
 }

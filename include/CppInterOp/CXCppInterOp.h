@@ -19,30 +19,6 @@
 #include "CppInterOp/CppInterOpTypes.h"
 
 #ifdef __cplusplus
-// The generated .inc spells C-API parameter and return types with the
-// prefixed C-side names (CppDeclRef etc.). For C++ TUs that opt into the
-// C API by including this header, alias each prefixed name to its
-// namespaced Cpp::* counterpart — they're layout-identical, so this
-// makes them the same C++ type and no conversion happens at call sites.
-// C++ TUs that include only CppInterOp.h (the C++ API header) never see
-// these aliases — the prefixed spelling stays out of their namespace.
-using CppDeclRef = Cpp::DeclRef;
-using CppTypeRef = Cpp::TypeRef;
-using CppFuncRef = Cpp::FuncRef;
-using CppObjectRef = Cpp::ObjectRef;
-using CppInterpRef = Cpp::InterpRef;
-using CppConstDeclRef = Cpp::ConstDeclRef;
-using CppConstTypeRef = Cpp::ConstTypeRef;
-using CppConstFuncRef = Cpp::ConstFuncRef;
-
-// The C-linkage functions return Cpp::*Ref types (one-word PODs with
-// inline constructors). Clang warns about returning a "user-defined
-// type" with C linkage even though the ABI is fine — the C-side
-// spelling is a layout-identical struct without constructors, and
-// HandleTypesTest::AbiCompatibleWithVoidPtr proves the call convention
-// matches. Silence the warning for downstream C++ consumers using -I.
-#pragma clang diagnostic push
-#pragma clang diagnostic ignored "-Wreturn-type-c-linkage"
 extern "C" {
 #endif
 
@@ -69,7 +45,6 @@ CPPINTEROP_API bool cppinterop_LoadLibrary(const char* lib_stem, bool lookup);
 
 #ifdef __cplusplus
 } // extern "C"
-#pragma clang diagnostic pop
 #endif
 
 #endif // CPPINTEROP_CXCPPINTEROP_H
