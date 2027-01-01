@@ -2997,24 +2997,12 @@ bool GetClassTemplatedMethods(const std::string& name, ConstDeclRef parent,
   compat::SynthesizingCodeRAII RAII(&getInterp());
   CppInternal::utils::Lookup::Named(&S, R, DC);
 
-  if (R.getResultKind() == clang::LookupResultKind::NotFound && funcs.empty())
-    return INTEROP_RETURN(false);
-
-  // Distinct match, single Decl
-  else if (R.getResultKind() == clang::LookupResultKind::Found) {
-    if (IsTemplatedFunction(R.getFoundDecl()))
-      funcs.push_back(R.getFoundDecl());
-  }
-  // Loop over overload set
-  else if (R.getResultKind() == clang::LookupResultKind::FoundOverloaded) {
+  // Keep the using-shadow: its access can differ from the base template's.
+  if (R.getResultKind() == clang::LookupResultKind::Found ||
+      R.getResultKind() == clang::LookupResultKind::FoundOverloaded) {
     for (auto* Found : R) {
-      if (IsTemplatedFunction(Found))
+      if (IsTemplatedFunction(UnwrapUsingShadowToFunction(Found)))
         funcs.push_back(Found);
-      else if (auto* USD = llvm::dyn_cast<UsingShadowDecl>(Found)) {
-        if (auto* FTD =
-                llvm::dyn_cast<FunctionTemplateDecl>(USD->getTargetDecl()))
-          funcs.push_back(FTD);
-      }
     }
   }
 
@@ -3197,18 +3185,10 @@ BestOverloadFunctionMatch(const std::vector<FuncRef>& candidates,
 // the provided AccessSpecifier.
 bool CheckMethodAccess(ConstFuncRef method, AccessSpecifier AS) {
   const auto* D = unwrap<Decl>(method);
-  // Must NOT unwrap here: the using-shadow is the only carrier of the effective
-  // access (e.g. `public` in the derived class), while the target only knows
-  // its base access (e.g. `protected`).
-  if (const auto* USD = llvm::dyn_cast_or_null<UsingShadowDecl>(D)) {
-    if (llvm::isa_and_nonnull<CXXMethodDecl>(USD->getTargetDecl()))
-      return USD->getAccess() == AS;
-  }
-  if (const auto* CXXMD = llvm::dyn_cast_or_null<CXXMethodDecl>(D)) {
-    return CXXMD->getAccess() == AS;
-  }
-
-  return false;
+  // Resolve the method for classification only. The original declaration
+  // carries the effective access, including for a using-declaration.
+  return llvm::isa_and_nonnull<CXXMethodDecl>(UnwrapToFunctionDecl(D)) &&
+         D->getAccess() == AS;
 }
 
 bool IsMethod(ConstFuncRef method) {
