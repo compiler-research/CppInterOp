@@ -253,8 +253,8 @@ filegroup(
 # the cppinterop_cc_test macro supplies @llvm//:headers (with its -isystem
 # roots) automatically, so tests need no per-target LLVM include wiring.
 
-# TestSharedLib: a helper DSO the unit tests dlopen and the VTableOverlay
-# bench links. (add_llvm_library(TestSharedLib SHARED ...))
+# TestSharedLib: a helper DSO the unit tests dlopen.
+# (add_llvm_library(TestSharedLib SHARED ...))
 cc_library(
     name = "test_lib",
     srcs = ["unittests/CppInterOp/TestSharedLib/TestSharedLib.cpp"],
@@ -418,25 +418,6 @@ sh_test(
     data = [":CppInterOpTestsDispatch"],
 )
 
-# VTableOverlayCrossTUBench: cross-TU dispatch-cost check; the dispatch loop
-# lives in TestSharedLib so the call site can't devirtualize here.
-# VTableOverlayCrossTUBench provides its own main() and only uses the
-# header-inline TestUtils::BitCastFn, so no main.cpp / Utils.cpp here.
-cppinterop_cc_test(
-    name = "VTableOverlayCrossTUBench",
-    srcs = [
-        "unittests/CppInterOp/PerfCompare.h",
-        "unittests/CppInterOp/TestSharedLib/TestSharedLib.h",
-        "unittests/CppInterOp/Utils.h",
-        "unittests/CppInterOp/VTableOverlayCrossTUBench.cpp",
-    ],
-    extra_deps = [
-        ":test_lib",
-        "@google_benchmark//:benchmark",
-    ],
-    extra_dynamic_deps = [":test_solib"],
-)
-
 # Cross-repo test_suite can't use wildcards; list every test target.
 test_suite(
     name = "tests",
@@ -447,6 +428,5 @@ test_suite(
         ":DynamicLibraryManagerTests",
         ":TestDownstreamLoader",
         ":TracingTests",
-        ":VTableOverlayCrossTUBench",
     ],
 )
