@@ -297,13 +297,21 @@ runs:
 
         case "${{ inputs.build_profile }}" in
           debug)
-            WASM_CMAKE_ARGS+=("-DCPPINTEROP_LIBRARY_WASM_FLAGS=-Oz -gsource-map")
+            WASM_CMAKE_ARGS+=(
+                "-DCPPINTEROP_LIBRARY_WASM_FLAGS=-Oz -gsource-map"
+            )
             ;;
           asan)
-            WASM_CMAKE_ARGS+=("-DCPPINTEROP_LIBRARY_WASM_FLAGS=-O2 -DLLVM_USE_SANITIZER=Address")
+            WASM_CMAKE_ARGS+=(
+                "-DLLVM_USE_SANITIZER=Address"
+                "-DCPPINTEROP_LIBRARY_WASM_FLAGS=-O2"
+            )
             ;;
           ubsan)
-            WASM_CMAKE_ARGS+=("-DCPPINTEROP_LIBRARY_WASM_FLAGS=-O2 -DLLVM_USE_SANITIZER=Undefined")
+            WASM_CMAKE_ARGS+=(
+                "-DLLVM_USE_SANITIZER=Undefined"
+                "-DCPPINTEROP_LIBRARY_WASM_FLAGS=-O2"
+            )
             ;;
         esac
         micromamba create -f environment-wasm.yml --platform=emscripten-wasm32 -c https://prefix.dev/emscripten-forge/6x -c https://prefix.dev/conda-forge
