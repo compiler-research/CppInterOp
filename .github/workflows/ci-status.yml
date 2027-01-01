@@ -11,10 +11,11 @@ name: CI status
 on:
   # CI, which runs on every push to a pull request into main: on
   # workflow_run, as GitHub blocks pull_request_target here by default.
-  # Requested: the push's notes; completed: the benchmarks' Perf line,
-  # whether the tests observe the change, and how the run ended.
+  # Requested: the push's notes; completed: whether the tests observe the
+  # change, and how the run ended. Benchmarks, completed only: their Perf
+  # line, as soon as they finish rather than with CI's slowest job.
   workflow_run:
-    workflows: [CI]
+    workflows: [CI, Benchmarks]
     types: [requested, completed]
   # Codecov's checks.
   check_run:
@@ -24,10 +25,12 @@ permissions: {}
 
 jobs:
   status:
-    # CI on a push to a branch, and another app's check run, start a run
-    # that is skipped here.
+    # CI on a push to a branch, a requested Benchmarks run, and another
+    # app's check run, start a run that is skipped here.
     if: >-
-      github.event.workflow_run.event == 'pull_request' ||
+      github.event.workflow_run.event == 'pull_request' &&
+      (github.event.workflow_run.name == 'CI' ||
+      github.event.action == 'completed') ||
       github.event.check_run.app.slug == 'codecov'
     # A newer push to the branch makes the older build's notes moot.
     # Codecov's check runs are never cancelled, each in a group of its own:
@@ -60,6 +63,8 @@ jobs:
         vars.BENCHMARKS_DISABLED != '1' && ',perf' || '' }}
       # The finished run's artifacts are read from runs of this file only.
       run-workflow: .github/workflows/main.yml
+      # The Perf line comes from this file's runs only.
+      perf-workflow: .github/workflows/benchmarks.yml
       linked-repo: compiler-research/cppjit
       # The repositories whose jobs share our self-hosted runners; the
       # others first, as the job listings are capped.
