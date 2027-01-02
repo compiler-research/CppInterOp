@@ -88,7 +88,52 @@ function(add_cppinterop_unittest name)
                         ENVIRONMENT "CPLUS_INCLUDE_PATH=${CMAKE_BINARY_DIR}/etc")
 endfunction()
 
+# The compilers that the compile-only tests run, with the sysroot and target
+# that CMake gives the rest of the build, not CMAKE_CXX_FLAGS. Not with
+# clang-cl, which takes MSVC flags.
+set(CPPINTEROP_COMPILE_TESTS OFF)
+if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang" AND
+   CMAKE_C_COMPILER_ID MATCHES "GNU|Clang" AND NOT MSVC)
+  set(CPPINTEROP_COMPILE_TESTS ON)
+  set(_toolchain_flags)
+  if(CMAKE_SYSROOT)
+    list(APPEND _toolchain_flags --sysroot=${CMAKE_SYSROOT})
+  endif()
+  # CMAKE_OSX_SYSROOT may be an SDK name, which CMake resolves to a path in
+  # _CMAKE_OSX_SYSROOT_PATH, an internal variable of its Darwin platform files
+  # that the build uses for -isysroot too: without it, no -isysroot.
+  if(APPLE AND CMAKE_OSX_SYSROOT)
+    if(IS_ABSOLUTE "${CMAKE_OSX_SYSROOT}")
+      list(APPEND _toolchain_flags -isysroot ${CMAKE_OSX_SYSROOT})
+    elseif(_CMAKE_OSX_SYSROOT_PATH)
+      list(APPEND _toolchain_flags -isysroot ${_CMAKE_OSX_SYSROOT_PATH})
+    endif()
+  endif()
+  # CXX="clang++ -m32" leaves " -m32" in one string.
+  separate_arguments(_cxx_arg1 NATIVE_COMMAND "${CMAKE_CXX_COMPILER_ARG1}")
+  separate_arguments(_c_arg1 NATIVE_COMMAND "${CMAKE_C_COMPILER_ARG1}")
+  set(CPPINTEROP_TEST_CXX ${CMAKE_CXX_COMPILER} ${_cxx_arg1}
+    ${_toolchain_flags})
+  set(CPPINTEROP_TEST_CC ${CMAKE_C_COMPILER} ${_c_arg1} ${_toolchain_flags})
+  if(CMAKE_CXX_COMPILER_TARGET)
+    list(APPEND CPPINTEROP_TEST_CXX --target=${CMAKE_CXX_COMPILER_TARGET})
+  endif()
+  if(CMAKE_C_COMPILER_TARGET)
+    list(APPEND CPPINTEROP_TEST_CC --target=${CMAKE_C_COMPILER_TARGET})
+  endif()
+endif()
+
 add_subdirectory(CppInterOp)
+# Result.h on its own, across shared libraries: it links neither
+# CppInterOp nor LLVM.
+if(NOT EMSCRIPTEN)
+  add_subdirectory(Result)
+endif()
+# The rules that cppinterop-tblgen checks, with a tblgen built here: not with
+# Emscripten, whose tblgen runs under node, and not with CPPINTEROP_TABLEGEN_EXE.
+if(TARGET cppinterop-tblgen AND NOT EMSCRIPTEN)
+  add_subdirectory(TableGen)
+endif()
 
 add_custom_target(check-cppinterop COMMAND ${CMAKE_CTEST_COMMAND} -V --build-config $<CONFIG>
   DEPENDS CppInterOpUnitTests WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})

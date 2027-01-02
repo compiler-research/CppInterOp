@@ -14,8 +14,12 @@
 #include "CppInterOpInterpreter.h"
 #endif
 
+#include "llvm/ADT/StringRef.h"
+#include "llvm/Support/raw_ostream.h"
+
 #include <cstdlib>
 #include <cstring>
+#include <string>
 #include <vector>
 
 #if defined(__has_feature)
@@ -65,9 +69,31 @@ CPPINTEROP_API intptr_t cppinterop_Evaluate(const char* code, bool* HadError) {
   return Cpp::Evaluate(code, HadError);
 }
 
-// The std::string* reason argument of Cpp::LoadLibrary is C++-only.
+// True on success, as before Cpp::LoadLibrary returned a Result.
 CPPINTEROP_API bool cppinterop_LoadLibrary(const char* lib_stem, bool lookup) {
-  return Cpp::LoadLibrary(lib_stem, lookup);
+  // The C function keeps its interface, and prints why, with the library.
+  const Cpp::Result<void, Cpp::Error> R = Cpp::LoadLibrary(lib_stem, lookup);
+  if (R.ok())
+    return true;
+#ifdef CPPINTEROP_USE_CLING
+  // cling prints why a library does not load, not that it found none, nor
+  // that an argument is wrong.
+  if (R.getAs<Cpp::SystemError>())
+    return false;
+#endif
+  // The text of a reason alone, "name not found" or "invalid argument", would
+  // not say what.
+  std::string Msg;
+  if (!lib_stem || !*lib_stem)
+    Msg = "LoadLibrary: no library name";
+  else if (R.reason() == Cpp::LookupError::NotFound)
+    Msg = "library not found";
+  else
+    Msg = R.message();
+  if (lib_stem && !llvm::StringRef(Msg).contains(lib_stem))
+    llvm::errs() << lib_stem << ": ";
+  llvm::errs() << Msg << '\n';
+  return false;
 }
 
 // GetClassTemplatedMethods returns bool AND fills a vector out-param.

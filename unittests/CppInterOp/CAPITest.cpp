@@ -12,6 +12,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <string>
 
 using namespace TestUtils;
 
@@ -53,8 +54,24 @@ TYPED_TEST(CppInterOpTest, CAPI_GetBaseClassOffsetWithAddress) {
 
 TYPED_TEST(CppInterOpTest, CAPI_LoadLibrary) {
   TestFixture::CreateInterpreter();
-  // The hand-written two-argument wrapper still exists and forwards.
-  EXPECT_FALSE(cppinterop_LoadLibrary("no-such-cppinterop-lib", true));
+  // The hand-written two-argument wrapper still exists and forwards, and
+  // prints why it fails, as C has no error to look at.
+  testing::internal::CaptureStderr();
+  const bool Loaded = cppinterop_LoadLibrary("no-such-cppinterop-lib", true);
+  const std::string Err = testing::internal::GetCapturedStderr();
+  EXPECT_FALSE(Loaded);
+#ifdef __EMSCRIPTEN__
+  // A library that does not load is a SystemError there, see LoadLibrary.
+  EXPECT_NE(Err.find("no-such-cppinterop-lib: "), std::string::npos) << Err;
+#else
+  EXPECT_NE(Err.find("no-such-cppinterop-lib: library not found"),
+            std::string::npos)
+      << Err;
+#endif
+  testing::internal::CaptureStderr();
+  EXPECT_FALSE(cppinterop_LoadLibrary("", true));
+  EXPECT_EQ(testing::internal::GetCapturedStderr(),
+            "LoadLibrary: no library name\n");
 }
 
 TYPED_TEST(CppInterOpTest, CAPI_ScopeQueries) {

@@ -5,6 +5,7 @@
 #include "clang/Basic/Version.h"
 
 #include "CppInterOp/CppInterOp.h"
+#include "CppInterOp/CppInterOpTypes.h"
 
 #include "llvm/Support/FileSystem.h"
 #include "llvm/Support/raw_ostream.h"
@@ -15,6 +16,7 @@
 #include <gtest/gtest.h>
 #include <regex>
 #include <sstream>
+#include <string>
 
 using namespace CppInterOp::Tracing;
 using ::testing::HasSubstr;
@@ -169,6 +171,8 @@ TEST_F(TracingTest, OutMaskLookupMatchesTd) {
   EXPECT_EQ(TR::lookupOutMask("GetOperator"), 0b100ULL);   // arg 2 OUT
   // Public APIs without OUT args.
   EXPECT_EQ(TR::lookupOutMask("Process"), 0ULL);
+  // It returns its candidates in its error, not in an argument.
+  EXPECT_EQ(TR::lookupOutMask("BestOverloadFunctionMatch"), 0ULL);
   // Test helpers / unknown names produce nullopt -- the runtime check
   // skips them, so helpers like FillHandles can still use INTEROP_OUT.
   EXPECT_FALSE(TR::lookupOutMask("FillHandles").has_value());
@@ -544,6 +548,85 @@ TEST_F(TracingTest, NonPointerReturnNoAnnotation) {
   EXPECT_THAT(output, HasSubstr("Cpp::ReturnInt()"));
 }
 
+// A reproducer uses the value of a Result like any other handle, and does not
+// abort on an error. The caller still has to look at the error.
+Cpp::Result<Cpp::DeclRef> ReturnResult(void* p) {
+  INTEROP_TRACE(p);
+  if (!p)
+    return INTEROP_RETURN(Cpp::LookupError::NotFound);
+  return INTEROP_RETURN(Cpp::DeclRef(p));
+}
+
+TEST_F(TracingTest, ResultReturn) {
+  int x = 0;
+  EXPECT_EQ(ReturnResult(&x).value().data, &x);
+  auto output = TheTraceInfo->getLastLogEntry();
+  EXPECT_THAT(output, HasSubstr("auto v"));
+  EXPECT_THAT(output, HasSubstr(" = Cpp::ReturnResult("));
+  EXPECT_THAT(output, HasSubstr(").value();"));
+
+  EXPECT_TRUE(ReturnResult(nullptr).reason() == Cpp::LookupError::NotFound);
+  output = TheTraceInfo->getLastLogEntry();
+  EXPECT_THAT(output, HasSubstr("  Cpp::ReturnResult(nullptr).ignore();"));
+}
+
+// So does a function that returns a Result<void, Error>. Not on Emscripten,
+// where a library that is not there is a SystemError, not
+// LookupError::NotFound (see LoadLibrary in CppInterOp.td).
+#ifndef __EMSCRIPTEN__
+TEST_F(TracingTest, VoidResultReturn) {
+  Cpp::CreateInterpreter({});
+  ASSERT_NE(TheTraceInfo, nullptr);
+  EXPECT_TRUE(Cpp::LoadLibrary("no-such-cppinterop-lib").reason() ==
+              Cpp::LookupError::NotFound);
+  auto output = TheTraceInfo->getLastLogEntry();
+  EXPECT_THAT(output,
+              HasSubstr("  Cpp::LoadLibrary(\"no-such-cppinterop-lib\", "
+                        "true).ignore();"));
+  Cpp::DeleteInterpreter();
+}
+#endif
+
+// And one whose error has a payload.
+TEST_F(TracingTest, PayloadResultReturn) {
+  Cpp::CreateInterpreter({});
+  ASSERT_NE(TheTraceInfo, nullptr);
+  ASSERT_EQ(Cpp::Declare("namespace AmbNS { void f(int); void f(long); }"), 0);
+  auto Candidates = Cpp::GetFunctionsUsingName(Cpp::GetScope("AmbNS"), "f");
+  ASSERT_EQ(Candidates.size(), 2U);
+  auto R = Cpp::BestOverloadFunctionMatch(Candidates, {},
+                                          {Cpp::GetType("double").data});
+  const auto* E = R.getAs<Cpp::OverloadError>();
+  ASSERT_TRUE(E) << R.message();
+  EXPECT_EQ(E->Candidates.size(), 2U);
+  auto output = TheTraceInfo->getLastLogEntry();
+  EXPECT_THAT(output, HasSubstr("Cpp::BestOverloadFunctionMatch("));
+  EXPECT_THAT(output, HasSubstr(").ignore();"));
+  Cpp::DeleteInterpreter();
+}
+
+// Without an interpreter, so also on Windows (see ErrorTest.cpp).
+#if CPPINTEROP_ENABLE_ABI_BREAKING_CHECKS && GTEST_HAS_DEATH_TEST
+namespace undeclared {
+// Named as a function of the API, whose Errors in CppInterOp.td do not list
+// LookupError.
+Cpp::Result<void, Cpp::Error> InsertOrReplaceJitSymbol() {
+  INTEROP_TRACE();
+  return INTEROP_RETURN(Cpp::LookupError::NotFound);
+}
+} // namespace undeclared
+
+// In a checking build, an error of a kind that the function does not declare
+// aborts where it is returned.
+TEST(TracingErrorKindDeathTest, UndeclaredKindAborts) {
+  ::testing::FLAGS_gtest_death_test_style = "threadsafe";
+  const std::string Expected =
+      "InsertOrReplaceJitSymbol returned an error of kind " +
+      std::to_string(Cpp::Error::numberOf<Cpp::LookupError>()) + ",";
+  EXPECT_DEATH(undeclared::InsertOrReplaceJitSymbol().ignore(), Expected);
+}
+#endif
+
 // Vector input args are formatted as braced init lists of
 // recursively-formatted elements -- no longer the `{...}` placeholder
 // that produced uncompilable reproducers.
@@ -916,11 +999,13 @@ TEST_F(TracingTest, ChainedReproducerLogic) {
     {
       INTEROP_TRACE();
       h = (void*)0x111;
-      INTEROP_RETURN(h);
+      void* const Returned = INTEROP_RETURN(h);
+      (void)Returned;
     }
     {
       INTEROP_TRACE();
-      INTEROP_RETURN(0);
+      const int Zero = INTEROP_RETURN(0);
+      (void)Zero;
     }
   }
   auto output = getFullLog();
@@ -1074,7 +1159,8 @@ TEST_F(TracingTest, WriteToFileProducesValidReproducer) {
   // Generate some trace entries.
   {
     INTEROP_TRACE();
-    INTEROP_RETURN((void*)0xF00);
+    void* const P = INTEROP_RETURN((void*)0xF00);
+    (void)P;
   }
   {
     INTEROP_TRACE();
@@ -1253,25 +1339,6 @@ TEST_F(TracingTest, JitCallWrapperSourceLogged) {
   EXPECT_THAT(log, HasSubstr("=== End wrapper ==="));
   // The wrapper source should contain the function name.
   EXPECT_THAT(log, HasSubstr("add"));
-}
-
-// The .td must mark ambiguous_candidates as an out-argument: a traced call
-// checks it against INTEROP_OUT and asserts on a mismatch.
-TEST_F(TracingTest, BestOverloadFunctionMatchAmbiguousCandidatesIsOut) {
-  using TR = CppInterOp::Tracing::TraceRegion;
-  EXPECT_EQ(TR::lookupOutMask("BestOverloadFunctionMatch"), 0b1000ULL);
-
-  Cpp::CreateInterpreter({});
-  ASSERT_NE(TheTraceInfo, nullptr);
-  Cpp::Declare("namespace AmbNS { void f(int); void f(long); }");
-  auto Candidates = Cpp::GetFunctionsUsingName(Cpp::GetScope("AmbNS"), "f");
-  ASSERT_EQ(Candidates.size(), 2U);
-
-  std::vector<Cpp::FuncRef> Ambiguous;
-  EXPECT_FALSE(Cpp::BestOverloadFunctionMatch(
-      Candidates, {}, {Cpp::GetType("double").data}, Ambiguous));
-  EXPECT_EQ(Ambiguous.size(), 2U);
-  EXPECT_THAT(getFullLog(), HasSubstr("Cpp::BestOverloadFunctionMatch("));
 }
 
 #ifndef NDEBUG

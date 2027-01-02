@@ -39,12 +39,14 @@ MEASURED_TYPED_TEST(CPPINTEROP_TEST_MODE, Jit_InsertOrReplaceJitSymbol) {
 #ifdef __EMSCRIPTEN__
   // The Wasm executor has no LLJIT to define the symbol in.
   testing::internal::CaptureStderr();
-  EXPECT_TRUE(Cpp::InsertOrReplaceJitSymbol("printf", (uint64_t)&printf_jit));
-  EXPECT_NE(testing::internal::GetCapturedStderr().find("no LLJIT"),
-            std::string::npos);
+  auto NoJit = Cpp::InsertOrReplaceJitSymbol("printf", (uint64_t)&printf_jit);
+  EXPECT_EQ(testing::internal::GetCapturedStderr(), "");
+  EXPECT_TRUE(NoJit.reason() == Cpp::UsageError::Unsupported)
+      << NoJit.message();
   return;
 #endif
-  EXPECT_FALSE(Cpp::InsertOrReplaceJitSymbol("printf", (uint64_t)&printf_jit));
+  EXPECT_TRUE(
+      Cpp::InsertOrReplaceJitSymbol("printf", (uint64_t)&printf_jit).ok());
 
   testing::internal::CaptureStderr();
   Cpp::Process("printf(\"Blah\");");
@@ -53,8 +55,11 @@ MEASURED_TYPED_TEST(CPPINTEROP_TEST_MODE, Jit_InsertOrReplaceJitSymbol) {
 
   EXPECT_TRUE(MEASURE_N(InsertOrReplaceJitSymbol,
                         "E InsertOrReplaceJitSymbol(missing)",
-                        50)("non_existent", (uint64_t)&printf_jit));
-  EXPECT_TRUE(Cpp::InsertOrReplaceJitSymbol("non_existent", 0));
+                        50)("non_existent", (uint64_t)&printf_jit)
+                  .reason() == Cpp::LinkError::Undefined);
+  // It already has that address: nothing to do.
+  EXPECT_TRUE(
+      Cpp::InsertOrReplaceJitSymbol("printf", (uint64_t)&printf_jit).ok());
   // A symbol that is there, its address alternating so that each call
   // replaces it.
   long Seq = 0;
@@ -66,7 +71,7 @@ MEASURED_TYPED_TEST(CPPINTEROP_TEST_MODE, Jit_InsertOrReplaceJitSymbol) {
         "labs", static_cast<std::uint64_t>(TestUtils::BitCastFn<std::uintptr_t>(
                     Seq & 1 ? &LabsB : &LabsA))));
   }
-  EXPECT_FALSE(bench::gotSet());
+  EXPECT_TRUE(bench::gotSet());
 }
 
 MEASURED_TYPED_TEST(CPPINTEROP_TEST_MODE, Jit_StreamRedirect) {

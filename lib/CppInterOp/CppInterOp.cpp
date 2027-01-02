@@ -9,13 +9,14 @@
 
 #include "CppInterOp/CppInterOp.h"
 #include "Unwrap.h"
+#include "CppInterOp/CppInterOpTypes.h"
 #include "CppInterOp/Error.h"
 
 // Generated at configure time; defines CPPINTEROP_BAKED_INTERPRETER_ARGS
 // and CPPINTEROP_CLANG_RESOURCE_DIR when the build baked them in.
 #include "BakedArgs.h"
 #include "Compatibility.h"
-#include "ErrorInternal.h"
+#include "ErrorImpl.h"
 #include "InterpreterInfo.h"
 #include "Sins.h" // for access to private members
 #include "Tracing.h"
@@ -86,6 +87,7 @@
 #include "llvm/ADT/APInt.h"
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/STLExtras.h"
+#include "llvm/ADT/STLFunctionalExtras.h"
 #include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/ADT/SmallString.h"
 #include "llvm/ADT/SmallVector.h"
@@ -298,7 +300,34 @@ static void RegisterInterpreter(compat::Interpreter* I, bool Owned,
                                 std::vector<std::string> ArgvStorage = {}) {
   std::list<InterpreterInfo>& Interps = GetInterpreters(SetCrashHandler);
   Interps.emplace_back(I, Owned, std::move(ArgvStorage));
-  InstallDiagConsumer(&Interps.back());
+  static uint64_t LastSerial = 0;
+  Interps.back().Serial = ++LastSerial;
+  Interps.back().Consumer = InstallCaptureConsumer(*I->getCI(), Interps.back());
+#if !defined(CPPINTEROP_USE_CLING) && !defined(__EMSCRIPTEN__)
+  // The symbols that code which runs misses go to the JIT session, not to
+  // the call that runs it: the session keeps them for the calls that link.
+  // Installed once, here, before any call can fail to link: the inputs that
+  // creation runs have linked and completed, and ORC does not synchronize
+  // setErrorReporter with the threads that call the reporter. It needs the
+  // executor, which running code needs anyway. Every clang-repl
+  // registration is owned: one that UseExternalInterpreter wraps borrows the
+  // host's interpreter, which keeps its reporter.
+  assert(Owned && "clang-repl registers the wrappers that it owns");
+  if (HasOwnSessionReporter(*I))
+    InstallSessionReporter(Interps.back());
+#endif
+}
+
+InterpreterInfo* FindInterpreterInfo(const compat::Interpreter* I) {
+  for (InterpreterInfo& Info : GetInterpreters())
+    if (Info.Interpreter == I)
+      return &Info;
+  return nullptr;
+}
+
+bool IsSameRegistration(const compat::Interpreter* I, uint64_t Serial) {
+  const InterpreterInfo* Info = FindInterpreterInfo(I);
+  return Info && Info->Serial == Serial;
 }
 
 static InterpreterInfo& getInterpInfo(compat::Interpreter* I = nullptr) {
@@ -386,7 +415,7 @@ bool ActivateInterpreter(InterpRef I) {
 /// first, while the interpreter is still alive.
 static void UnregisterInterpreter(std::list<InterpreterInfo>& Interps,
                                   std::list<InterpreterInfo>::iterator It) {
-  UninstallDiagConsumer(*It);
+  UninstallCaptureConsumer(*It);
   Interps.erase(It); // Triggers ~InterpreterInfo() and potential delete
 }
 
@@ -396,16 +425,18 @@ bool DeleteInterpreter(InterpRef I /*=nullptr*/) {
   if (Interps.empty())
     return INTEROP_RETURN(false);
 
-  if (!I) {
-    UnregisterInterpreter(Interps, std::prev(Interps.end()));
-    return INTEROP_RETURN(true);
+  auto found = std::prev(Interps.end());
+  if (I) {
+    found = llvm::find_if(Interps, [I](const InterpreterInfo& Info) {
+      return IsInterpreter(Info, I);
+    });
+    if (found == Interps.end())
+      return INTEROP_RETURN(false); // failure
   }
-
-  auto found = llvm::find_if(Interps, [I](const InterpreterInfo& Info) {
-    return IsInterpreter(Info, I);
-  });
-  if (found == Interps.end())
-    return INTEROP_RETURN(false); // failure
+  // A call of any thread that still captures, such as one that waits in code
+  // that the interpreter runs.
+  if (IsCapturing(*found))
+    return INTEROP_RETURN(false);
 
   UnregisterInterpreter(Interps, found);
   return INTEROP_RETURN(true);
@@ -3028,17 +3059,94 @@ bool GetClassTemplatedMethods(const std::string& name, ConstDeclRef parent,
   return INTEROP_RETURN(!funcs.empty());
 }
 
+/// Whether \p A is a template argument: a type, and for a value, the decimal
+/// digits of a value that its integral or enumeration type holds.
+static bool IsTemplateArgument(const TemplateArgInfo& A, const ASTContext& C) {
+  if (!A.m_Type)
+    return false;
+  if (!A.m_IntegralValue)
+    return true;
+  llvm::StringRef Digits(A.m_IntegralValue);
+  const bool Negative = Digits.consume_front("-");
+  const QualType T = QualType::getFromOpaquePtr(A.m_Type);
+  if (!T->isIntegralOrEnumerationType())
+    return false;
+  // A builtin type other than bool holds 7 bits, so two digits; an
+  // enumeration may be of bool, and a _BitInt narrower.
+  const auto* BT = T->getAs<BuiltinType>();
+  const bool Holds7Bits = BT && BT->getKind() != BuiltinType::Bool;
+  if (Holds7Bits && !Negative && !Digits.empty() && Digits.size() <= 2 &&
+      llvm::all_of(Digits, llvm::isDigit))
+    return true;
+  // Parsed into an APInt only past 64 bits: its arithmetic costs a call per
+  // digit.
+  llvm::APInt Magnitude;
+  if (uint64_t Small = 0; !Digits.getAsInteger(10, Small))
+    Magnitude = llvm::APInt(64, Small);
+  else if (Digits.getAsInteger(10, Magnitude))
+    return false;
+  // Not truncated, as the callers make the value of the type: the magnitude
+  // fits the bits of the value, or is the least value of a signed type.
+  const unsigned Bits = Magnitude.getActiveBits();
+  if (!Negative && Bits < 8 && Holds7Bits)
+    return true;
+  const unsigned Width = C.getIntWidth(T);
+  if (T->isUnsignedIntegerOrEnumerationType())
+    return Negative ? Magnitude.isZero() : Bits <= Width;
+  return Bits < Width || (Negative && Magnitude.isPowerOf2() &&
+                          Magnitude.logBase2() == Width - 1);
+}
+
+/// Makes each viable candidate of \p Set whose template arguments contain an
+/// error a substitution failure, as Clang 23 does. Clang 22 and older keep it
+/// viable: a default template argument whose substitution reports a hard
+/// error, such as exceeding -ftemplate-depth, is deduced as an expression
+/// that contains errors.
+static void RejectErroneousSpecializations(OverloadCandidateSet& Set,
+                                           ASTContext& C) {
+  for (OverloadCandidate& OC : Set) {
+    FunctionTemplateDecl* Template =
+        OC.Viable && OC.Function ? OC.Function->getPrimaryTemplate() : nullptr;
+    if (!Template)
+      continue;
+    llvm::ArrayRef<TemplateArgument> All =
+        OC.Function->getTemplateSpecializationArgs()->asArray();
+    const auto* Bad = llvm::find_if(All, [](const TemplateArgument& A) {
+      return A.getKind() == TemplateArgument::Expression &&
+             A.getAsExpr()->containsErrors();
+    });
+    if (Bad == All.end())
+      continue;
+    // A candidate whose deduction failed has the pattern as its function.
+    OC.Function = Template->getTemplatedDecl();
+    OC.Viable = false;
+    OC.FailureKind = ovl_fail_bad_deduction;
+    // NOLINTBEGIN(cppcoreguidelines-pro-type-union-access): FailureKind
+    // selects DeductionFailure. As Clang 23 records it: the arguments before
+    // the one that failed, and no diagnostic.
+    OC.DeductionFailure.Result =
+        static_cast<unsigned>(TemplateDeductionResult::SubstitutionFailure);
+    OC.DeductionFailure.HasDiagnostic = false;
+    OC.DeductionFailure.Data =
+        TemplateArgumentList::CreateCopy(C, All.take_front(Bad - All.begin()));
+    // NOLINTEND(cppcoreguidelines-pro-type-union-access)
+  }
+}
+
 // Adapted from inner workings of Sema::BuildCallExpr
-FuncRef
+Result<FuncRef, Error>
 BestOverloadFunctionMatch(const std::vector<FuncRef>& candidates,
                           const std::vector<TemplateArgInfo>& explicit_types,
                           const std::vector<TemplateArgInfo>& arg_types,
-                          std::vector<FuncRef>& ambiguous_candidates,
                           bool is_operator /*= false*/) {
-  INTEROP_TRACE(candidates, explicit_types, arg_types,
-                INTEROP_OUT(ambiguous_candidates), is_operator);
+  INTEROP_TRACE(candidates, explicit_types, arg_types, is_operator);
+  // Every argument has a type; a template argument has one, also a value.
   auto& S = getSema();
   auto& C = S.getASTContext();
+  for (const auto& Types : {&explicit_types, &arg_types})
+    for (const TemplateArgInfo& T : *Types)
+      if (!IsTemplateArgument(T, C))
+        return INTEROP_RETURN(UsageError::InvalidArgument);
 
   compat::SynthesizingCodeRAII RAII(&getInterp());
   // Errors from Sema calls outside an input would fail the next one; reset
@@ -3177,20 +3285,19 @@ BestOverloadFunctionMatch(const std::vector<FuncRef>& candidates,
     }
   }
 
+  // Sees every candidate as deduced: with explicit template arguments, which
+  // the calls above always pass, Clang 21 and later deduce when a candidate
+  // is added, not after this.
+  RejectErroneousSpecializations(Overloads, C);
   OverloadCandidateSet::iterator Best;
   auto res = Overloads.BestViableFunction(S, Loc, Best);
-  FunctionDecl* Result = nullptr;
-  if (res == clang::OR_Success) {
-    Result = Best->Function;
-  } else if (res == clang::OR_Ambiguous) {
-    for (const auto& i : Overloads) {
-      if (i.Best)
-        ambiguous_candidates.emplace_back(i.Function);
-    }
-  }
+  Result<FuncRef, Error> Ret =
+      res == clang::OR_Success
+          ? Result<FuncRef, Error>(Best->Function)
+          : MakeOverloadError(S, Overloads, res, Best, &getInterp());
 
   delete[] Exprs;
-  return INTEROP_RETURN(Result);
+  return INTEROP_RETURN(std::move(Ret));
 }
 
 // Gets the AccessSpecifier of the function and checks if it is equal to
@@ -3800,23 +3907,40 @@ void GetEnumConstantDatamembers(ConstDeclRef DRef,
   return INTEROP_VOID_RETURN();
 }
 
-DeclRef LookupDatamember(const std::string& name, ConstDeclRef parent) {
+Result<DeclRef> LookupDatamember(const std::string& name, ConstDeclRef parent) {
   INTEROP_TRACE(name, parent);
   const clang::DeclContext* Within = nullptr;
   if (parent) {
-    const auto* D = unwrap<clang::Decl>(parent);
-    Within = llvm::dyn_cast<clang::DeclContext>(D);
+    Within = llvm::dyn_cast_or_null<clang::DeclContext>(
+        GetUnderlyingScopeImpl(unwrap<clang::Decl>(parent)));
+    // As for GetNamed: not a scope, such as a variable.
+    if (!Within)
+      return INTEROP_RETURN(UsageError::InvalidArgument);
   }
 
   compat::SynthesizingCodeRAII RAII(&getInterp());
-  auto* ND = CppInternal::utils::Lookup::Named(&getSema(), name, Within);
-  if (ND && ND != (clang::NamedDecl*)-1) {
-    if (llvm::isa_and_nonnull<clang::FieldDecl>(ND)) {
-      return INTEROP_RETURN(ND);
-    }
-  }
-
-  return INTEROP_RETURN(nullptr);
+  Sema& S = getSema();
+  clang::LookupResult R(S, &S.Context.Idents.get(name), SourceLocation(),
+                        Sema::LookupOrdinaryName,
+                        RedeclarationKind::ForVisibleRedeclaration);
+  CppInternal::utils::Lookup::Named(&S, R, Within);
+  if (R.empty())
+    return INTEROP_RETURN(LookupError::NotFound);
+  R.resolveKind();
+  // A set of functions is not a data member, as a single function is not.
+  if (R.isOverloadedResult())
+    return INTEROP_RETURN(LookupError::WrongKind);
+  if (R.isAmbiguous())
+    return INTEROP_RETURN(LookupError::Ambiguous);
+  // getFoundDecl() needs a single result. Not one: an unresolved
+  // using-declaration of a member of a dependent base, in the pattern of a
+  // class template (GetTemplatedDecl), names no declaration yet.
+  if (!R.isSingleResult())
+    return INTEROP_RETURN(LookupError::WrongKind);
+  auto* FD = llvm::dyn_cast<clang::FieldDecl>(R.getFoundDecl());
+  if (!FD)
+    return INTEROP_RETURN(LookupError::WrongKind);
+  return INTEROP_RETURN(DeclRef(FD));
 }
 
 bool IsLambdaClass(ConstTypeRef TyRef) {
@@ -5908,7 +6032,7 @@ bool DefineAbsoluteSymbol(compat::Interpreter& I, const char* unmangled_name,
       {Jit.mangleAndIntern(unmangled_name),
        ExecutorSymbolDef(ExecutorAddr(address), JITSymbolFlags::Exported)}};
 
-  if (Error Err = DyLib.define(absoluteSymbols(InjectedSymbols))) {
+  if (llvm::Error Err = DyLib.define(absoluteSymbols(InjectedSymbols))) {
     logAllUnhandledErrors(std::move(Err), errs(),
                           "DefineAbsoluteSymbol error: ");
     return true;
@@ -6416,33 +6540,35 @@ std::string LookupLibrary(const char* lib_name) {
       getInterp().getDynamicLibraryManager()->lookupLibrary(lib_name));
 }
 
-bool LoadLibrary(const char* lib_stem, bool lookup, std::string* error) {
-  INTEROP_TRACE(lib_stem, lookup, error);
-  if (error)
-    error->clear();
-  if (!lib_stem) {
-    if (error)
-      *error = "no library name";
-    return INTEROP_RETURN(false);
-  }
+Result<void, Error> LoadLibrary(const char* lib_stem, bool lookup) {
+  INTEROP_TRACE(lib_stem, lookup);
+  if (!lib_stem || !*lib_stem)
+    return INTEROP_RETURN(UsageError::InvalidArgument);
 #ifdef CPPINTEROP_USE_CLING
   // cling::Interpreter::loadLibrary has no reason channel; report what the
   // lookup alone can tell.
-  compat::Interpreter::CompilationResult res =
-      getInterp().loadLibrary(lib_stem, lookup);
-  if (res != compat::Interpreter::kSuccess && error) {
-    bool NotFound =
-        lookup &&
-        getInterp().getDynamicLibraryManager()->lookupLibrary(lib_stem).empty();
-    *error = std::string(lib_stem) +
-             (NotFound ? ": library not found" : ": failed to load");
-  }
+  if (getInterp().loadLibrary(lib_stem, lookup) ==
+      compat::Interpreter::kSuccess)
+    return INTEROP_RETURN(Error::success());
+  if (lookup &&
+      getInterp().getDynamicLibraryManager()->lookupLibrary(lib_stem).empty())
+    return INTEROP_RETURN(LookupError::NotFound);
+  std::string Msg = std::string(lib_stem) + ": failed to load";
 #else
-  compat::Interpreter::CompilationResult res =
-      getInterp().loadLibrary(lib_stem, lookup, error);
+  std::string Msg;
+  switch (getInterp().loadLibrary(lib_stem, lookup, &Msg)) {
+  case compat::Interpreter::kSuccess:
+    return INTEROP_RETURN(Error::success());
+  // The lookup found nothing, see compat::Interpreter::loadLibrary.
+  case compat::Interpreter::kMoreInputExpected:
+    return INTEROP_RETURN(LookupError::NotFound);
+  default:
+    break;
+  }
+  if (Msg.empty())
+    Msg = std::string(lib_stem) + ": failed to load";
 #endif
-
-  return INTEROP_RETURN(res == compat::Interpreter::kSuccess);
+  return INTEROP_RETURN(toError(llvm::createStringError(Msg)));
 }
 
 void UnloadLibrary(const char* lib_stem) {
@@ -6461,9 +6587,9 @@ std::string SearchLibrariesForSymbol(const char* mangled_name,
       DLM->searchLibrariesForSymbol(mangled_name, search_system));
 }
 
-bool InsertOrReplaceJitSymbol(compat::Interpreter& I,
-                              const char* linker_mangled_name,
-                              uint64_t address) {
+static Result<void, Error>
+InsertOrReplaceJitSymbol(compat::Interpreter& I,
+                         const char* linker_mangled_name, uint64_t address) {
   // FIXME: This approach is problematic since we could replace a symbol
   // whose address was already taken by clients.
   //
@@ -6489,31 +6615,25 @@ bool InsertOrReplaceJitSymbol(compat::Interpreter& I,
   using namespace llvm;
   using namespace llvm::orc;
 
+  // On Emscripten, clang-repl's Wasm executor runs the code: there is no
+  // LLJIT to define the symbol in. No coverage lane runs Emscripten.
   llvm::orc::LLJIT* JitPtr = compat::getExecutionEngine(I);
-  if (!JitPtr) {
-    errs() << "[InsertOrReplaceJitSymbol] error: the executor has no LLJIT\n";
-    return true;
-  }
+  if (!JitPtr)
+    return UsageError::Unsupported; // LCOV_EXCL_LINE
   llvm::orc::LLJIT& Jit = *JitPtr;
+  // The lookup may materialize, and so link, what defines the symbol.
+  LLVMErrorCapture Capture(getInterpInfo(&I), LLVMErrorCapture::Links);
   auto Symbol = compat::getSymbolAddress(I, linker_mangled_name);
   llvm::orc::ExecutionSession& ES = Jit.getExecutionSession();
   JITDylib& DyLib = *Jit.getProcessSymbolsJITDylib().get();
 
-  if (Error Err = Symbol.takeError()) {
-    logAllUnhandledErrors(std::move(Err), errs(),
-                          "[InsertOrReplaceJitSymbol] error: ");
-#define DEBUG_TYPE "orc"
-    LLVM_DEBUG(ES.dump(dbgs()));
-#undef DEBUG_TYPE
-    return true;
-  }
+  // Only a symbol that exists is replaced: a missing one is a LinkError.
+  if (llvm::Error Err = Symbol.takeError())
+    return Capture.take(std::move(Err));
 
-  // Nothing to define, we are redefining the same function.
-  if (*Symbol && *Symbol == address) {
-    errs() << "[InsertOrReplaceJitSymbol] warning: redefining '"
-           << linker_mangled_name << "' with the same address\n";
-    return true;
-  }
+  // Nothing to define: the symbol already has this address.
+  if (*Symbol && *Symbol == address)
+    return Error::success();
 
   // Let's inject it.
   llvm::orc::SymbolMap InjectedSymbols;
@@ -6530,26 +6650,20 @@ bool InsertOrReplaceJitSymbol(compat::Interpreter& I,
   // We want to replace a symbol with a custom provided one.
   if (Symbol && address)
     // The symbol be in the DyLib or in-process.
-    if (auto Err = DyLib.remove({Name})) {
-      logAllUnhandledErrors(std::move(Err), errs(),
-                            "[InsertOrReplaceJitSymbol] error: ");
-      return true;
-    }
+    if (auto Err = DyLib.remove({Name}))
+      return Capture.take(std::move(Err));
 
-  if (Error Err = DyLib.define(absoluteSymbols(InjectedSymbols))) {
-    logAllUnhandledErrors(std::move(Err), errs(),
-                          "[InsertOrReplaceJitSymbol] error: ");
-    return true;
-  }
+  if (llvm::Error Err = DyLib.define(absoluteSymbols(InjectedSymbols)))
+    return Capture.take(std::move(Err));
 
-  return false;
+  return Error::success();
 }
 
-bool InsertOrReplaceJitSymbol(const char* linker_mangled_name,
-                              uint64_t address) {
+Result<void, Error> InsertOrReplaceJitSymbol(const char* linker_mangled_name,
+                                             uint64_t address) {
   INTEROP_TRACE(linker_mangled_name, address);
   if (!linker_mangled_name)
-    return INTEROP_RETURN(true);
+    return INTEROP_RETURN(UsageError::InvalidArgument);
   return INTEROP_RETURN(
       InsertOrReplaceJitSymbol(getInterp(), linker_mangled_name, address));
 }
@@ -6561,12 +6675,22 @@ std::string ObjToString(const char* TyRef, void* obj) {
   return INTEROP_RETURN(getInterp().toString(TyRef, obj));
 }
 
-static Decl* InstantiateTemplate(TemplateDecl* TemplateD,
-                                 TemplateArgumentListInfo& TLI, Sema& S,
-                                 bool instantiate_body) {
-  // An instantiation that fails leaves an error outside any input, which
-  // would fail the next one.
-  compat::DiagnosticsEngineRAII DiagsRAII(S.getDiagnostics());
+static Error Instantiate(LLVMErrorCapture& Capture, Decl* Specialization,
+                         llvm::function_ref<void()> Work) {
+  Work();
+  // Before the transaction ends and emits a function (cling; clang-repl emits
+  // it with the next input): one whose body recovered from an error becomes
+  // invalid first. Clang reports a failed instantiation once; then it is only
+  // invalid, and its error has no diagnostics.
+  if (!Capture.hasErrorDiags() && !Specialization->isInvalidDecl())
+    return Error::success();
+  return Capture.takeInstantiationError(Specialization);
+}
+
+static Result<DeclRef, Error>
+InstantiateTemplate(TemplateDecl* TemplateD, TemplateArgumentListInfo& TLI,
+                    Sema& S, bool instantiate_body, LLVMErrorCapture& Capture,
+                    const compat::Interpreter& I) {
   // This is not right but we don't have a lot of options to choose from as a
   // template instantiation requires a valid source location.
   SourceLocation fakeLoc = GetValidSLoc(S);
@@ -6576,13 +6700,23 @@ static Decl* InstantiateTemplate(TemplateDecl* TemplateD,
     TemplateDeductionResult Result =
         S.DeduceTemplateArguments(FunctionTemplate, &TLI, Specialization, Info,
                                   /*IsAddressOfFunction*/ true);
-    if (Result != TemplateDeductionResult::Success) {
-      // FIXME: Diagnose what happened.
-      (void)Result;
-    }
+    // An error outside of what deduction may ignore, such as in a class that
+    // a default argument instantiates, is reported, not deduced.
+    if (Result != TemplateDeductionResult::Success && Capture.hasErrorDiags())
+      return Capture.takeInstantiationError(nullptr);
+    // A specialization whose body failed before is invalid, and deduction
+    // fails on it: it is the instantiation that failed.
+    if (Result != TemplateDeductionResult::Success && Specialization &&
+        Specialization->isInvalidDecl())
+      return Capture.takeInstantiationError(Specialization);
+    if (Result != TemplateDeductionResult::Success)
+      return MakeDeductionError(S, Result, Info, FunctionTemplate, &I);
     if (instantiate_body)
-      InstantiateFunctionDefinition(Specialization);
-    return Specialization;
+      if (Error E = Instantiate(Capture, Specialization, [&] {
+            InstantiateFunctionDefinition(Specialization);
+          }))
+        return E;
+    return DeclRef(Specialization);
   }
 
   if (auto* VarTemplate = dyn_cast<VarTemplateDecl>(TemplateD)) {
@@ -6592,10 +6726,9 @@ static Decl* InstantiateTemplate(TemplateDecl* TemplateD,
     DeclResult R = S.CheckVarTemplateId(VarTemplate, fakeLoc, fakeLoc, TLI,
                                         /*SetWrittenArgs=*/true);
 #endif
-    if (R.isInvalid()) {
-      // FIXME: Diagnose
-    }
-    return R.get();
+    if (R.isInvalid() || !R.get())
+      return Capture.takeInstantiationError(nullptr);
+    return DeclRef(R.get());
   }
 
   // This will instantiate tape<T> TyRef and return it.
@@ -6608,74 +6741,88 @@ static Decl* InstantiateTemplate(TemplateDecl* TemplateD,
       /*Scope=*/nullptr, /*ForNestedNameSpecifier=*/false);
 #endif
   if (TT.isNull())
-    return nullptr;
+    return Capture.takeInstantiationError(nullptr);
 
-  // Perhaps we can extract this into a new interface.
-  S.RequireCompleteType(fakeLoc, TT, diag::err_tentative_def_incomplete_type);
-  return GetScopeFromType(TT);
-
-  // ASTContext &C = S.getASTContext();
-  // // Get clad namespace and its identifier clad::.
-  // CXXScopeSpec CSS;
-  // CSS.Extend(C, GetCladNamespace(), noLoc, noLoc);
-  // NestedNameSpecifier* NS = CSS.getScopeRep();
-
-  // // Create elaborated TyRef with namespace specifier,
-  // // i.e. class<T> -> clad::class<T>
-  // return C.getElaboratedType(ETK_None, NS, TT);
+  // A template without a definition gives an incomplete class, which is fine.
+  DeclRef Specialization = GetScopeFromType(TT);
+  // Such as an alias template of a pointer type: a type without a declaration,
+  // with any backend.
+  if (!Specialization)
+    return UsageError::InvalidArgument;
+  if (Error E = Instantiate(Capture, unwrap<Decl>(Specialization),
+                            [&] { (void)S.isCompleteType(fakeLoc, TT); }))
+    return E;
+  return Specialization;
 }
 
-Decl* InstantiateTemplate(TemplateDecl* TemplateD,
-                          ArrayRef<TemplateArgument> TemplateArgs, Sema& S,
-                          bool instantiate_body) {
-  // Create a list of template arguments.
-  TemplateArgumentListInfo TLI{};
-  for (auto TA : TemplateArgs)
-    TLI.addArgument(
-        S.getTrivialTemplateArgumentLoc(TA, QualType(), SourceLocation()));
-
-  return InstantiateTemplate(TemplateD, TLI, S, instantiate_body);
-}
-
-DeclRef InstantiateTemplate(compat::Interpreter& I, DeclRef tmpl,
-                            const TemplateArgInfo* template_args,
-                            size_t template_args_size, bool instantiate_body) {
+static Result<DeclRef, Error>
+InstantiateTemplate(compat::Interpreter& I, DeclRef tmpl,
+                    const TemplateArgInfo* template_args,
+                    size_t template_args_size, bool instantiate_body) {
+  if (template_args_size && !template_args)
+    return UsageError::InvalidArgument;
   auto* TmplD = dyn_cast_or_null<TemplateDecl>(unwrap<Decl>(tmpl));
   if (!TmplD)
-    return nullptr;
+    return UsageError::InvalidArgument;
   auto& S = I.getSema();
   auto& C = S.getASTContext();
+  for (size_t i = 0; i < template_args_size; ++i)
+    if (!IsTemplateArgument(template_args[i], C))
+      return UsageError::InvalidArgument;
 
-  llvm::SmallVector<TemplateArgument> TemplateArgs;
-  TemplateArgs.reserve(template_args_size);
+  TemplateArgumentListInfo TLI{};
   for (size_t i = 0; i < template_args_size; ++i) {
     QualType ArgTy = QualType::getFromOpaquePtr(template_args[i].m_Type);
+    TemplateArgument TA(ArgTy);
     if (template_args[i].m_IntegralValue) {
       // We have a non-TyRef template parameter. Create an integral value from
       // the string representation.
       auto Res = llvm::APSInt(template_args[i].m_IntegralValue);
       Res = Res.extOrTrunc(C.getIntWidth(ArgTy));
-      TemplateArgs.push_back(TemplateArgument(C, Res, ArgTy));
-    } else {
-      TemplateArgs.push_back(ArgTy);
+      TA = TemplateArgument(C, Res, ArgTy);
     }
+    TLI.addArgument(
+        S.getTrivialTemplateArgumentLoc(TA, QualType(), SourceLocation()));
   }
 
-  // We will create a new decl, push a transaction.
-  compat::SynthesizingCodeRAII RAII(&getInterp());
-  return InstantiateTemplate(TmplD, TemplateArgs, S, instantiate_body);
+  LLVMErrorCapture Capture(getInterpInfo(&I));
+  Result<DeclRef, Error> R = [&] {
+    // Errors from Sema calls outside an input would fail the next one, also
+    // those of the end of the transaction, which instantiates more (cling;
+    // clang-repl does that with the next input). cling undoes a transaction
+    // that ends with errors: the next call instantiates the specialization
+    // again.
+    compat::DiagnosticsEngineRAII DiagsRAII(S.getDiagnostics());
+    // We will create a new decl, push a transaction.
+    compat::SynthesizingCodeRAII RAII(&I);
+    return InstantiateTemplate(TmplD, TLI, S, instantiate_body, Capture, I);
+  }();
+  // A new Result: looking at R counts as its check. What the end of the
+  // transaction then reports (cling) follows from that error.
+  if (!R.ok()) {
+    Capture.dropErrors();
+    return std::move(R).error();
+  }
+  // What the end of the transaction instantiates (cling), such as the
+  // definition of a static data member, can fail too.
+  if (Capture.hasErrorDiags() || unwrap<Decl>(*R)->isInvalidDecl())
+    return Capture.takeInstantiationError(*R);
+  return R;
 }
 
-DeclRef InstantiateTemplate(DeclRef tmpl, const TemplateArgInfo* template_args,
-                            size_t template_args_size, bool instantiate_body) {
+Result<DeclRef, Error> InstantiateTemplate(DeclRef tmpl,
+                                           const TemplateArgInfo* template_args,
+                                           size_t template_args_size,
+                                           bool instantiate_body) {
   INTEROP_TRACE(tmpl, template_args, template_args_size, instantiate_body);
   return INTEROP_RETURN(InstantiateTemplate(
       getInterp(), tmpl, template_args, template_args_size, instantiate_body));
 }
 
-DeclRef InstantiateTemplate(DeclRef tmpl,
-                            const std::vector<TemplateArgInfo>& template_args,
-                            bool instantiate_body) {
+Result<DeclRef, Error>
+InstantiateTemplate(DeclRef tmpl,
+                    const std::vector<TemplateArgInfo>& template_args,
+                    bool instantiate_body) {
   INTEROP_TRACE(tmpl, template_args, instantiate_body);
   // Forward to the static helper directly (not the deprecated public
   // overload) to avoid a nested INTEROP_TRACE.
@@ -6727,10 +6874,11 @@ void GetClassTemplateInstantiationArgs(ConstDeclRef templ_instance,
   return INTEROP_VOID_RETURN();
 }
 
-FuncRef InstantiateTemplateFunctionFromString(const char* function_template) {
+Result<FuncRef, Error>
+InstantiateTemplateFunctionFromString(const char* function_template) {
   INTEROP_TRACE(function_template);
   if (!function_template)
-    return INTEROP_RETURN(nullptr);
+    return INTEROP_RETURN(UsageError::InvalidArgument);
   // FIXME: Drop this interface and replace it with the proper overload
   // resolution handling and template instantiation selection.
 
@@ -6739,14 +6887,49 @@ FuncRef InstantiateTemplateFunctionFromString(const char* function_template) {
   std::string id = "__Cppyy_GetMethTmpl_" + std::to_string(var_count++);
   std::string instance = "auto " + id + " = " + function_template + ";\n";
 
-  if (!Cpp::Declare(instance.c_str(), /*silent=*/false)) {
-    auto* VD = unwrap<VarDecl>(Cpp::GetNamed(id, nullptr));
-    // Only an expression that names a function gives one.
-    auto* DRE = dyn_cast<DeclRefExpr>(VD->getInit()->IgnoreImpCasts());
-    if (DRE && isa<FunctionDecl>(DRE->getDecl()))
-      return INTEROP_RETURN(DRE->getDecl());
+  // The input runs, so it links.
+  InterpreterInfo& Info = getInterpInfo();
+  LLVMErrorCapture Capture(Info, LLVMErrorCapture::Links);
+#ifdef CPPINTEROP_USE_CLING
+  // cling succeeds for an input that it recovered from. The capture sees the
+  // errors of this thread's call; the trap counts those of the engine, also
+  // of another thread's call while this one waits, so it decides only where
+  // a host replaced the consumer, as in Declare.
+  clang::DiagnosticsEngine& Diag = getSema().getDiagnostics();
+  clang::DiagnosticErrorTrap Trap(Diag);
+  const bool Compiled =
+      getInterp().declare(instance) == compat::Interpreter::kSuccess;
+  const bool Ours = Info.Consumer && Diag.getClient() == Info.Consumer;
+  // Made once: assigning over an Error that was not checked aborts.
+  llvm::Error Err =
+      Compiled && !(Ours ? Capture.hasErrorDiags() : Trap.hasErrorOccurred())
+          ? llvm::Error::success()
+          : llvm::createStringError("the input failed");
+#else
+  llvm::Error Err = getInterp().processOrError(instance);
+#endif
+  if (Error E = Capture.take(std::move(Err)))
+    return INTEROP_RETURN(std::move(E));
+  // Not the traced GetNamed: the trace of this call has no inner call.
+  NamedDecl* ND = nullptr;
+  {
+    compat::SynthesizingCodeRAII RAII(&getInterp());
+    ND = CppInternal::utils::Lookup::Named(&getSema(), id);
   }
-  return INTEROP_RETURN(nullptr);
+  // The sentinel of a lookup that finds more than one declaration
+  // (LookupResult2Decl).
+  // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast,performance-no-int-to-ptr)
+  auto* VD = ND != reinterpret_cast<NamedDecl*>(-1)
+                 ? dyn_cast_or_null<VarDecl>(ND)
+                 : nullptr;
+  // Not a function, such as a variable or an object. Without an initializer
+  // only if the input was in error and the capture did not see it, as when a
+  // host replaced its consumer.
+  Expr* Init = VD ? VD->getInit() : nullptr;
+  auto* DRE = Init ? dyn_cast<DeclRefExpr>(Init->IgnoreImpCasts()) : nullptr;
+  if (!DRE || !isa<FunctionDecl>(DRE->getDecl()))
+    return INTEROP_RETURN(UsageError::InvalidArgument);
+  return INTEROP_RETURN(FuncRef(DRE->getDecl()));
 }
 
 void GetAllCppNames(ConstDeclRef DRef, std::set<std::string>& names) {

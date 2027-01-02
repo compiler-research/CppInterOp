@@ -30,7 +30,10 @@ build-benchmarks/unittests/CppInterOp/bin/Release/CppInterOpTests --bench
 build-benchmarks/unittests/CppInterOp/bin/Release/CppInterOpTests --bench --list
 ```
 
-The preset also writes build-benchmarks/bench-watch.json.
+The preset also writes build-benchmarks/bench-watch.json. It turns
+`CPPINTEROP_ABI_BREAKING_CHECKS` off: the benchmarks measure the build
+that users get, and both sides of a comparison must have the same check
+mode, also with an LLVM that has assertions on.
 
 ## Writing a measurement
 
@@ -88,8 +91,10 @@ per call (`LoadLibrary`, `MakeFunctionCallable(first)`).
   tests, or `let NotBenchmarked = "<why>";` in the def. If the function
   can fail, also measure a failing call, in a region named
   `E <Function>(<case>)`. If it has no failing input worth measuring,
-  say so with `let ErrorCase = false;` in the def instead. The test
-  run checks all of this once every test with regions has run.
+  say so with `let ErrorCase = false;` in the def instead; a function
+  that returns a `Cpp::Result` has one, and cppinterop-tblgen refuses
+  its `ErrorCase = false`. The test run checks the rest once every test
+  with regions has run.
 - **A changed signature:** its regions stop compiling; fix them in the
   same pull request. Each side of the comparison builds its own tests.
 - **A removed function:** remove its def and its regions.

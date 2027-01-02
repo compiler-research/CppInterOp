@@ -10,6 +10,7 @@
         "CMAKE_BUILD_TYPE": "Release",
         "BUILD_SHARED_LIBS": "ON",
         "CPPINTEROP_ENABLE_TESTING": "ON",
+        "CPPINTEROP_ABI_BREAKING_CHECKS": "FORCE_OFF",
         "LLVM_DIR": "$env{LLVM_DIR}",
         "Clang_DIR": "$env{Clang_DIR}"
       }

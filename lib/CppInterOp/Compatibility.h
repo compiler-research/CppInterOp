@@ -154,7 +154,10 @@ getSymbolAddress(cling::Interpreter& I, llvm::StringRef IRName) {
   llvm::orc::LLJIT& Jit = *compat::getExecutionEngine(I);
   llvm::orc::SymbolNameVector Names;
   llvm::orc::ExecutionSession& ES = Jit.getExecutionSession();
-  Names.push_back(ES.intern(IRName));
+  // As ORC names it, with the user-label prefix of the target (the _ of
+  // Mach-O), as clang-repl's lookup does: LLVMErrorCapture takes it off, and
+  // other callers that print the error print it.
+  Names.push_back(Jit.mangleAndIntern(IRName));
   return llvm::make_error<llvm::orc::SymbolsNotFound>(ES.getSymbolStringPool(),
                                                       std::move(Names));
 }
