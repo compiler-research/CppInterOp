@@ -2345,6 +2345,133 @@ MEASURED_TYPED_TEST(CPPINTEROP_TEST_MODE, FunctionReflection_GetAllocType) {
     void* func71(){
       return func71_helper();
     }
+
+    int* func72(int n) try {
+      return new int(n);
+    } catch (...) {
+      return (int*)malloc(sizeof(int));
+    }
+
+    int* func73() {
+      int* p = new int(1);
+      try {
+        p = (int*)malloc(sizeof(int));
+      } catch (...) {
+      }
+      return p;
+    }
+
+    int* func74() {
+      int* p = new int(1);
+      try {
+      } catch (...) {
+        p = (int*)malloc(sizeof(int));
+      }
+      return p;
+    }
+
+    int* func75() {
+      int* p = new int(1);
+      try {
+        p = (int*)malloc(sizeof(int));
+      } catch (int) {
+        p = (int*)malloc(sizeof(int));
+      } catch (...) {
+        p = (int*)malloc(sizeof(int));
+      }
+      return p;
+    }
+
+    int* func76() {
+      int* p = new int(1);
+      try {
+      } catch (int) {
+        p = new int(2);
+      } catch (...) {
+        p = (int*)malloc(sizeof(int));
+      }
+      return p;
+    }
+
+    int* func77(bool cond) {
+      int* p = new int(1);
+      if (cond) {
+        try {
+        } catch (...) {
+          p = (int*)malloc(sizeof(int));
+        }
+      }
+      return p;
+    }
+
+    int* func78(bool cond) {
+      int* p = new int(1);
+      try {
+        if (cond)
+          p = (int*)malloc(sizeof(int));
+      } catch (...) {
+        p = new int(2);
+      }
+      return p;
+    }
+
+    int* func79() {
+      int* p = new int(1);
+      try {
+        try {
+        } catch (int) {
+          p = (int*)malloc(sizeof(int));
+        }
+      } catch (...) {
+        p = new int(2);
+      }
+      return p;
+    }
+
+    void* func80() try {
+      return malloc(sizeof(int));
+    } catch (...) {
+      return malloc(sizeof(int));
+    }
+
+    void risky1();
+    void risky2();
+    int* func81() {
+      int* p = (int*)malloc(sizeof(int));
+      try {
+        risky2();
+        p = new int;
+        risky1();
+        p = (int*)malloc(sizeof(int));
+        return p;
+      } catch (...) {
+        return p;
+      }
+    }
+
+    int* func82() {
+      int* p = (int*)malloc(sizeof(int));
+      try {
+        risky2();
+        p = new int;
+        risky1();
+        p = (int*)malloc(sizeof(int));
+      } catch (...) {
+      }
+      return p;
+    }
+
+    int* func83() {
+      int* q = new int(1);
+      try {
+        risky1();
+      } catch (int) {
+        q = (int*)malloc(sizeof(int));
+      } catch (...) {
+        return q;
+      }
+      return nullptr;
+    }
     )";
   std::string include_flag =
       "-I" + std::string(CPPINTEROP_SRC_DIR) + "/unittests/CppInterOp/APINotes";
@@ -2375,7 +2502,7 @@ MEASURED_TYPED_TEST(CPPINTEROP_TEST_MODE, FunctionReflection_GetAllocType) {
   TESTAC(13, New);
   TESTAC(14, None);
   TESTAC(15, Unknown);
-  TESTAC(16, Unknown);
+  TESTAC(16, New);
   TESTAC(17, None);
   TESTAC(18, None);
   TESTAC(19, Null);
@@ -2421,6 +2548,18 @@ MEASURED_TYPED_TEST(CPPINTEROP_TEST_MODE, FunctionReflection_GetAllocType) {
   TESTAC(59, Malloc);
   TESTAC(70, Unknown);
   TESTAC(71, Malloc);
+  TESTAC(72, Unknown);
+  TESTAC(73, Unknown);
+  TESTAC(74, Unknown);
+  TESTAC(75, Malloc);
+  TESTAC(76, Unknown);
+  TESTAC(77, Unknown);
+  TESTAC(78, Unknown);
+  TESTAC(79, Unknown);
+  TESTAC(80, Malloc);
+  TESTAC(81, Unknown);
+  TESTAC(82, Unknown);
+  TESTAC(83, New);
 #undef TESTAC
 
   Cpp::DeleteInterpreter();
