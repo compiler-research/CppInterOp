@@ -439,6 +439,30 @@
    ...
    fun:*AArch64*
 }
+{
+   llvm/llvm-project#194147 aarch64: getLibFunc Cond
+   Memcheck:Cond
+   ...
+   fun:*TargetLibraryInfoImpl*getLibFunc*
+}
+{
+   llvm/llvm-project#194147 aarch64: getLibFunc Value8
+   Memcheck:Value8
+   ...
+   fun:*TargetLibraryInfoImpl*getLibFunc*
+}
+{
+   llvm/llvm-project#194147 aarch64: SLSHardening Cond
+   Memcheck:Cond
+   ...
+   fun:*SLSHardening*
+}
+{
+   llvm/llvm-project#194147 aarch64: SLSHardening Value8
+   Memcheck:Value8
+   ...
+   fun:*SLSHardening*
+}
 
 # aarch64, teardown of the reloaded module's context.
 {
@@ -465,6 +489,18 @@
    ...
    fun:*removeDeadConstantUsers*
 }
+{
+   llvm/llvm-project#194147 aarch64: Module::~Module Cond
+   Memcheck:Cond
+   ...
+   fun:_ZN4llvm6ModuleD?Ev
+}
+{
+   llvm/llvm-project#194147 aarch64: Module::~Module Value8
+   Memcheck:Value8
+   ...
+   fun:_ZN4llvm6ModuleD?Ev
+}
 
 # aarch64, GlobalMerge classifying a string literal's global: no bitcode
 # round trip here, the same User::operator new origin.
@@ -479,4 +515,51 @@
    Memcheck:Value8
    ...
    fun:*TargetLoweringObjectFile*getKindForGlobal*
+}
+
+# aarch64, the object file compiled from the reloaded module. The origin is
+# a heap slot of AArch64ELFObjectWriter, and every reader of the object
+# trips: the object file parser, JITLink and its messages to the executor.
+{
+   llvm/llvm-project#194147 aarch64: SmallVectorMemoryBuffer Cond
+   Memcheck:Cond
+   ...
+   fun:*SmallVectorMemoryBuffer*
+}
+{
+   llvm/llvm-project#194147 aarch64: SmallVectorMemoryBuffer Value8
+   Memcheck:Value8
+   ...
+   fun:*SmallVectorMemoryBuffer*
+}
+{
+   llvm/llvm-project#194147 aarch64: createObjectFile Cond
+   Memcheck:Cond
+   ...
+   fun:*ObjectFile*createObjectFile*
+}
+{
+   llvm/llvm-project#194147 aarch64: createObjectFile Value8
+   Memcheck:Value8
+   ...
+   fun:*ObjectFile*createObjectFile*
+}
+{
+   llvm/llvm-project#194147 aarch64: jitlink Cond
+   Memcheck:Cond
+   ...
+   fun:*jitlink*
+}
+{
+   llvm/llvm-project#194147 aarch64: jitlink Value8
+   Memcheck:Value8
+   ...
+   fun:*jitlink*
+}
+{
+   llvm/llvm-project#194147 aarch64: jitlink write(count)
+   Memcheck:Param
+   write(count)
+   ...
+   fun:*jitlink*
 }
