@@ -15,6 +15,7 @@
 #include "gtest/gtest.h"
 
 #include <algorithm>
+#include <cstdio>
 #include <cstdlib>
 #include <string>
 #include <vector>
@@ -72,7 +73,7 @@ namespace {
 #ifndef CPPINTEROP_ASAN_BUILD
 class DeleteInterpretersOnTestEnd : public ::testing::EmptyTestEventListener {
   void OnTestEnd(const ::testing::TestInfo& /*info*/) override {
-    while (Cpp::DeleteInterpreter())
+    while (Cpp::DeleteInterpreter().ok())
       ;
   }
 };
@@ -90,7 +91,13 @@ void TestUtils::GetAllTopLevelDecls(
     const std::string& code, std::vector<Decl*>& Decls,
     bool filter_implicitGenerated /* = false */,
     const std::vector<const char*>& interpreter_args /* = {} */) {
-  Cpp::CreateInterpreter(interpreter_args, {});
+  auto I = Cpp::CreateInterpreter(interpreter_args, {});
+  // Every caller indexes Decls, and an ASSERT here would only return from
+  // this function: without an interpreter, the test binary stops.
+  if (!I.ok()) {
+    std::fputs(("CreateInterpreter: " + I.message() + "\n").c_str(), stderr);
+    std::abort();
+  }
 #ifdef CPPINTEROP_USE_CLING
   cling::Transaction *T = nullptr;
   Interp->declare(code, &T);

@@ -12,68 +12,103 @@
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <string>
+#include <vector>
+
+#ifndef _WIN32
+#include <dlfcn.h>
+#endif
 
 using namespace TestUtils;
 
-TYPED_TEST(CppInterOpTest, CAPI_DeclareAndProcess) {
-  TestFixture::CreateInterpreter();
-  EXPECT_EQ(0, cppinterop_Declare("int capi_var = 42;", false));
-  EXPECT_EQ(0, cppinterop_Process("capi_var++;"));
+// The tests look up with the C++ API, which says why a lookup fails; the C API
+// has no form of GetScope, which returns a Result.
+static Cpp::DeclRef Named(const char* Name, Cpp::DeclRef Parent = nullptr) {
+  return VALUE_OF(Cpp::GetNamed(Name, Parent));
+}
+static Cpp::DeclRef ScopeOf(const char* Name, Cpp::DeclRef Parent = nullptr) {
+  return VALUE_OF(Cpp::GetScope(Name, Parent));
 }
 
-TYPED_TEST(CppInterOpTest, CAPI_GetBaseClassOffsetWithAddress) {
-  TestFixture::CreateInterpreter();
-#define Stringify(s) Stringifyx(s)
-#define Stringifyx(...) #__VA_ARGS__
-#define CODE                                                                   \
-  struct CAPIBase {                                                            \
-    int value;                                                                 \
-  };                                                                           \
-  struct CAPIDerived : virtual CAPIBase {                                      \
-    int value;                                                                 \
-  };
-
-  CODE;
-  ASSERT_EQ(cppinterop_Declare(Stringify(CODE), false), 0);
-#undef Stringifyx
-#undef Stringify
-#undef CODE
-
-  struct Hidden : CAPIDerived {
-    std::array<long, 8> padding;
-  };
-  Hidden hidden;
-  CAPIDerived* p = &hidden;
-  Cpp::DeclRef derived = cppinterop_GetScope("CAPIDerived", {});
-  Cpp::DeclRef base = cppinterop_GetScope("CAPIBase", {});
-  int64_t expected = (char*)(CAPIBase*)p - (char*)p;
-  ASSERT_NE(cppinterop_GetBaseClassOffset(derived, base, nullptr), expected);
-  EXPECT_EQ(cppinterop_GetBaseClassOffset(derived, base, p), expected);
+#ifndef _WIN32
+// A function that returns a Result has no generated C wrapper until the C API
+// can return its error: one that returned an empty value would hide the error.
+// CreateInterpreter, Declare and GetNamed have wrappers written by hand.
+TEST(CAPITest, NoWrapperDropsAnError) {
+  for (const char* Name :
+       {"cppinterop_Process", "cppinterop_GetScope", "cppinterop_SizeOf",
+        "cppinterop_Construct", "cppinterop_Destruct",
+        "cppinterop_DeleteInterpreter", "cppinterop_Demangle",
+        "cppinterop_InsertOrReplaceJitSymbol", "cppinterop_GetSizeOfType",
+        "cppinterop_GetBaseClassOffset"})
+    EXPECT_FALSE(dlsym(RTLD_DEFAULT, Name)) << Name;
+  // A function that cannot fail keeps its wrapper.
+  EXPECT_TRUE(dlsym(RTLD_DEFAULT, "cppinterop_IsClass"));
+  EXPECT_TRUE(dlsym(RTLD_DEFAULT, "cppinterop_AddIncludePath"));
 }
+#endif
 
 TYPED_TEST(CppInterOpTest, CAPI_LoadLibrary) {
   TestFixture::CreateInterpreter();
-  // The hand-written two-argument wrapper still exists and forwards.
-  EXPECT_FALSE(cppinterop_LoadLibrary("no-such-cppinterop-lib", true));
+  // The hand-written two-argument wrapper still exists and forwards, and
+  // prints why it fails, as C has no error to look at.
+  testing::internal::CaptureStderr();
+  const bool Loaded = cppinterop_LoadLibrary("no-such-cppinterop-lib", true);
+  const std::string Err = testing::internal::GetCapturedStderr();
+  EXPECT_FALSE(Loaded);
+#ifdef __EMSCRIPTEN__
+  // A library that does not load is a SystemError there, see LoadLibrary.
+  EXPECT_NE(Err.find("no-such-cppinterop-lib: "), std::string::npos) << Err;
+#else
+  EXPECT_NE(Err.find("no-such-cppinterop-lib: library not found"),
+            std::string::npos)
+      << Err;
+#endif
+  testing::internal::CaptureStderr();
+  EXPECT_FALSE(cppinterop_LoadLibrary("", true));
+  EXPECT_EQ(testing::internal::GetCapturedStderr(),
+            "LoadLibrary: no library name\n");
+}
+
+// Defined in CAPITestC.c, which is compiled as C.
+extern "C" int capi_c_set_up(const char** Args, size_t NumArgs,
+                             CppInterpRef* Made);
+
+// A client in pure C makes an interpreter, declares and looks up through the
+// hand-written C wrappers of CreateInterpreter, Declare and GetNamed, which
+// return null or nonzero when they fail.
+TYPED_TEST(CppInterOpTest, CAPI_SetUpFromC) {
+  std::vector<const char*> Args = GetInterpreterArgs({});
+  CppInterpRef I = {};
+  testing::internal::CaptureStderr();
+  const int FailedCheck = capi_c_set_up(Args.data(), Args.size(), &I);
+  const std::string Err = testing::internal::GetCapturedStderr();
+  EXPECT_EQ(FailedCheck, 0) << Err;
+  // The refused CreateInterpreter and Declare say why, as C has no error to
+  // look at; the silent Declare and GetNamed print nothing.
+  EXPECT_EQ(Err, "CreateInterpreter: invalid argument\n"
+                 "Declare: invalid argument\n");
+  if (I.data) {
+    EXPECT_TRUE(Cpp::DeleteInterpreter(I).ok());
+  }
 }
 
 TYPED_TEST(CppInterOpTest, CAPI_ScopeQueries) {
   TestFixture::CreateInterpreter();
-  Cpp::Declare("namespace CAPINs { class Foo {}; }");
+  ASSERT_TRUE(Cpp::Declare("namespace CAPINs { class Foo {}; }").ok());
 
   Cpp::DeclRef global = cppinterop_GetGlobalScope();
   EXPECT_NE(global, nullptr);
 
-  Cpp::DeclRef ns = cppinterop_GetScope("CAPINs", {});
+  Cpp::DeclRef ns = ScopeOf("CAPINs", nullptr);
   EXPECT_NE(ns, nullptr);
   EXPECT_TRUE(cppinterop_IsNamespace(ns));
   EXPECT_FALSE(cppinterop_IsClass(ns));
 
-  Cpp::DeclRef foo = cppinterop_GetScope("Foo", ns);
+  Cpp::DeclRef foo = ScopeOf("Foo", ns);
   EXPECT_NE(foo, nullptr);
   EXPECT_TRUE(cppinterop_IsClass(foo));
   EXPECT_TRUE(cppinterop_IsComplete(foo));
-  EXPECT_GT(cppinterop_SizeOf(foo), 0U);
 
   Cpp::DeclRef parent = cppinterop_GetParentScope(foo);
   EXPECT_EQ(parent, ns);
@@ -85,19 +120,19 @@ TYPED_TEST(CppInterOpTest, CAPI_ScopeQueries) {
 
 extern "C" int capi_c_scope_queries(void);
 
-// The same queries from C (CAPITestC.c): a C caller sees the handles as
-// plain structs and expects them back the C way.
+// Scope queries from C (CAPITestC.c), with GetNamed, which has a C form: a C
+// caller sees the handles as plain structs and expects them back the C way.
 TYPED_TEST(CppInterOpTest, CAPI_ScopeQueriesFromC) {
   TestFixture::CreateInterpreter();
-  Cpp::Declare("namespace CAPICNs { class Foo {}; }");
+  ASSERT_TRUE(Cpp::Declare("namespace CAPICNs { class Foo {}; }").ok());
   EXPECT_EQ(capi_c_scope_queries(), 1);
 }
 
 TYPED_TEST(CppInterOpTest, CAPI_TypeQueries) {
   TestFixture::CreateInterpreter();
-  Cpp::Declare("class CAPIType { int x; };");
+  ASSERT_TRUE(Cpp::Declare("class CAPIType { int x; };").ok());
 
-  Cpp::DeclRef scope = cppinterop_GetNamed("CAPIType", {});
+  Cpp::DeclRef scope = Named("CAPIType", nullptr);
   Cpp::TypeRef type = cppinterop_GetTypeFromScope(scope);
   EXPECT_NE(type, nullptr);
 
@@ -110,14 +145,14 @@ TYPED_TEST(CppInterOpTest, CAPI_TypeQueries) {
   EXPECT_FALSE(cppinterop_IsBuiltin(type));
   EXPECT_FALSE(cppinterop_IsAbstract(scope));
   EXPECT_TRUE(cppinterop_IsPODType(type));
-  EXPECT_GT(cppinterop_GetSizeOfType(type), 0U);
 }
 
 TYPED_TEST(CppInterOpTest, CAPI_FunctionQueries) {
   TestFixture::CreateInterpreter();
-  Cpp::Declare("int capi_add(int a, int b) { return a + b; }");
+  ASSERT_TRUE(
+      Cpp::Declare("int capi_add(int a, int b) { return a + b; }").ok());
 
-  Cpp::DeclRef fn = cppinterop_GetNamed("capi_add", {});
+  Cpp::DeclRef fn = Named("capi_add", nullptr);
   EXPECT_NE(fn, nullptr);
   EXPECT_TRUE(cppinterop_IsFunction(fn));
   // Cross-kind narrowing is explicit via struct-init from .data, same as
@@ -127,8 +162,9 @@ TYPED_TEST(CppInterOpTest, CAPI_FunctionQueries) {
   EXPECT_EQ(cppinterop_GetFunctionNumArgs(fnAsFunc), 2U);
   EXPECT_EQ(cppinterop_GetFunctionRequiredArgs(fnAsFunc), 2U);
 
-  Cpp::TypeRef ret = cppinterop_GetFunctionReturnType(fnAsFunc);
-  EXPECT_NE(ret, nullptr);
+  // GetFunctionReturnType returns a Result, which has no C form yet.
+  Cpp::TypeRef arg = cppinterop_GetFunctionArgType(fnAsFunc, 0);
+  EXPECT_NE(arg, nullptr);
 
   char* sig = cppinterop_GetFunctionSignature(fnAsFunc);
   EXPECT_NE(sig, nullptr);
@@ -138,34 +174,35 @@ TYPED_TEST(CppInterOpTest, CAPI_FunctionQueries) {
 
 TYPED_TEST(CppInterOpTest, CAPI_VariableQueries) {
   TestFixture::CreateInterpreter();
-  Cpp::Declare("namespace CAPIVarNs { int gvar = 99; }");
+  ASSERT_TRUE(Cpp::Declare("namespace CAPIVarNs { int gvar = 99; }").ok());
 
-  Cpp::DeclRef ns = cppinterop_GetNamed("CAPIVarNs", {});
-  Cpp::DeclRef var = cppinterop_GetNamed("gvar", ns);
+  Cpp::DeclRef ns = Named("CAPIVarNs", nullptr);
+  Cpp::DeclRef var = Named("gvar", ns);
   EXPECT_NE(var, nullptr);
   EXPECT_TRUE(cppinterop_IsVariable(var));
 }
 
 TYPED_TEST(CppInterOpTest, CAPI_EnumQueries) {
   TestFixture::CreateInterpreter();
-  Cpp::Declare("enum CAPIEnum { A, B, C };");
+  ASSERT_TRUE(Cpp::Declare("enum CAPIEnum { A, B, C };").ok());
 
-  Cpp::DeclRef e = cppinterop_GetNamed("CAPIEnum", {});
+  Cpp::DeclRef e = Named("CAPIEnum", nullptr);
   EXPECT_TRUE(cppinterop_IsEnumScope(e));
 }
 
 TYPED_TEST(CppInterOpTest, CAPI_TemplateQueries) {
   TestFixture::CreateInterpreter();
-  Cpp::Declare("template<typename T> struct CAPITmpl { T val; };");
+  ASSERT_TRUE(
+      Cpp::Declare("template<typename T> struct CAPITmpl { T val; };").ok());
 
-  Cpp::DeclRef tmpl = cppinterop_GetNamed("CAPITmpl", {});
+  Cpp::DeclRef tmpl = Named("CAPITmpl", nullptr);
   EXPECT_TRUE(cppinterop_IsTemplate(tmpl));
   EXPECT_FALSE(cppinterop_IsTemplateSpecialization(tmpl));
 }
 
 TYPED_TEST(CppInterOpTest, CAPI_ClassMemberQueries) {
   TestFixture::CreateInterpreter();
-  Cpp::Declare(R"(
+  ASSERT_TRUE(Cpp::Declare(R"(
     class CAPICls {
     public:
       int pub_var;
@@ -173,36 +210,21 @@ TYPED_TEST(CppInterOpTest, CAPI_ClassMemberQueries) {
       virtual void virt_fn() {}
       static void static_fn() {}
     };
-  )");
+  )")
+                  .ok());
 
-  Cpp::DeclRef cls = cppinterop_GetNamed("CAPICls", {});
+  Cpp::DeclRef cls = Named("CAPICls", nullptr);
   EXPECT_TRUE(cppinterop_HasDefaultConstructor(cls));
   EXPECT_TRUE(cppinterop_IsClassPolymorphic(cls));
-
-  Cpp::FuncRef dtor = cppinterop_GetDestructor(cls);
-  EXPECT_NE(dtor, nullptr);
-}
-
-TYPED_TEST(CppInterOpTest, CAPI_Construct) {
-  if (TypeParam::isOutOfProcess)
-    GTEST_SKIP() << "Test fails for OOP JIT builds";
-  std::vector<const char*> args = {"-include", "new"};
-  TestFixture::CreateInterpreter(args);
-  Cpp::Declare("struct CAPIObj { int x = 7; };");
-
-  Cpp::DeclRef scope = cppinterop_GetNamed("CAPIObj", {});
-  Cpp::ObjectRef obj = cppinterop_Construct(scope, nullptr, 1);
-  EXPECT_NE(obj, nullptr);
-  cppinterop_Destruct(obj, scope, true, 0);
 }
 
 TYPED_TEST(CppInterOpTest, CAPI_EnumFunctions) {
   if (TypeParam::isOutOfProcess)
     GTEST_SKIP() << "Evaluate not supported in OOP JIT";
   TestFixture::CreateInterpreter();
-  Cpp::Declare("const int ci = 42;");
+  ASSERT_TRUE(Cpp::Declare("const int ci = 42;").ok());
 
-  Cpp::DeclRef scope = cppinterop_GetNamed("ci", {});
+  Cpp::DeclRef scope = Named("ci", nullptr);
   Cpp::TypeRef type = cppinterop_GetVariableType(scope);
 
   // HasTypeQualifier takes QualKind (unsigned in C).
@@ -241,22 +263,36 @@ TYPED_TEST(CppInterOpTest, CAPI_Evaluate) {
   // Null HadError pointer is documented as supported.
   EXPECT_EQ(cppinterop_Evaluate("7 * 6", nullptr), 42);
 
+  // A pointer, as the address that it holds.
+  ASSERT_TRUE(Cpp::Declare("int capi_eval_g = 5;").ok());
+  had_error = true;
+  EXPECT_EQ(cppinterop_Evaluate("&capi_eval_g", &had_error),
+            static_cast<intptr_t>(VALUE_OF(Cpp::GetVariableOffset(
+                VALUE_OF(Cpp::GetNamed("capi_eval_g"))))));
+  EXPECT_FALSE(had_error);
+
   // Error path: function writes true to HadError and returns -1, all bits
-  // of intptr_t set also where long has 32 bits (LLP64).
-  // Use a no-Value-after-success snippet (pure declaration) instead of
-  // `#error`; both hit the `!V.hasValue()` arm in CXCppInterOp.cpp's
-  // legacy Evaluate, but `#error` emits clang diagnostics that MSBuild's
-  // error-regex flags as a compile failure on the Windows CI runner.
+  // of intptr_t set also where long has 32 bits (LLP64), for code that has
+  // no value.
   had_error = false;
   EXPECT_EQ(cppinterop_Evaluate("class CAPIEvalNoValue {};", &had_error), -1);
   EXPECT_TRUE(had_error);
+
+  // And for code that fails, whose error it prints. Captured: MSBuild's
+  // error-regex takes Clang's diagnostics on stderr for a compile failure.
+  had_error = false;
+  testing::internal::CaptureStderr();
+  EXPECT_EQ(cppinterop_Evaluate("capi_eval_undeclared", &had_error), -1);
+  std::string Err = testing::internal::GetCapturedStderr();
+  EXPECT_TRUE(had_error);
+  EXPECT_NE(Err.find("capi_eval_undeclared"), std::string::npos) << Err;
 }
 
 TYPED_TEST(CppInterOpTest, CAPI_CollectionReturn) {
   TestFixture::CreateInterpreter();
-  Cpp::Declare("enum CAPIColEnum { X, Y, Z };");
+  ASSERT_TRUE(Cpp::Declare("enum CAPIColEnum { X, Y, Z };").ok());
 
-  Cpp::DeclRef e = cppinterop_GetNamed("CAPIColEnum", {});
+  Cpp::DeclRef e = Named("CAPIColEnum", nullptr);
   Cpp::CppInterOpArray constants = cppinterop_GetEnumConstants(e);
   EXPECT_EQ(constants.size, 3U);
   EXPECT_NE(constants.data, nullptr);
@@ -265,15 +301,16 @@ TYPED_TEST(CppInterOpTest, CAPI_CollectionReturn) {
 
 TYPED_TEST(CppInterOpTest, CAPI_CollectionOutParam) {
   TestFixture::CreateInterpreter();
-  Cpp::Declare(R"(
+  ASSERT_TRUE(Cpp::Declare(R"(
     struct CAPIMembers {
       int a;
       double b;
       static int c;
     };
-  )");
+  )")
+                  .ok());
 
-  Cpp::DeclRef cls = cppinterop_GetNamed("CAPIMembers", {});
+  Cpp::DeclRef cls = Named("CAPIMembers", nullptr);
   Cpp::CppInterOpArray members = cppinterop_GetDatamembers(cls);
   EXPECT_EQ(members.size, 2U); // a and b (not static c)
   cppinterop_DisposeArray(members);
@@ -285,9 +322,11 @@ TYPED_TEST(CppInterOpTest, CAPI_CollectionOutParam) {
 
 TYPED_TEST(CppInterOpTest, CAPI_StringCollectionOutParam) {
   TestFixture::CreateInterpreter();
-  Cpp::Declare("namespace CAPIStrNs { enum E1 { P, Q }; enum E2 { R }; }");
+  ASSERT_TRUE(
+      Cpp::Declare("namespace CAPIStrNs { enum E1 { P, Q }; enum E2 { R }; }")
+          .ok());
 
-  Cpp::DeclRef ns = cppinterop_GetNamed("CAPIStrNs", {});
+  Cpp::DeclRef ns = Named("CAPIStrNs", nullptr);
   Cpp::CppInterOpStringArray enums = cppinterop_GetEnums(ns);
   EXPECT_EQ(enums.size, 2U);
   // Verify the enum names are present (order may vary).
@@ -307,24 +346,18 @@ TYPED_TEST(CppInterOpTest, CAPI_StringCollectionOutParam) {
   cppinterop_DisposeArray(empty);
 }
 
-TYPED_TEST(CppInterOpTest, CAPI_CreateInterpreterInParam) {
-  // Test the vector in-param pattern: CreateInterpreter(ptr, size, ptr, size).
-  const char* args[] = {"-std=c++17"};
-  Cpp::InterpRef I = cppinterop_CreateInterpreter(args, 1, nullptr, 0);
-  EXPECT_NE(I, nullptr);
-}
-
 TYPED_TEST(CppInterOpTest, CAPI_GetClassTemplatedMethods) {
   TestFixture::CreateInterpreter();
-  Cpp::Declare(R"(
+  ASSERT_TRUE(Cpp::Declare(R"(
     struct CAPITmplMethods {
       template<typename T> T get() { return T{}; }
       template<typename T> void set(T) {}
       void plain() {}
     };
-  )");
+  )")
+                  .ok());
 
-  Cpp::DeclRef cls = cppinterop_GetNamed("CAPITmplMethods", {});
+  Cpp::DeclRef cls = Named("CAPITmplMethods", nullptr);
   ASSERT_NE(cls, nullptr);
 
   // "get" has templated methods.
@@ -357,13 +390,6 @@ TYPED_TEST(CppInterOpTest, CAPI_StringFunctions) {
   EXPECT_NE(version, nullptr);
   EXPECT_NE(version[0], '\0');
   free(version); // NOLINT
-
-#ifndef _WIN32
-  // Itanium mangling; Windows uses MSVC mangling.
-  char* demangled = cppinterop_Demangle("_Z3foov");
-  EXPECT_STREQ(demangled, "foo()");
-  free(demangled); // NOLINT
-#endif
 }
 
 // --- Handle tagging death tests ---
@@ -373,10 +399,10 @@ TYPED_TEST(CppInterOpTest, CAPI_StringFunctions) {
 
 TYPED_TEST(CppInterOpTest, CAPI_OpaqueHandleTypes) {
   TestFixture::CreateInterpreter();
-  Cpp::Declare("class HandleTest { int x; };");
+  ASSERT_TRUE(Cpp::Declare("class HandleTest { int x; };").ok());
 
   // wrap/unwrap round-trip through the C++ API.
-  auto raw = Cpp::GetNamed("HandleTest");
+  auto raw = VALUE_OF(Cpp::GetNamed("HandleTest"));
   Cpp::DeclRef decl = Cpp::wrap<Cpp::DeclRef>(raw.data);
   EXPECT_EQ(Cpp::unwrap<void>(decl), raw.data);
 

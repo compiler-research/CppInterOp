@@ -1,4 +1,4 @@
-//===- DiagnosticTest.cpp - Tests for Cpp::DiagnosticRef -------*- C++ -*-===//
+//===- DiagnosticTest.cpp - Tests for captured diagnostics ------*- C++ -*-===//
 //
 // Part of the compiler-research project, under the Apache License v2.0 with
 // LLVM Exceptions.
@@ -7,197 +7,187 @@
 //===----------------------------------------------------------------------===//
 
 #include "CppInterOp/CppInterOp.h"
-#include "CppInterOp/Error.h"
-
-#include "../../lib/CppInterOp/ErrorInternal.h"
 
 #include "Utils.h"
 
 #include "gtest/gtest.h"
 
-#include <cstring>
-
-// Size invariants. Refactors that inflate the public handle or the
-// severity enum fail the build.
-static_assert(sizeof(Cpp::DiagnosticRef) == sizeof(void*),
-              "DiagnosticRef must be a single pointer");
-static_assert(sizeof(Cpp::DiagnosticSeverity) == 1,
-              "DiagnosticSeverity must stay one byte");
-
-TEST(DiagnosticTest, AccessorsRoundTripStoredView) {
-  Cpp::StoredDiagView V;
-  V.Message = "expected ';' after expression";
-  V.File = "/tmp/foo.cpp";
-  V.Line = 12;
-  V.Column = 5;
-  V.Sev = Cpp::DiagnosticSeverity::Error;
-
-  Cpp::DiagnosticRef D{&V};
-  EXPECT_FALSE(D.isNull());
-  EXPECT_EQ(Cpp::GetDiagnosticSeverity(D), Cpp::DiagnosticSeverity::Error);
-  EXPECT_STREQ(Cpp::GetDiagnosticMessage(D), "expected ';' after expression");
-  EXPECT_STREQ(Cpp::GetDiagnosticFile(D), "/tmp/foo.cpp");
-  EXPECT_EQ(Cpp::GetDiagnosticLine(D), 12U);
-  EXPECT_EQ(Cpp::GetDiagnosticColumn(D), 5U);
-}
-
-TEST(DiagnosticTest, SeverityRoundTrip) {
-  const Cpp::DiagnosticSeverity AllSev[] = {
-      Cpp::DiagnosticSeverity::Note,
-      Cpp::DiagnosticSeverity::Warning,
-      Cpp::DiagnosticSeverity::Error,
-      Cpp::DiagnosticSeverity::Fatal,
-  };
-  for (Cpp::DiagnosticSeverity S : AllSev) {
-    Cpp::StoredDiagView V;
-    V.Sev = S;
-    Cpp::DiagnosticRef D{&V};
-    EXPECT_EQ(Cpp::GetDiagnosticSeverity(D), S);
-  }
-}
-
-TEST(DiagnosticTest, NullRefReturnsDefaults) {
-  Cpp::DiagnosticRef D;
-  EXPECT_TRUE(D.isNull());
-  EXPECT_EQ(Cpp::GetDiagnosticSeverity(D), Cpp::DiagnosticSeverity::Note);
-  EXPECT_STREQ(Cpp::GetDiagnosticMessage(D), "");
-  EXPECT_STREQ(Cpp::GetDiagnosticFile(D), "");
-  EXPECT_EQ(Cpp::GetDiagnosticLine(D), 0U);
-  EXPECT_EQ(Cpp::GetDiagnosticColumn(D), 0U);
-}
-
-// Empty strings must surface as "" not nullptr so callers can pass
-// the result to strlen / strcmp without a separate null guard.
-TEST(DiagnosticTest, EmptyStringsReturnEmptyCStrings) {
-  Cpp::StoredDiagView V;
-  Cpp::DiagnosticRef D{&V};
-  ASSERT_NE(Cpp::GetDiagnosticMessage(D), nullptr);
-  ASSERT_NE(Cpp::GetDiagnosticFile(D), nullptr);
-  EXPECT_STREQ(Cpp::GetDiagnosticMessage(D), "");
-  EXPECT_STREQ(Cpp::GetDiagnosticFile(D), "");
-}
-
-TEST(DiagnosticTest, TwoIndependentDiagsKeepTheirFields) {
-  Cpp::StoredDiagView A;
-  A.Message = "first";
-  A.Line = 1;
-  Cpp::StoredDiagView B;
-  B.Message = "second";
-  B.Line = 99;
-
-  Cpp::DiagnosticRef DA{&A};
-  Cpp::DiagnosticRef DB{&B};
-  EXPECT_STREQ(Cpp::GetDiagnosticMessage(DA), "first");
-  EXPECT_EQ(Cpp::GetDiagnosticLine(DA), 1U);
-  EXPECT_STREQ(Cpp::GetDiagnosticMessage(DB), "second");
-  EXPECT_EQ(Cpp::GetDiagnosticLine(DB), 99U);
-}
-
-// Out-of-range index must yield a null DiagnosticRef rather than
-// indexing past the end of the deque.
-TYPED_TEST(CPPINTEROP_TEST_MODE, GetPendingDiagnostic_OutOfRangeIsNull) {
-  TestFixture::CreateInterpreter();
-  Cpp::ClearPendingDiagnostics();
-  EXPECT_TRUE(Cpp::GetPendingDiagnostic(0).isNull());
-  EXPECT_TRUE(Cpp::GetPendingDiagnostic(999).isNull());
-}
-
-// End-to-end: the diagnostic consumer wired into every interpreter
-// must capture a real Clang parse error and surface it through the
-// pending-diagnostic accessors.
-TYPED_TEST(CPPINTEROP_TEST_MODE, Consumer_CapturesParseError) {
-#ifdef _WIN32
-  // The chained TextDiagnosticPrinter emits "error: expected expression"
-  // to stderr, which MSBuild's check-cppinterop custom-build rule scans
-  // and treats as a build failure regardless of the gtest result.
-  GTEST_SKIP() << "chained diagnostic trips MSBuild error scanning on Windows";
-#endif
-  TestFixture::CreateInterpreter();
-  Cpp::ClearPendingDiagnostics();
-  ASSERT_EQ(Cpp::GetPendingDiagnosticCount(), 0U);
-
-  // Trigger a parse error. silent=false lets the diagnostic reach the
-  // consumer; silent=true swaps the engine's client for a discarding one,
-  // so the consumer chain never sees it.
-  EXPECT_NE(0, Cpp::Declare("int err = ;", /*silent=*/false));
-
-  ASSERT_GT(Cpp::GetPendingDiagnosticCount(), 0U);
-  Cpp::DiagnosticRef D = Cpp::GetPendingDiagnostic(0);
-  EXPECT_FALSE(D.isNull());
-  EXPECT_EQ(Cpp::GetDiagnosticSeverity(D), Cpp::DiagnosticSeverity::Error);
-  EXPECT_GT(std::strlen(Cpp::GetDiagnosticMessage(D)), 0U);
-
-  Cpp::ClearPendingDiagnostics();
-  EXPECT_EQ(Cpp::GetPendingDiagnosticCount(), 0U);
-}
+#include <atomic>
+#include <chrono>
+#include <cstdint>
+#include <cstdio>
+#include <string>
+#include <thread>
 
 // ActivateInterpreter reorders the interpreters; each interpreter's
-// diagnostics must still reach its own info.
+// diagnostics must still reach its own capture.
 TYPED_TEST(CPPINTEROP_TEST_MODE, Consumer_FollowsItsInterpreterWhenActivated) {
-#ifdef _WIN32
-  GTEST_SKIP() << "chained diagnostic trips MSBuild error scanning on Windows";
-#endif
   Cpp::InterpRef I1 = TestFixture::CreateInterpreter();
   Cpp::InterpRef I2 = TestFixture::CreateInterpreter();
   ASSERT_TRUE(I1 && I2);
-  ASSERT_TRUE(Cpp::ActivateInterpreter(I1));
-  Cpp::ClearPendingDiagnostics(I1);
-  Cpp::ClearPendingDiagnostics(I2);
+  ASSERT_TRUE(Cpp::ActivateInterpreter(I1).ok());
+  ASSERT_TRUE(Cpp::Declare("int only_in_i1() { return 1; }").ok());
 
-  EXPECT_NE(0, Cpp::Declare("int err = ;", /*silent=*/false));
-  EXPECT_GT(Cpp::GetPendingDiagnosticCount(I1), 0U);
-  EXPECT_EQ(Cpp::GetPendingDiagnosticCount(I2), 0U);
-  Cpp::ClearPendingDiagnostics(I1);
+  testing::internal::CaptureStderr();
+  auto R = Cpp::InstantiateTemplateFunctionFromString("no_such_function()");
+  EXPECT_EQ(testing::internal::GetCapturedStderr(), "");
+  EXPECT_TRUE(R.getAs<Cpp::CompileError>()) << R.message();
+  EXPECT_TRUE(Cpp::InstantiateTemplateFunctionFromString("only_in_i1").ok());
 
-  // Newest first: an out-of-process executor inherits the pipes of the
-  // executors started before it, so deleting I1 first waits on I2's.
-  EXPECT_TRUE(Cpp::DeleteInterpreter(I2));
-  EXPECT_TRUE(Cpp::DeleteInterpreter(I1));
-}
+  // Each interpreter compiles in its own AST: I2 has no only_in_i1.
+  ASSERT_TRUE(Cpp::ActivateInterpreter(I2).ok());
+  testing::internal::CaptureStderr();
+  auto R2 = Cpp::InstantiateTemplateFunctionFromString("only_in_i1");
+  EXPECT_EQ(testing::internal::GetCapturedStderr(), "");
+  EXPECT_TRUE(R2.getAs<Cpp::CompileError>()) << R2.message();
+  EXPECT_NE(R2.message().find("only_in_i1"), std::string::npos) << R2.message();
 
-// Successful Declare must not leave stale diagnostics behind.
-TYPED_TEST(CPPINTEROP_TEST_MODE, Consumer_OkDeclareLeavesBufferEmpty) {
-  TestFixture::CreateInterpreter();
-  Cpp::ClearPendingDiagnostics();
-  EXPECT_EQ(0, Cpp::Declare("int ok = 7;", /*silent=*/false));
-  // Warnings might accrue, but no error-level diagnostics should.
-  for (unsigned I = 0, N = Cpp::GetPendingDiagnosticCount(); I < N; ++I) {
-    Cpp::DiagnosticRef D = Cpp::GetPendingDiagnostic(I);
-    EXPECT_NE(Cpp::GetDiagnosticSeverity(D), Cpp::DiagnosticSeverity::Error);
-    EXPECT_NE(Cpp::GetDiagnosticSeverity(D), Cpp::DiagnosticSeverity::Fatal);
-  }
-  Cpp::ClearPendingDiagnostics();
-}
-
-// silent=true unplugs the whole consumer chain for the duration of the
-// declare, so nothing reaches the capturing consumer. Pin this contract:
-// a failed declare under silent=true reports failure via the return code
-// but the consumer captures nothing.
-TYPED_TEST(CPPINTEROP_TEST_MODE, Consumer_SilentSuppressesCapture) {
-  TestFixture::CreateInterpreter();
-  Cpp::ClearPendingDiagnostics();
-  EXPECT_NE(0, Cpp::Declare("int err = ;", /*silent=*/true));
-  EXPECT_EQ(Cpp::GetPendingDiagnosticCount(), 0U);
+  // Either order works, also out of process: an executor inherits no
+  // descriptor of an earlier one (see ErrorKinds_DeleteMiddleInterpreter).
+  EXPECT_TRUE(Cpp::DeleteInterpreter(I2).ok());
+  EXPECT_TRUE(Cpp::DeleteInterpreter(I1).ok());
 }
 
 TYPED_TEST(CPPINTEROP_TEST_MODE, Consumer_SilentDeclareSurvivesFailedCodegen) {
   TestFixture::CreateInterpreter();
 
-  EXPECT_EQ(0, Cpp::Declare(R"(
+  EXPECT_TRUE(Cpp::Declare(R"(
     namespace SilentCodegen {
     struct Event { int num; union Shared { double a; int b; } shrd; };
-    })"));
+    })")
+                  .ok());
 
   // compiling bad code
-  EXPECT_NE(0, Cpp::Declare(R"(
+  // A silent input that does not compile is a CompileError without the
+  // diagnostics, which it did not ask for.
+  auto R = Cpp::Declare(R"(
     namespace SilentCodegen {
     void init(Shared** self, const double& a = 0, const int& b = 0) {
       *self = new Shared{a, b};
     }
     })",
-                            /*silent=*/true));
+                        /*silent=*/true);
+  const auto* E = R.getAs<Cpp::CompileError>();
+  ASSERT_TRUE(E) << R.message();
+  EXPECT_TRUE(E->Diagnostics.empty());
 
   // The interpreter is still usable afterwards.
-  EXPECT_EQ(0, Cpp::Declare("int after_failed_probe = 42;"));
+  EXPECT_TRUE(Cpp::Declare("int after_failed_probe = 42;").ok());
   EXPECT_TRUE(Cpp::GetNamed("after_failed_probe"));
+}
+
+static std::atomic<bool> AIn, BIn, ADone, BDone, ASawB, BSawADone;
+/// Waits for \p F. Gives up after about 10 s, so that a broken interleave
+/// fails rather than hangs.
+static bool WaitFor(const std::atomic<bool>& F) {
+  for (int I = 0; I < 10000 && !F; ++I)
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  return F;
+}
+static std::string Call(int (*F)()) {
+  return "((int(*)())" +
+         std::to_string(TestUtils::BitCastFn<std::uintptr_t>(F)) + "ULL)()";
+}
+
+// Two threads use one interpreter in turn, as under Python's GIL: A waits in
+// code that its call runs, B calls in meanwhile and waits in its own, A
+// returns first. Each thread's captures end in order; the interpreter's do
+// not. A plain TEST, in process only: the executor cannot call a function of
+// the test.
+TEST(DiagnosticTest, Consumer_ThreadsReturnOutOfOrder) {
+#ifdef __EMSCRIPTEN__
+  GTEST_SKIP() << "no threads";
+#endif
+  ASSERT_TRUE(Cpp::CreateInterpreter({}, {}).ok());
+  ASSERT_TRUE(Cpp::Declare("template <int N> int thr_f() { return N; }").ok());
+  AIn = BIn = ADone = ASawB = BSawADone = false;
+  int (*CbA)() = [] {
+    AIn = true;
+    ASawB = WaitFor(BIn);
+    return 0;
+  };
+  int (*CbB)() = [] {
+    BIn = true;
+    BSawADone = WaitFor(ADone);
+    return 0;
+  };
+  bool BDeleted = true;
+  bool BDeclared = false;
+  testing::internal::CaptureStderr();
+  // An InstantiateTemplateFunctionFromString input runs, so it can call back.
+  std::thread A([&] {
+    auto R = Cpp::InstantiateTemplateFunctionFromString(
+        ("(" + Call(CbA) + ", thr_f<1>)").c_str());
+    // The value of the input is not a function.
+    EXPECT_TRUE(R.reason() == Cpp::UsageError::InvalidArgument) << R.message();
+    ADone = true;
+  });
+  std::thread B([&] {
+    if (!WaitFor(AIn))
+      return;
+    // A's call, which captures, has not returned.
+    BDeleted = Cpp::DeleteInterpreter().ok();
+    // No call of this thread captures: the warning is printed now, before
+    // the mark, not taken by A's capture, which would print it when A's call
+    // returns.
+    BDeclared = Cpp::Declare("#warning thr_bw\nint thr_bp = 0;").ok();
+    std::fputs("thr_b_mark\n", stderr);
+    auto R = Cpp::InstantiateTemplateFunctionFromString(
+        ("(" + Call(CbB) + ", thr_f<2>)").c_str());
+    EXPECT_TRUE(R.reason() == Cpp::UsageError::InvalidArgument) << R.message();
+  });
+  A.join();
+  B.join();
+  std::string Err = testing::internal::GetCapturedStderr();
+  // A in, B in, A returns, B returns.
+  EXPECT_TRUE(ASawB && BSawADone);
+  EXPECT_FALSE(BDeleted);
+  EXPECT_TRUE(BDeclared);
+  const size_t Warning = Err.find("thr_bw");
+  const size_t Mark = Err.find("thr_b_mark");
+  ASSERT_NE(Warning, std::string::npos) << Err;
+  ASSERT_NE(Mark, std::string::npos) << Err;
+  EXPECT_LT(Warning, Mark) << Err;
+
+  // B's input does not compile while A waits: B's call gets the error, and
+  // A's call does not.
+  AIn = BDone = ASawB = false;
+  int (*CbA2)() = [] {
+    AIn = true;
+    ASawB = WaitFor(BDone);
+    return 0;
+  };
+  testing::internal::CaptureStderr();
+  std::thread A2([&] {
+    auto R = Cpp::InstantiateTemplateFunctionFromString(
+        ("(" + Call(CbA2) + ", thr_f<1>)").c_str());
+    EXPECT_TRUE(R.reason() == Cpp::UsageError::InvalidArgument) << R.message();
+  });
+  std::thread B2([&] {
+    if (!WaitFor(AIn))
+      return;
+    auto R = Cpp::InstantiateTemplateFunctionFromString("thr_nope<2>");
+    EXPECT_TRUE(R.getAs<Cpp::CompileError>()) << R.message();
+    EXPECT_NE(R.message().find("thr_nope"), std::string::npos) << R.message();
+    BDone = true;
+  });
+  A2.join();
+  B2.join();
+  EXPECT_EQ(testing::internal::GetCapturedStderr(), "");
+  EXPECT_TRUE(ASawB);
+
+  // No call captures: the warning is printed. A #warning, which every backend
+  // reports as a warning: cling on Windows turns deprecation warnings off.
+  testing::internal::CaptureStderr();
+  EXPECT_TRUE(Cpp::Declare("#warning thr_w\nint thr_wp = 0;").ok());
+  EXPECT_NE(testing::internal::GetCapturedStderr().find("thr_w"),
+            std::string::npos);
+  testing::internal::CaptureStderr();
+  auto R = Cpp::InstantiateTemplateFunctionFromString("thr_nope<1>");
+  EXPECT_EQ(testing::internal::GetCapturedStderr(), "");
+  EXPECT_TRUE(R.getAs<Cpp::CompileError>()) << R.message();
+  EXPECT_TRUE(Cpp::InstantiateTemplateFunctionFromString("thr_f<3>").ok());
+  // A capture of a thread that has returned does not keep the interpreter in
+  // use.
+  EXPECT_TRUE(Cpp::DeleteInterpreter().ok());
 }

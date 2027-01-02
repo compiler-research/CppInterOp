@@ -122,16 +122,6 @@ public:
   SynthesizingCodeRAII(Interpreter* i) : Interpreter::PushTransactionRAII(i) {}
 };
 
-inline void InstantiateClassTemplateSpecialization(
-    Interpreter& interp, clang::ClassTemplateSpecializationDecl* CTSD) {
-  cling::Interpreter::PushTransactionRAII RAII(&interp);
-  interp.getSema().InstantiateClassTemplateSpecialization(
-      clang::SourceLocation::getFromRawEncoding(1), CTSD,
-      clang::TemplateSpecializationKind::TSK_ExplicitInstantiationDefinition,
-      /*Complain=*/true,
-      /*PrimaryHasMatchedPackOnParmToNonPackOnArg=*/false);
-}
-
 inline void maybeMangleDeclName(const clang::GlobalDecl& GD,
                                 std::string& mangledName) {
   cling::utils::Analyze::maybeMangleDeclName(GD, mangledName);
@@ -154,69 +144,55 @@ getSymbolAddress(cling::Interpreter& I, llvm::StringRef IRName) {
   llvm::orc::LLJIT& Jit = *compat::getExecutionEngine(I);
   llvm::orc::SymbolNameVector Names;
   llvm::orc::ExecutionSession& ES = Jit.getExecutionSession();
-  Names.push_back(ES.intern(IRName));
+  // As ORC names it, with the user-label prefix of the target (the _ of
+  // Mach-O), as clang-repl's lookup does: LLVMErrorCapture takes it off, and
+  // other callers that print the error print it.
+  Names.push_back(Jit.mangleAndIntern(IRName));
   return llvm::make_error<llvm::orc::SymbolsNotFound>(ES.getSymbolStringPool(),
                                                       std::move(Names));
 }
 
-inline void codeComplete(std::vector<std::string>& Results,
-                         const cling::Interpreter& I, const char* code,
-                         unsigned complete_line = 1U,
-                         unsigned complete_column = 1U) {
+inline llvm::Error codeComplete(std::vector<std::string>& Results,
+                                const cling::Interpreter& I, const char* code,
+                                unsigned complete_line = 1U,
+                                unsigned complete_column = 1U) {
   std::vector<std::string> results;
   size_t column = complete_column;
   I.codeComplete(code, column, results);
   std::string error;
-  llvm::Error Err = llvm::Error::success();
   // Regex patterns
   llvm::Regex removeDefinition("\\[\\#.*\\#\\]");
   llvm::Regex removeVariableName("(\\ |\\*)+(\\w+)(\\#\\>)");
   llvm::Regex removeTrailingSpace("\\ *(\\#\\>)");
   llvm::Regex removeTags("\\<\\#([^#>]*)\\#\\>");
 
+  const auto Failed = [&error] {
+    return llvm::createStringError("invalid substitution in CodeComplete: " +
+                                   error);
+  };
   // append cleaned results
   for (auto& r : results) {
     // remove the definition at the beginning (e.g., [#int#])
     r = removeDefinition.sub("", r, &error);
-    if (!error.empty()) {
-      Err = llvm::make_error<llvm::StringError>(error,
-                                                llvm::inconvertibleErrorCode());
-      llvm::logAllUnhandledErrors(std::move(Err), llvm::errs(),
-                                  "Invalid substitution in CodeComplete");
-      return;
-    }
+    if (!error.empty())
+      return Failed();
     // remove the variable name in <#type name#>
     r = removeVariableName.sub("$1$3", r, &error);
-    if (!error.empty()) {
-      Err = llvm::make_error<llvm::StringError>(error,
-                                                llvm::inconvertibleErrorCode());
-      llvm::logAllUnhandledErrors(std::move(Err), llvm::errs(),
-                                  "Invalid substitution in CodeComplete");
-      return;
-    }
+    if (!error.empty())
+      return Failed();
     // remove unnecessary space at the end of <#type   #>
     r = removeTrailingSpace.sub("$1", r, &error);
-    if (!error.empty()) {
-      Err = llvm::make_error<llvm::StringError>(error,
-                                                llvm::inconvertibleErrorCode());
-      llvm::logAllUnhandledErrors(std::move(Err), llvm::errs(),
-                                  "Invalid substitution in CodeComplete");
-      return;
-    }
+    if (!error.empty())
+      return Failed();
     // remove <# #> to keep only the type
     r = removeTags.sub("$1", r, &error);
-    if (!error.empty()) {
-      Err = llvm::make_error<llvm::StringError>(error,
-                                                llvm::inconvertibleErrorCode());
-      llvm::logAllUnhandledErrors(std::move(Err), llvm::errs(),
-                                  "Invalid substitution in CodeComplete");
-      return;
-    }
+    if (!error.empty())
+      return Failed();
 
     if (r.find(code) == 0)
       Results.push_back(r);
   }
-  llvm::consumeError(std::move(Err));
+  return llvm::Error::success();
 }
 
 } // namespace compat
@@ -460,10 +436,14 @@ inline std::vector<int> getOpenDescriptors() {
 
 /// \param[out] DeviceCIOut the device-side CompilerInstance under --cuda,
 /// null otherwise. The returned interpreter owns it.
-inline std::unique_ptr<clang::Interpreter>
+inline llvm::Expected<std::unique_ptr<clang::Interpreter>>
 createClangInterpreter(std::vector<const char*>& args, int stdin_fd = -1,
                        int stdout_fd = -1, int stderr_fd = -1,
                        clang::CompilerInstance** DeviceCIOut = nullptr) {
+  const auto Fail = [](const char* What, llvm::Error E) {
+    return llvm::createStringError(llvm::Twine(What) + ": " +
+                                   llvm::toString(std::move(E)));
+  };
   bool CudaEnabled = false;
   std::string OffloadArch;
   std::string CudaPath;
@@ -528,19 +508,13 @@ createClangInterpreter(std::vector<const char*>& args, int stdin_fd = -1,
     if (!CudaPath.empty())
       CB.SetCudaSDK(CudaPath);
     auto devOrErr = CB.CreateCudaDevice();
-    if (!devOrErr) {
-      llvm::logAllUnhandledErrors(devOrErr.takeError(), llvm::errs(),
-                                  "Failed to create device compiler:");
-      return nullptr;
-    }
+    if (!devOrErr)
+      return Fail("cannot create the device compiler", devOrErr.takeError());
     DeviceCI = std::move(*devOrErr);
   }
   auto ciOrErr = CudaEnabled ? CB.CreateCudaHost() : CB.CreateCpp();
-  if (!ciOrErr) {
-    llvm::logAllUnhandledErrors(ciOrErr.takeError(), llvm::errs(),
-                                "Failed to build Incremental compiler:");
-    return nullptr;
-  }
+  if (!ciOrErr)
+    return Fail("cannot create the compiler", ciOrErr.takeError());
   (*ciOrErr)->LoadRequestedPlugins();
   if (CudaEnabled)
     DeviceCI->LoadRequestedPlugins();
@@ -584,19 +558,13 @@ createClangInterpreter(std::vector<const char*>& args, int stdin_fd = -1,
                                                        std::move(DeviceCI))
                   : clang::Interpreter::create(std::move(*ciOrErr));
 #endif
-  if (!innerOrErr) {
-    llvm::logAllUnhandledErrors(innerOrErr.takeError(), llvm::errs(),
-                                "Failed to build Interpreter:");
-    return nullptr;
-  }
+  if (!innerOrErr)
+    return Fail("cannot create the interpreter", innerOrErr.takeError());
   if (DeviceCIOut)
     *DeviceCIOut = DeviceCIPtr;
   if (CudaEnabled) {
-    if (auto Err = (*innerOrErr)->LoadDynamicLibrary("libcudart.so")) {
-      llvm::logAllUnhandledErrors(std::move(Err), llvm::errs(),
-                                  "Failed load libcudart.so runtime:");
-      return nullptr;
-    }
+    if (auto Err = (*innerOrErr)->LoadDynamicLibrary("libcudart.so"))
+      return Fail("cannot load libcudart.so", std::move(Err));
   }
 
   return std::move(*innerOrErr);
@@ -866,23 +834,19 @@ inline llvm::Error Undo(clang::Interpreter& I, unsigned N = 1) {
   return I.Undo(N);
 }
 
-inline void codeComplete(std::vector<std::string>& Results,
-                         clang::Interpreter& I, const char* code,
-                         unsigned complete_line = 1U,
-                         unsigned complete_column = 1U) {
+inline llvm::Error codeComplete(std::vector<std::string>& Results,
+                                clang::Interpreter& I, const char* code,
+                                unsigned complete_line = 1U,
+                                unsigned complete_column = 1U) {
   // FIXME: We should match the invocation arguments of the main interpreter.
   //        That can affect the returned completion results.
   auto CB = clang::IncrementalCompilerBuilder();
   auto CI = CB.CreateCpp();
-  if (auto Err = CI.takeError()) {
-    llvm::logAllUnhandledErrors(std::move(Err), llvm::errs(), "error: ");
-    return;
-  }
+  if (!CI)
+    return CI.takeError();
   auto Interp = clang::Interpreter::create(std::move(*CI));
-  if (auto Err = Interp.takeError()) {
-    llvm::logAllUnhandledErrors(std::move(Err), llvm::errs(), "error: ");
-    return;
-  }
+  if (!Interp)
+    return Interp.takeError();
 
   std::vector<std::string> results;
   clang::CompilerInstance* MainCI = (*Interp)->getCompilerInstance();
@@ -892,6 +856,7 @@ inline void codeComplete(std::vector<std::string>& Results,
   for (llvm::StringRef r : results)
     if (r.find(CC.Prefix) == 0)
       Results.push_back(r.str());
+  return llvm::Error::success();
 }
 
 } // namespace compat
@@ -988,6 +953,33 @@ struct ValueRefCount {
 };
 } // namespace detail
 
+} // namespace compat
+
+namespace Cpp {
+// NOLINTBEGIN(cppcoreguidelines-pro-type-union-access): a Box is a tagged
+// union; getKind() selects m_Object before it is read.
+/// The value in a Box that Evaluate made; null for any other Box, such as a
+/// view that AdoptObject made of an object.
+struct BoxPayload {
+  static const compat::Value* valueOf(const Box& B) noexcept {
+    if (B.getKind() != Box::K_PtrOrObj ||
+        B.m_storage.m_Object.m_Ops != &compat::detail::ValueRefCount::Ops)
+      return nullptr;
+    return &static_cast<compat::detail::ValueRefCount*>(
+                B.m_storage.m_Object.m_Ptr)
+                ->v;
+  }
+  /// Whether \p B holds an object through ops that the library does not
+  /// know: what its pointer points to is the producer's business.
+  static bool isForeign(const Box& B) noexcept {
+    return B.getKind() == Box::K_PtrOrObj && B.m_storage.m_Object.m_Ops &&
+           B.m_storage.m_Object.m_Ops != &compat::detail::ValueRefCount::Ops;
+  }
+};
+// NOLINTEND(cppcoreguidelines-pro-type-union-access)
+} // namespace Cpp
+
+namespace compat {
 /// Wrap a compat::Value into a refcount-shared K_PtrOrObj Cpp::Box.
 /// `qt` is the opaque clang::QualType
 inline Cpp::Box MakeValueBox(Value& V, void* qt) noexcept {

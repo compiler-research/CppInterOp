@@ -317,10 +317,14 @@ MEASURED_TYPED_TEST(CPPINTEROP_TEST_MODE, EnumReflection_GetEnums) {
   TestFixture::CreateInterpreter();
   Interp->declare(code);
   std::vector<std::string> enumNames1, enumNames2, enumNames3, enumNames4;
-  Cpp::DeclRef globalscope = Cpp::GetScope("", nullptr);
-  Cpp::DeclRef Animals_scope = Cpp::GetScope("Animals", nullptr);
-  Cpp::DeclRef myClass_scope = Cpp::GetScope("myClass", nullptr);
-  Cpp::DeclRef unsupported_scope = Cpp::GetScope("myVariable", nullptr);
+  Cpp::DeclRef globalscope = VALUE_OF(Cpp::GetScope("", nullptr));
+  Cpp::DeclRef Animals_scope = VALUE_OF(Cpp::GetScope("Animals", nullptr));
+  Cpp::DeclRef myClass_scope = VALUE_OF(Cpp::GetScope("myClass", nullptr));
+  // A variable is no scope; GetEnums of the null that stands for it finds
+  // none.
+  EXPECT_TRUE(Cpp::GetScope("myVariable", nullptr).reason() ==
+              Cpp::LookupError::WrongKind);
+  Cpp::DeclRef unsupported_scope = nullptr;
 
   Cpp::GetEnums(globalscope, enumNames1);
   Cpp::GetEnums(Animals_scope, enumNames2);

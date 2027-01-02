@@ -182,29 +182,37 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, VariableReflection_DatamembersWithAnonymousStru
   EXPECT_EQ(datamembers_klass1.size(), 3);
   EXPECT_EQ(datamembers_klass2.size(), 3);
 
-  EXPECT_EQ(Cpp::GetVariableOffset(datamembers_klass1[0]), 0);
-  // NOLINTBEGIN(cppcoreguidelines-pro-type-union-access)
-  EXPECT_EQ(Cpp::GetVariableOffset(datamembers_klass1[1]),
-            ((intptr_t) & (k1.a)) - ((intptr_t) & (k1.num)));
-  EXPECT_EQ(Cpp::GetVariableOffset(datamembers_klass1[2]),
-            ((intptr_t) & (k1.b)) - ((intptr_t) & (k1.num)));
+  EXPECT_EQ(VALUE_OF(Cpp::GetVariableOffset(datamembers_klass1[0])), 0);
+  // NOLINTBEGIN(cppcoreguidelines-pro-type-union-access,cppcoreguidelines-pro-type-reinterpret-cast)
+  EXPECT_EQ(VALUE_OF(Cpp::GetVariableOffset(datamembers_klass1[1])),
+            reinterpret_cast<intptr_t>(&k1.a) -
+                reinterpret_cast<intptr_t>(&k1.num));
+  EXPECT_EQ(VALUE_OF(Cpp::GetVariableOffset(datamembers_klass1[2])),
+            reinterpret_cast<intptr_t>(&k1.b) -
+                reinterpret_cast<intptr_t>(&k1.num));
 
-  EXPECT_EQ(Cpp::GetVariableOffset(datamembers_klass2[0]), 0);
-  EXPECT_EQ(Cpp::GetVariableOffset(datamembers_klass2[1]),
-            ((intptr_t) & (k2.a)) - ((intptr_t) & (k2.num)));
-  EXPECT_EQ(Cpp::GetVariableOffset(datamembers_klass2[2]),
-            ((intptr_t) & (k2.b)) - ((intptr_t) & (k2.num)));
+  EXPECT_EQ(VALUE_OF(Cpp::GetVariableOffset(datamembers_klass2[0])), 0);
+  EXPECT_EQ(VALUE_OF(Cpp::GetVariableOffset(datamembers_klass2[1])),
+            reinterpret_cast<intptr_t>(&k2.a) -
+                reinterpret_cast<intptr_t>(&k2.num));
+  EXPECT_EQ(VALUE_OF(Cpp::GetVariableOffset(datamembers_klass2[2])),
+            reinterpret_cast<intptr_t>(&k2.b) -
+                reinterpret_cast<intptr_t>(&k2.num));
 
-  EXPECT_EQ(Cpp::GetVariableOffset(datamembers_klass3[0]), 0);
-  EXPECT_EQ(Cpp::GetVariableOffset(datamembers_klass3[1]),
-            ((intptr_t) & (k3.a)) - ((intptr_t) & (k3.num)));
-  EXPECT_EQ(Cpp::GetVariableOffset(datamembers_klass3[2]),
-            ((intptr_t) & (k3.b)) - ((intptr_t) & (k3.num)));
-  EXPECT_EQ(Cpp::GetVariableOffset(datamembers_klass3[3]),
-            ((intptr_t) & (k3.c)) - ((intptr_t) & (k3.num)));
-  EXPECT_EQ(Cpp::GetVariableOffset(datamembers_klass3[4]),
-            ((intptr_t) & (k3.num2)) - ((intptr_t) & (k3.num)));
-  // NOLINTEND(cppcoreguidelines-pro-type-union-access)
+  EXPECT_EQ(VALUE_OF(Cpp::GetVariableOffset(datamembers_klass3[0])), 0);
+  EXPECT_EQ(VALUE_OF(Cpp::GetVariableOffset(datamembers_klass3[1])),
+            reinterpret_cast<intptr_t>(&k3.a) -
+                reinterpret_cast<intptr_t>(&k3.num));
+  EXPECT_EQ(VALUE_OF(Cpp::GetVariableOffset(datamembers_klass3[2])),
+            reinterpret_cast<intptr_t>(&k3.b) -
+                reinterpret_cast<intptr_t>(&k3.num));
+  EXPECT_EQ(VALUE_OF(Cpp::GetVariableOffset(datamembers_klass3[3])),
+            reinterpret_cast<intptr_t>(&k3.c) -
+                reinterpret_cast<intptr_t>(&k3.num));
+  EXPECT_EQ(VALUE_OF(Cpp::GetVariableOffset(datamembers_klass3[4])),
+            reinterpret_cast<intptr_t>(&k3.num2) -
+                reinterpret_cast<intptr_t>(&k3.num));
+  // NOLINTEND(cppcoreguidelines-pro-type-union-access,cppcoreguidelines-pro-type-reinterpret-cast)
 #ifdef _WIN32
 #pragma warning(default : 4201)
 #endif
@@ -227,9 +235,10 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, VariableReflection_GetTypeAsString) {
   )";
 
   TestFixture::CreateInterpreter();
-  EXPECT_EQ(Cpp::Declare(code.c_str()), 0);
+  EXPECT_TRUE(Cpp::Declare(code.c_str()).ok());
 
-  Cpp::DeclRef wrapper = Cpp::GetScopeFromCompleteName("my_namespace::Wrapper");
+  Cpp::DeclRef wrapper =
+      VALUE_OF(Cpp::GetScopeFromCompleteName("my_namespace::Wrapper"));
   EXPECT_TRUE(wrapper);
 
   std::vector<Cpp::DeclRef> datamembers;
@@ -258,13 +267,22 @@ MEASURED_TYPED_TEST(CPPINTEROP_TEST_MODE, VariableReflection_LookupDatamember) {
 
   GetAllTopLevelDecls(code, Decls);
 
-  EXPECT_EQ(Cpp::GetQualifiedName(MEASURE(LookupDatamember)("a", Decls[0])),
-            "C::a");
-  EXPECT_EQ(Cpp::GetQualifiedName(Cpp::LookupDatamember("c", Decls[0])), "C::c");
-  EXPECT_EQ(Cpp::GetQualifiedName(Cpp::LookupDatamember("e", Decls[0])), "C::e");
-  EXPECT_EQ(Cpp::GetQualifiedName(MEASURE(
-                LookupDatamember, "E LookupDatamember(miss)")("k", Decls[0])),
-            "<unnamed>");
+  EXPECT_EQ(
+      Cpp::GetQualifiedName(VALUE_OF(MEASURE(LookupDatamember)("a", Decls[0]))),
+      "C::a");
+  EXPECT_EQ(
+      Cpp::GetQualifiedName(VALUE_OF(Cpp::LookupDatamember("c", Decls[0]))),
+      "C::c");
+  EXPECT_EQ(
+      Cpp::GetQualifiedName(VALUE_OF(Cpp::LookupDatamember("e", Decls[0]))),
+      "C::e");
+  EXPECT_TRUE(
+      MEASURE(LookupDatamember, "E LookupDatamember(miss)")("k", Decls[0])
+          .reason() == Cpp::LookupError::NotFound);
+  // A static data member is a variable, not a field.
+  EXPECT_TRUE(
+      MEASURE(LookupDatamember, "E LookupDatamember(WrongKind)")("b", Decls[0])
+          .reason() == Cpp::LookupError::WrongKind);
 }
 
 MEASURED_TYPED_TEST(CPPINTEROP_TEST_MODE, VariableReflection_GetVariableType) {
@@ -328,9 +346,8 @@ CODE
 
 #ifndef CPPINTEROP_USE_CLING
 // A deferred definition that needs a missing symbol fails to emit. The lookup
-// reports it once, and the emission does not report it again. A variable
-// looked up next is found, although the JIT still fails to run the
-// initializers of the failed input.
+// returns the error and prints nothing. A variable looked up next is found,
+// although the JIT still fails to run the initializers of the failed input.
 TYPED_TEST(CPPINTEROP_TEST_MODE,
            VariableReflection_GetVariableOffset_Unlinked) {
 #ifdef __EMSCRIPTEN__
@@ -353,25 +370,31 @@ TYPED_TEST(CPPINTEROP_TEST_MODE,
   TestFixture::CreateInterpreter(interpreter_args);
   // The first lookup of an address in the process makes the JIT, and reports
   // what earlier input left behind. Make it here, before the failure.
-  ASSERT_EQ(Cpp::Declare("int ready = 1;"), 0);
-  ASSERT_NE(Cpp::GetVariableOffset(Cpp::GetNamed("ready")), 0);
-  ASSERT_EQ(Cpp::Declare("int deferred_missing(); static int healthy = 4;"
-                         "template <class T> struct D {"
-                         "  static inline int v = deferred_missing(); };"),
+  ASSERT_TRUE(Cpp::Declare("int ready = 1;").ok());
+  ASSERT_NE(VALUE_OF(Cpp::GetVariableOffset(VALUE_OF(Cpp::GetNamed("ready")))),
             0);
-  std::vector<Cpp::TemplateArgInfo> Args = {Cpp::GetType("int").data};
-  Cpp::DeclRef Spec = Cpp::InstantiateTemplate(Cpp::GetNamed("D"), Args);
+  ASSERT_TRUE(Cpp::Declare("int deferred_missing(); static int healthy = 4;"
+                           "template <class T> struct D {"
+                           "  static inline int v = deferred_missing(); };")
+                  .ok());
+  std::vector<Cpp::TemplateArgInfo> Args = {VALUE_OF(Cpp::GetType("int")).data};
+  Cpp::DeclRef Spec =
+      VALUE_OF(Cpp::InstantiateTemplate(VALUE_OF(Cpp::GetNamed("D")), Args));
   ASSERT_TRUE(Cpp::IsComplete(Spec));
   testing::internal::CaptureStderr();
-  intptr_t Address = Cpp::GetVariableOffset(Cpp::GetNamed("v", Spec));
-  std::string Err = testing::internal::GetCapturedStderr();
-  EXPECT_EQ(Address, 0);
-  EXPECT_EQ(llvm::StringRef(Err).count("Failed to GetVariableOffset"), 1U)
-      << Err;
-  EXPECT_EQ(Err.find("[ForceCodeGen]"), std::string::npos) << Err;
+  Cpp::Result<intptr_t, Cpp::Error> Address =
+      Cpp::GetVariableOffset(VALUE_OF(Cpp::GetNamed("v", Spec)));
+  EXPECT_EQ(testing::internal::GetCapturedStderr(), "");
+  EXPECT_TRUE(Address.getAs<Cpp::LinkError>()) << Address.message();
+  EXPECT_NE(Address.message().find("deferred_missing"), std::string::npos)
+      << Address.message();
+  // What the failed emission left is not printed either.
+  testing::internal::CaptureStderr();
+  auto HealthyAddress =
+      Cpp::GetVariableOffset(VALUE_OF(Cpp::GetNamed("healthy")));
+  EXPECT_EQ(testing::internal::GetCapturedStderr(), "");
   // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast,performance-no-int-to-ptr)
-  auto* Healthy =
-      reinterpret_cast<int*>(Cpp::GetVariableOffset(Cpp::GetNamed("healthy")));
+  auto* Healthy = reinterpret_cast<int*>(VALUE_OF(std::move(HealthyAddress)));
   ASSERT_NE(Healthy, nullptr);
   EXPECT_EQ(*Healthy, 4);
 }
@@ -392,82 +415,93 @@ MEASURED_TYPED_TEST(CPPINTEROP_TEST_MODE,
   std::vector<Cpp::DeclRef> datamembers;
   Cpp::GetDatamembers(Decls[4], datamembers);
 
-  EXPECT_TRUE((bool)MEASURE(GetVariableOffset)(Decls[0])); // a
-  EXPECT_TRUE((bool)Cpp::GetVariableOffset(Decls[1])); // N
-  EXPECT_TRUE((bool)Cpp::GetVariableOffset(Decls[2])); // S
-  EXPECT_TRUE((bool)Cpp::GetVariableOffset(Decls[3])); // SN
+  EXPECT_TRUE(MEASURE(GetVariableOffset)(Decls[0]).ok()); // a
+  // N, served from its initializer in the AST, with no lookup.
+  EXPECT_TRUE(
+      MEASURE(GetVariableOffset, "GetVariableOffset(const integral)")(Decls[1])
+          .ok());
+  EXPECT_TRUE(Cpp::GetVariableOffset(Decls[2]).ok()); // S
+  EXPECT_TRUE(Cpp::GetVariableOffset(Decls[3]).ok()); // SN
 
-  EXPECT_EQ(Cpp::GetVariableOffset(datamembers[0]), 0);
+  EXPECT_EQ(VALUE_OF(Cpp::GetVariableOffset(datamembers[0])), 0);
 
-  EXPECT_EQ(
-      MEASURE(GetVariableOffset, "GetVariableOffset(field)")(datamembers[1]),
-      ((intptr_t) & (c.b)) - ((intptr_t) & (c.a)));
-  EXPECT_EQ(Cpp::GetVariableOffset(datamembers[2]),
-            ((intptr_t) & (c.c)) - ((intptr_t) & (c.a)));
-  EXPECT_EQ(Cpp::GetVariableOffset(datamembers[3]),
-            ((intptr_t) & (c.d)) - ((intptr_t) & (c.a)));
+  // NOLINTBEGIN(cppcoreguidelines-pro-type-reinterpret-cast)
+  EXPECT_EQ(VALUE_OF(MEASURE(GetVariableOffset,
+                             "GetVariableOffset(field)")(datamembers[1])),
+            reinterpret_cast<intptr_t>(&c.b) -
+                reinterpret_cast<intptr_t>(&c.a));
+  EXPECT_EQ(VALUE_OF(Cpp::GetVariableOffset(datamembers[2])),
+            reinterpret_cast<intptr_t>(&c.c) -
+                reinterpret_cast<intptr_t>(&c.a));
+  EXPECT_EQ(VALUE_OF(Cpp::GetVariableOffset(datamembers[3])),
+            reinterpret_cast<intptr_t>(&c.d) -
+                reinterpret_cast<intptr_t>(&c.a));
+  // NOLINTEND(cppcoreguidelines-pro-type-reinterpret-cast)
 
-  auto VD_C_s_a = Cpp::GetNamed("s_a", Decls[4]); // C::s_a
-  EXPECT_TRUE((bool)MEASURE(GetVariableOffset,
-                            "GetVariableOffset(static member)")(VD_C_s_a));
+  auto VD_C_s_a = VALUE_OF(Cpp::GetNamed("s_a", Decls[4])); // C::s_a
+  EXPECT_TRUE(
+      MEASURE(GetVariableOffset, "GetVariableOffset(static member)")(VD_C_s_a)
+          .ok());
 
   struct K {
     int x;
     int y;
     int z;
   };
-  Cpp::Declare("struct K;");
-  Cpp::DeclRef k = Cpp::GetNamed("K");
+  ASSERT_TRUE(Cpp::Declare("struct K;").ok());
+  Cpp::DeclRef k = VALUE_OF(Cpp::GetNamed("K"));
   EXPECT_TRUE(k);
 
-  Cpp::Declare("struct K { int x; int y; int z; };");
+  ASSERT_TRUE(Cpp::Declare("struct K { int x; int y; int z; };").ok());
   datamembers.clear();
   Cpp::GetDatamembers(k, datamembers);
   EXPECT_EQ(datamembers.size(), 3);
 
-  EXPECT_EQ(Cpp::GetVariableOffset(datamembers[0]), offsetof(K, x));
-  EXPECT_EQ(Cpp::GetVariableOffset(datamembers[1]), offsetof(K, y));
-  EXPECT_EQ(Cpp::GetVariableOffset(datamembers[2]), offsetof(K, z));
+  EXPECT_EQ(VALUE_OF(Cpp::GetVariableOffset(datamembers[0])), offsetof(K, x));
+  EXPECT_EQ(VALUE_OF(Cpp::GetVariableOffset(datamembers[1])), offsetof(K, y));
+  EXPECT_EQ(VALUE_OF(Cpp::GetVariableOffset(datamembers[2])), offsetof(K, z));
 
-  Cpp::Declare(R"(
+  ASSERT_TRUE(Cpp::Declare(R"(
     template <typename T> struct ClassWithStatic {
       static T const ref_value;
     };
     template <typename T> T constexpr ClassWithStatic<T>::ref_value = 42;
-  )");
+  )")
+                  .ok());
 
-  Cpp::DeclRef klass = Cpp::GetNamed("ClassWithStatic");
+  Cpp::DeclRef klass = VALUE_OF(Cpp::GetNamed("ClassWithStatic"));
   EXPECT_TRUE(klass);
 
   ASTContext& C = Interp->getCI()->getASTContext();
   std::vector<Cpp::TemplateArgInfo> template_args = {
       {C.IntTy.getAsOpaquePtr()}};
   Cpp::DeclRef klass_instantiated =
-      Cpp::InstantiateTemplate(klass, template_args);
+      VALUE_OF(Cpp::InstantiateTemplate(klass, template_args));
   EXPECT_TRUE(klass_instantiated);
 
-  Cpp::DeclRef var = Cpp::GetNamed("ref_value", klass_instantiated);
+  Cpp::DeclRef var = VALUE_OF(Cpp::GetNamed("ref_value", klass_instantiated));
   EXPECT_TRUE(var);
 
-  EXPECT_TRUE(Cpp::GetVariableOffset(var));
+  EXPECT_TRUE(Cpp::GetVariableOffset(var).ok());
 
   // A non-inline, non-constexpr definition is not instantiated before the JIT
   // lookup, only after the lookup misses.
-  Cpp::Declare(R"(
+  ASSERT_TRUE(Cpp::Declare(R"(
     template <typename T> struct ClassWithConstStatic {
       static T const ref_value;
     };
     template <typename T> T const ClassWithConstStatic<T>::ref_value = 43;
-  )");
-  Cpp::DeclRef const_klass = Cpp::InstantiateTemplate(
-      Cpp::GetNamed("ClassWithConstStatic"), template_args);
+  )")
+                  .ok());
+  Cpp::DeclRef const_klass = VALUE_OF(Cpp::InstantiateTemplate(
+      VALUE_OF(Cpp::GetNamed("ClassWithConstStatic")), template_args));
   EXPECT_TRUE(const_klass);
-  Cpp::DeclRef const_var = Cpp::GetNamed("ref_value", const_klass);
+  Cpp::DeclRef const_var = VALUE_OF(Cpp::GetNamed("ref_value", const_klass));
   EXPECT_TRUE(const_var);
-  intptr_t const_addr = Cpp::GetVariableOffset(const_var);
+  intptr_t const_addr = VALUE_OF(Cpp::GetVariableOffset(const_var));
   EXPECT_TRUE(const_addr);
   if (const_addr && !TypeParam::isOutOfProcess) {
-    // NOLINTNEXTLINE(performance-no-int-to-ptr)
+    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast,performance-no-int-to-ptr)
     EXPECT_EQ(*reinterpret_cast<const int*>(const_addr), 43);
   }
 }
@@ -483,7 +517,7 @@ TYPED_TEST(CPPINTEROP_TEST_MODE,
   llvm::sys::DynamicLibrary::AddSymbol("_ZL13InternalKonst", &decoy);
   llvm::sys::DynamicLibrary::AddSymbol("InternalKonst", &decoy);
 
-  intptr_t offset = Cpp::GetVariableOffset(Decls[0]);
+  intptr_t offset = VALUE_OF(Cpp::GetVariableOffset(Decls[0]));
   ASSERT_TRUE(offset);
   EXPECT_EQ(4, *(int*)offset);
 }
@@ -496,46 +530,53 @@ TYPED_TEST(CPPINTEROP_TEST_MODE,
   // pattern and dereferences null without one (std::partial_ordering::less
   // is the in-the-wild shape). Must not crash; must resolve the definition.
   TestFixture::CreateInterpreter();
-  Cpp::Declare(R"(
+  ASSERT_TRUE(Cpp::Declare(R"(
     struct NonTemplateStatic {
       static const NonTemplateStatic less;
       int value;
     };
     inline constexpr NonTemplateStatic NonTemplateStatic::less{-1};
-  )");
-  Cpp::DeclRef klass = Cpp::GetNamed("NonTemplateStatic");
+  )")
+                  .ok());
+  Cpp::DeclRef klass = VALUE_OF(Cpp::GetNamed("NonTemplateStatic"));
   EXPECT_TRUE(klass);
-  Cpp::DeclRef var = Cpp::GetNamed("less", klass);
+  Cpp::DeclRef var = VALUE_OF(Cpp::GetNamed("less", klass));
   EXPECT_TRUE(var);
-  EXPECT_TRUE(Cpp::GetVariableOffset(var));
+  EXPECT_TRUE(Cpp::GetVariableOffset(var).ok());
 
   // Declared and never defined: still no pattern and now no definition
   // either — the query must fail cleanly, not crash.
-  Cpp::Declare(R"(
+  ASSERT_TRUE(Cpp::Declare(R"(
     struct NeverDefined {
       static const NeverDefined missing;
       int value;
     };
-  )");
-  Cpp::DeclRef klass2 = Cpp::GetNamed("NeverDefined");
+  )")
+                  .ok());
+  Cpp::DeclRef klass2 = VALUE_OF(Cpp::GetNamed("NeverDefined"));
   EXPECT_TRUE(klass2);
-  Cpp::DeclRef var2 = Cpp::GetNamed("missing", klass2);
+  Cpp::DeclRef var2 = VALUE_OF(Cpp::GetNamed("missing", klass2));
   EXPECT_TRUE(var2);
-  EXPECT_FALSE(Cpp::GetVariableOffset(var2));
+  auto Missing = Cpp::GetVariableOffset(var2);
+  EXPECT_FALSE(Missing.ok());
+#ifndef __EMSCRIPTEN__ // whose JIT reports a link failure as a SystemError
+  EXPECT_TRUE(Missing.getAs<Cpp::LinkError>()) << Missing.message();
+#endif
 
   // Defined out-of-line as inline without an initializer: there is no
   // initializer to evaluate, so the definition itself is looked up.
-  Cpp::Declare(R"(
+  ASSERT_TRUE(Cpp::Declare(R"(
     struct InlineNoInit {
       static int value;
     };
     inline int InlineNoInit::value;
-  )");
-  Cpp::DeclRef klass3 = Cpp::GetNamed("InlineNoInit");
+  )")
+                  .ok());
+  Cpp::DeclRef klass3 = VALUE_OF(Cpp::GetNamed("InlineNoInit"));
   EXPECT_TRUE(klass3);
-  Cpp::DeclRef var3 = Cpp::GetNamed("value", klass3);
+  Cpp::DeclRef var3 = VALUE_OF(Cpp::GetNamed("value", klass3));
   EXPECT_TRUE(var3);
-  EXPECT_TRUE(Cpp::GetVariableOffset(var3));
+  EXPECT_TRUE(Cpp::GetVariableOffset(var3).ok());
 }
 
 TYPED_TEST(CPPINTEROP_TEST_MODE,
@@ -545,7 +586,7 @@ TYPED_TEST(CPPINTEROP_TEST_MODE,
   // from the evaluated initializer, without a JIT lookup that would fall
   // through to scanning all libraries for the symbol.
   TestFixture::CreateInterpreter();
-  Cpp::Declare(R"(
+  ASSERT_TRUE(Cpp::Declare(R"(
     struct InClassConstInit {
       static const long kNPOS = ~(long)0;
       static constexpr int kN = 100;
@@ -557,67 +598,86 @@ TYPED_TEST(CPPINTEROP_TEST_MODE,
       static constexpr double kF[2] = {1.5, -2.5};
       static constexpr _BitInt(24) kBit[2] = {1, -2};
     };
-  )");
-  Cpp::DeclRef klass = Cpp::GetNamed("InClassConstInit");
+  )")
+                  .ok());
+  Cpp::DeclRef klass = VALUE_OF(Cpp::GetNamed("InClassConstInit"));
   EXPECT_TRUE(klass);
 
   // GetVariableOffset returns addresses as intptr_t; dereferencing them is
   // the point of these assertions.
   // NOLINTBEGIN(cppcoreguidelines-pro-type-reinterpret-cast,
   //             performance-no-int-to-ptr)
-  intptr_t npos = Cpp::GetVariableOffset(Cpp::GetNamed("kNPOS", klass));
+  intptr_t npos =
+      VALUE_OF(Cpp::GetVariableOffset(VALUE_OF(Cpp::GetNamed("kNPOS", klass))));
   EXPECT_TRUE(npos);
   EXPECT_EQ(*reinterpret_cast<const long*>(npos), ~(long)0);
 
-  intptr_t n = Cpp::GetVariableOffset(Cpp::GetNamed("kN", klass));
+  intptr_t n =
+      VALUE_OF(Cpp::GetVariableOffset(VALUE_OF(Cpp::GetNamed("kN", klass))));
   EXPECT_TRUE(n);
   EXPECT_EQ(*reinterpret_cast<const int*>(n), 100);
 
-  intptr_t arr = Cpp::GetVariableOffset(Cpp::GetNamed("kArr", klass));
+  intptr_t arr =
+      VALUE_OF(Cpp::GetVariableOffset(VALUE_OF(Cpp::GetNamed("kArr", klass))));
   EXPECT_TRUE(arr);
   EXPECT_EQ(reinterpret_cast<const short*>(arr)[0], 1);
   EXPECT_EQ(reinterpret_cast<const short*>(arr)[1], -2);
   EXPECT_EQ(reinterpret_cast<const short*>(arr)[2], 3);
   // The materialization is cached per variable: a repeated query must return
   // the same address, not a fresh bump allocation.
-  EXPECT_EQ(Cpp::GetVariableOffset(Cpp::GetNamed("kArr", klass)), arr);
+  EXPECT_EQ(
+      VALUE_OF(Cpp::GetVariableOffset(VALUE_OF(Cpp::GetNamed("kArr", klass)))),
+      arr);
 
-  Cpp::DeclRef filldecl = Cpp::GetNamed("kFill", klass);
+  Cpp::DeclRef filldecl = VALUE_OF(Cpp::GetNamed("kFill", klass));
   EXPECT_TRUE(filldecl);
-  intptr_t fill = Cpp::GetVariableOffset(filldecl);
+  intptr_t fill = VALUE_OF(Cpp::GetVariableOffset(filldecl));
   EXPECT_TRUE(fill);
   EXPECT_EQ(reinterpret_cast<const short*>(fill)[0], 7);
   EXPECT_EQ(reinterpret_cast<const short*>(fill)[1], 8);
   EXPECT_EQ(reinterpret_cast<const short*>(fill)[2], 0); // APValue filler
   EXPECT_EQ(reinterpret_cast<const short*>(fill)[3], 0);
-  EXPECT_EQ(Cpp::GetVariableOffset(filldecl), fill);
+  EXPECT_EQ(VALUE_OF(Cpp::GetVariableOffset(filldecl)), fill);
 
   // Unsupported fast-path shapes fall back to JIT codegen of the constexpr
   // inline static. The outcome is platform-dependent — resolvable on some
-  // targets (then the values must read back correctly), failing cleanly
-  // with 0 on others. Never a crash either way.
-  if (intptr_t f = Cpp::GetVariableOffset(Cpp::GetNamed("kF", klass))) {
+  // targets (then the values must read back correctly), failing with an
+  // error on others. Never a crash either way.
+  if (intptr_t f = Cpp::GetVariableOffset(VALUE_OF(Cpp::GetNamed("kF", klass)))
+                       .value_or(0)) {
     EXPECT_EQ(reinterpret_cast<const double*>(f)[0], 1.5);
     EXPECT_EQ(reinterpret_cast<const double*>(f)[1], -2.5);
   }
 
-  Cpp::GetVariableOffset(Cpp::GetNamed("kBit", klass)); // outcome varies
+  Cpp::GetVariableOffset(VALUE_OF(Cpp::GetNamed("kBit", klass)))
+      .ignore(); // outcome varies
 
-  Cpp::Declare(R"(
+  ASSERT_TRUE(Cpp::Declare(R"(
     enum InClassEnum { kE0, kE1 = 5 };
     enum class InClassScopedEnum : long { kS0, kS1 = -3 };
     struct InClassConstEnumInit {
       static const InClassEnum kEnum = kE1;
       static const InClassScopedEnum kScoped = InClassScopedEnum::kS1;
     };
-  )");
-  EXPECT_TRUE(Cpp::GetNamed("InClassConstEnumInit"));
+  )")
+                  .ok());
+  EXPECT_TRUE(VALUE_OF(Cpp::GetNamed("InClassConstEnumInit")));
 
-  EXPECT_TRUE(Cpp::GetVariableOffset(Cpp::GetNamed("kEnum", Cpp::GetNamed("InClassConstEnumInit"))));
-  EXPECT_EQ(Cpp::GetEnumConstantValue(Cpp::GetNamed("kE1")), 5);
+  EXPECT_TRUE(
+      Cpp::GetVariableOffset(
+          VALUE_OF(Cpp::GetNamed(
+              "kEnum", VALUE_OF(Cpp::GetNamed("InClassConstEnumInit")))))
+          .ok());
+  EXPECT_EQ(Cpp::GetEnumConstantValue(VALUE_OF(Cpp::GetNamed("kE1"))), 5);
 
-  EXPECT_TRUE(Cpp::GetVariableOffset(Cpp::GetNamed("kScoped", Cpp::GetNamed("InClassConstEnumInit"))));
-  EXPECT_EQ(Cpp::GetEnumConstantValue(Cpp::GetNamed("kS1", Cpp::GetNamed("InClassScopedEnum"))), -3);
+  EXPECT_TRUE(
+      Cpp::GetVariableOffset(
+          VALUE_OF(Cpp::GetNamed(
+              "kScoped", VALUE_OF(Cpp::GetNamed("InClassConstEnumInit")))))
+          .ok());
+  EXPECT_EQ(Cpp::GetEnumConstantValue(VALUE_OF(Cpp::GetNamed(
+                "kS1", VALUE_OF(Cpp::GetNamed("InClassScopedEnum"))))),
+            -3);
   // NOLINTEND(cppcoreguidelines-pro-type-reinterpret-cast,
   //           performance-no-int-to-ptr)
 }
@@ -626,7 +686,7 @@ TYPED_TEST(CPPINTEROP_TEST_MODE,
            VariableReflection_GetVariableOffset_ConstexprTemplateNoAutoload) {
   TestFixture::CreateInterpreter({"-std=c++17"});
   // A literal class type stands in for podio's std::string_view typeName.
-  ASSERT_EQ(Cpp::Declare(R"(
+  ASSERT_TRUE(Cpp::Declare(R"(
     struct ProbeName { const char* str; unsigned long size; };
     template <class T> struct TemplateProbe {
       static constexpr ProbeName typeName = {"TemplateProbe", 13};
@@ -640,8 +700,8 @@ TYPED_TEST(CPPINTEROP_TEST_MODE,
     };
     template <class T>
     constexpr ProbeName OutOfLineTemplateProbe<T>::typeName;
-  )"),
-            0);
+  )")
+                  .ok());
 
   // There is no LLJIT on Emscripten, so no lookups to record there.
   auto* Jit = compat::getExecutionEngine(*Interp);
@@ -650,20 +710,20 @@ TYPED_TEST(CPPINTEROP_TEST_MODE,
 #endif
   auto CountAnchors = [] {
     unsigned Count = 0;
-    while (Cpp::GetNamed("__cppinterop_odr_use_v" + std::to_string(Count)))
+    while (Cpp::GetNamed("__cppinterop_odr_use_v" + std::to_string(Count)).ok())
       ++Count;
     return Count;
   };
   for (const char* Name : {"TemplateProbe", "OutOfLineTemplateProbe"}) {
     SCOPED_TRACE(Name);
-    Cpp::DeclRef Tmpl = Cpp::GetNamed(Name);
+    Cpp::DeclRef Tmpl = VALUE_OF(Cpp::GetNamed(Name));
     ASSERT_TRUE(Tmpl);
     std::vector<Cpp::TemplateArgInfo> Args = {
         {Interp->getCI()->getASTContext().IntTy.getAsOpaquePtr()},
     };
-    Cpp::DeclRef Klass = Cpp::InstantiateTemplate(Tmpl, Args);
+    Cpp::DeclRef Klass = VALUE_OF(Cpp::InstantiateTemplate(Tmpl, Args));
     ASSERT_TRUE(Klass);
-    Cpp::DeclRef Member = Cpp::GetNamed("typeName", Klass);
+    Cpp::DeclRef Member = VALUE_OF(Cpp::GetNamed("typeName", Klass));
     ASSERT_TRUE(Member);
 
     std::string MangledName;
@@ -675,17 +735,17 @@ TYPED_TEST(CPPINTEROP_TEST_MODE,
           std::make_unique<MemberLookupRecorder>(
               Jit->mangleAndIntern(MangledName)));
     auto Misses = [&] { return Recorder ? Recorder->getMisses() : 0U; };
-    intptr_t Address = Cpp::GetVariableOffset(Member);
+    intptr_t Address = VALUE_OF(Cpp::GetVariableOffset(Member));
     ASSERT_NE(Address, 0);
     EXPECT_EQ(Misses(), 0U);
     const unsigned Anchors = CountAnchors();
-    EXPECT_EQ(Cpp::GetVariableOffset(Member), Address);
+    EXPECT_EQ(VALUE_OF(Cpp::GetVariableOffset(Member)), Address);
     EXPECT_EQ(Misses(), 0U);
     EXPECT_EQ(CountAnchors(), Anchors);
 
     // Taking this member's address must not instantiate the other, deliberately
     // ill-formed member definitions, just as in compiled C++.
-    Cpp::DeclRef Unused = Cpp::GetNamed("unused", Klass);
+    Cpp::DeclRef Unused = VALUE_OF(Cpp::GetNamed("unused", Klass));
     ASSERT_TRUE(Unused);
     EXPECT_FALSE(Cpp::unwrap<VarDecl>(Unused)->hasInit());
 
@@ -694,12 +754,12 @@ TYPED_TEST(CPPINTEROP_TEST_MODE,
       continue;
 
     std::string QualifiedName = std::string(Name) + "<int>::typeName";
-    EXPECT_TRUE(
-        Cpp::Evaluate((QualifiedName + ".size == 13").c_str()).unbox<bool>());
+    EXPECT_TRUE(VALUE_OF(Cpp::Evaluate((QualifiedName + ".size == 13").c_str()))
+                    .unbox<bool>());
     EXPECT_TRUE(Cpp::Evaluate(("(__INTPTR_TYPE__)&" + QualifiedName +
                                " == " + std::to_string(Address))
                                   .c_str())
-                    .unbox<bool>());
+                    ->unbox<bool>());
   }
 }
 
@@ -711,7 +771,7 @@ TYPED_TEST(CPPINTEROP_TEST_MODE,
   // outOfLine's in-class declaration is not a definition: its initializer is
   // on the out-of-line inline definition.
   TestFixture::CreateInterpreter({"-std=c++17"});
-  ASSERT_EQ(Cpp::Declare(R"(
+  ASSERT_TRUE(Cpp::Declare(R"(
     namespace FloatUnits {
       constexpr double mm = 1.;
       constexpr double meter = 1000. * mm;
@@ -723,9 +783,9 @@ TYPED_TEST(CPPINTEROP_TEST_MODE,
       static const double outOfLine;
     };
     inline const double FloatUnitsProbe::outOfLine = 2.5;
-  )"),
-            0);
-  Cpp::DeclRef Klass = Cpp::GetNamed("FloatUnitsProbe");
+  )")
+                  .ok());
+  Cpp::DeclRef Klass = VALUE_OF(Cpp::GetNamed("FloatUnitsProbe"));
   ASSERT_TRUE(Klass);
 
   // There is no LLJIT on Emscripten, so no lookups to record there.
@@ -739,7 +799,7 @@ TYPED_TEST(CPPINTEROP_TEST_MODE,
   //             performance-no-int-to-ptr)
   auto Check = [&](const char* Name, auto Expected) {
     SCOPED_TRACE(Name);
-    Cpp::DeclRef Member = Cpp::GetNamed(Name, Klass);
+    Cpp::DeclRef Member = VALUE_OF(Cpp::GetNamed(Name, Klass));
     ASSERT_TRUE(Member);
     std::string MangledName;
     compat::maybeMangleDeclName(GlobalDecl(Cpp::unwrap<VarDecl>(Member)),
@@ -750,7 +810,7 @@ TYPED_TEST(CPPINTEROP_TEST_MODE,
           std::make_unique<MemberLookupRecorder>(
               Jit->mangleAndIntern(MangledName)));
     auto Misses = [&] { return Recorder ? Recorder->getMisses() : 0U; };
-    intptr_t Address = Cpp::GetVariableOffset(Member);
+    intptr_t Address = VALUE_OF(Cpp::GetVariableOffset(Member));
     ASSERT_NE(Address, 0);
     EXPECT_EQ(Misses(), 0U);
     // Out of process, the address belongs to the executor.
@@ -758,7 +818,7 @@ TYPED_TEST(CPPINTEROP_TEST_MODE,
       EXPECT_EQ(*reinterpret_cast<const decltype(Expected)*>(Address),
                 Expected);
     }
-    EXPECT_EQ(Cpp::GetVariableOffset(Member), Address);
+    EXPECT_EQ(VALUE_OF(Cpp::GetVariableOffset(Member)), Address);
     EXPECT_EQ(Misses(), 0U);
     EXPECT_FALSE(Cpp::unwrap<Decl>(Member)->hasAttr<clang::UsedAttr>());
   };
@@ -767,7 +827,7 @@ TYPED_TEST(CPPINTEROP_TEST_MODE,
   Check("millimeter", 1.);
   Check("meter", 1000.);
   Check("half", 0.5F);
-  ASSERT_FALSE(Cpp::unwrap<VarDecl>(Cpp::GetNamed("outOfLine", Klass))
+  ASSERT_FALSE(Cpp::unwrap<VarDecl>(VALUE_OF(Cpp::GetNamed("outOfLine", Klass)))
                    ->isThisDeclarationADefinition());
   Check("outOfLine", 2.5);
 }
@@ -778,25 +838,25 @@ MEASURED_TYPED_TEST(CPPINTEROP_TEST_MODE,
   GTEST_SKIP() << "This test requires native JIT module removal";
 #endif
   TestFixture::CreateInterpreter({"-std=c++17"});
-  ASSERT_EQ(Cpp::Declare(R"(
+  ASSERT_TRUE(Cpp::Declare(R"(
     struct UndoProbe {
       inline static const double name = 1.5;
     };
-  )"),
-            0);
-  Cpp::DeclRef Klass = Cpp::GetNamed("UndoProbe");
+  )")
+                  .ok());
+  Cpp::DeclRef Klass = VALUE_OF(Cpp::GetNamed("UndoProbe"));
   ASSERT_TRUE(Klass);
-  Cpp::DeclRef Member = Cpp::GetNamed("name", Klass);
+  Cpp::DeclRef Member = VALUE_OF(Cpp::GetNamed("name", Klass));
   ASSERT_TRUE(Member);
-  ASSERT_NE(Cpp::GetVariableOffset(Member), 0);
-  ASSERT_EQ(Cpp::Undo(), 0);
-  intptr_t Address = Cpp::GetVariableOffset(Member);
+  ASSERT_NE(VALUE_OF(Cpp::GetVariableOffset(Member)), 0);
+  ASSERT_TRUE(Cpp::Undo().ok());
+  intptr_t Address = VALUE_OF(Cpp::GetVariableOffset(Member));
   ASSERT_NE(Address, 0);
   if (!TypeParam::isOutOfProcess) {
     EXPECT_TRUE(Cpp::Evaluate(("(__INTPTR_TYPE__)&UndoProbe::name == " +
                                std::to_string(Address))
                                   .c_str())
-                    .unbox<bool>());
+                    ->unbox<bool>());
   }
   // A new declaration to undo each call.
   long Seq = 0;
@@ -804,11 +864,18 @@ MEASURED_TYPED_TEST(CPPINTEROP_TEST_MODE,
   CPPINTEROP_MEASURE(Undo, "Undo", 10) {
     measured.pause();
     Buf = "int undo_" + std::to_string(++Seq) + ";";
-    Cpp::Declare(Buf.c_str());
+    EXPECT_TRUE(Cpp::Declare(Buf.c_str()).ok());
     measured.resume();
     bench::got(Cpp::Undo(1));
   }
-  EXPECT_FALSE(bench::gotSet());
+  EXPECT_TRUE(bench::gotSet());
+  // More inputs than there are: clang-repl refuses, Cling does not report it.
+  auto TooMany = MEASURE(Undo, "E Undo(too many)")(1000000U);
+#ifdef CPPINTEROP_USE_CLING
+  EXPECT_TRUE(TooMany.ok());
+#else
+  EXPECT_FALSE(TooMany.ok());
+#endif
 }
 
 TYPED_TEST(CPPINTEROP_TEST_MODE,
@@ -819,16 +886,17 @@ TYPED_TEST(CPPINTEROP_TEST_MODE,
   // the same entity), the next PTU's emitUsed dereferences the nulled
   // handle. The offset query must not leave used-list residue.
   TestFixture::CreateInterpreter();
-  Cpp::Declare(R"(
+  ASSERT_TRUE(Cpp::Declare(R"(
     struct UsedHandle {
       inline static int probe = 3;
     };
-  )");
-  Cpp::DeclRef klass = Cpp::GetNamed("UsedHandle");
+  )")
+                  .ok());
+  Cpp::DeclRef klass = VALUE_OF(Cpp::GetNamed("UsedHandle"));
   EXPECT_TRUE(klass);
-  Cpp::DeclRef var = Cpp::GetNamed("probe", klass);
+  Cpp::DeclRef var = VALUE_OF(Cpp::GetNamed("probe", klass));
   EXPECT_TRUE(var);
-  EXPECT_TRUE(Cpp::GetVariableOffset(var));
+  EXPECT_TRUE(Cpp::GetVariableOffset(var).ok());
   // ForceCodeGen's UsedAttr is planted permanently on the AST decl; the
   // odr-use route must not.
   EXPECT_FALSE(Cpp::unwrap<Decl>(var)->hasAttr<clang::UsedAttr>());
@@ -853,7 +921,7 @@ TYPED_TEST(CPPINTEROP_TEST_MODE,
     if (auto Err = Interp->Execute(*PTUOrErr))
       llvm::consumeError(std::move(Err));
   }
-  EXPECT_TRUE(Cpp::GetNamed("flush_ptu"));
+  EXPECT_TRUE(VALUE_OF(Cpp::GetNamed("flush_ptu")));
 #endif // !CPPINTEROP_USE_CLING
   // The crash this guards against was cumulative — many force-emitted
   // statics plus JIT materialization cycles, interleaved with absorbed
@@ -877,70 +945,73 @@ TYPED_TEST(CPPINTEROP_TEST_MODE,
        SWEEP_CASE(4), SWEEP_CASE(5), SWEEP_CASE(6), SWEEP_CASE(7)}};
 #undef SWEEP_CASE
   for (const SweepCase& S : Sweeps) {
-    Cpp::Declare(S.decl);
-    Cpp::DeclRef k = Cpp::GetNamed(S.cls);
+    ASSERT_TRUE(Cpp::Declare(S.decl).ok());
+    Cpp::DeclRef k = VALUE_OF(Cpp::GetNamed(S.cls));
     ASSERT_TRUE(k);
-    Cpp::DeclRef v = Cpp::GetNamed(S.var, k);
+    Cpp::DeclRef v = VALUE_OF(Cpp::GetNamed(S.var, k));
     ASSERT_TRUE(v);
-    EXPECT_TRUE(Cpp::GetVariableOffset(v));
-    Cpp::Declare(S.probe, /*silent=*/true); // expected parse failure
-    Cpp::Declare(S.use);
+    EXPECT_TRUE(Cpp::GetVariableOffset(v).ok());
+    EXPECT_FALSE(Cpp::Declare(S.probe, /*silent=*/true).ok());
+    ASSERT_TRUE(Cpp::Declare(S.use).ok());
   }
-  Cpp::Declare("int sweep_done = 1;");
-  EXPECT_TRUE(Cpp::GetNamed("sweep_done"));
+  ASSERT_TRUE(Cpp::Declare("int sweep_done = 1;").ok());
+  EXPECT_TRUE(VALUE_OF(Cpp::GetNamed("sweep_done")));
 
   // Template-specialization members take the odr-use route too — the
   // Sema-built address-of needs no source spelling of the specialization,
   // and the caller has already instantiated the definition.
-  Cpp::Declare(R"(
+  ASSERT_TRUE(Cpp::Declare(R"(
     template <typename T> struct TmplStatic {
       inline static int member = 7;
     };
-  )");
-  Cpp::DeclRef tmpl = Cpp::GetNamed("TmplStatic");
+  )")
+                  .ok());
+  Cpp::DeclRef tmpl = VALUE_OF(Cpp::GetNamed("TmplStatic"));
   EXPECT_TRUE(tmpl);
   ASTContext& C = Interp->getCI()->getASTContext();
   std::vector<Cpp::TemplateArgInfo> template_args = {
       {C.IntTy.getAsOpaquePtr()}};
-  Cpp::DeclRef inst = Cpp::InstantiateTemplate(tmpl, template_args);
+  Cpp::DeclRef inst = VALUE_OF(Cpp::InstantiateTemplate(tmpl, template_args));
   EXPECT_TRUE(inst);
-  Cpp::DeclRef member = Cpp::GetNamed("member", inst);
+  Cpp::DeclRef member = VALUE_OF(Cpp::GetNamed("member", inst));
   EXPECT_TRUE(member);
-  EXPECT_TRUE(Cpp::GetVariableOffset(member));
+  EXPECT_TRUE(Cpp::GetVariableOffset(member).ok());
   EXPECT_FALSE(Cpp::unwrap<Decl>(member)->hasAttr<clang::UsedAttr>());
 
   // Anonymous-namespace members cannot be named from a fresh chunk of
   // source; they bail out of the odr-use route the same way.
-  Cpp::Declare(R"(
+  ASSERT_TRUE(Cpp::Declare(R"(
     namespace {
       struct AnonNsStatic {
         inline static int member = 9;
       };
     }
-  )");
-  Cpp::DeclRef anon_klass = Cpp::GetNamed("AnonNsStatic");
+  )")
+                  .ok());
+  Cpp::DeclRef anon_klass = VALUE_OF(Cpp::GetNamed("AnonNsStatic"));
   ASSERT_TRUE(anon_klass);
-  Cpp::DeclRef anon_member = Cpp::GetNamed("member", anon_klass);
+  Cpp::DeclRef anon_member = VALUE_OF(Cpp::GetNamed("member", anon_klass));
   ASSERT_TRUE(anon_member);
-  EXPECT_TRUE(Cpp::GetVariableOffset(anon_member));
+  EXPECT_TRUE(Cpp::GetVariableOffset(anon_member).ok());
 #ifndef CPPINTEROP_USE_CLING
   EXPECT_TRUE(Cpp::unwrap<Decl>(anon_member)->hasAttr<clang::UsedAttr>());
 #endif
 
   // A linkage-spec block is transparent for naming purposes and stays on
   // the odr-use route.
-  Cpp::Declare(R"(
+  ASSERT_TRUE(Cpp::Declare(R"(
     extern "C++" {
       struct CxxLinkStatic {
         inline static int member = 11;
       };
     }
-  )");
-  Cpp::DeclRef link_klass = Cpp::GetNamed("CxxLinkStatic");
+  )")
+                  .ok());
+  Cpp::DeclRef link_klass = VALUE_OF(Cpp::GetNamed("CxxLinkStatic"));
   ASSERT_TRUE(link_klass);
-  Cpp::DeclRef link_member = Cpp::GetNamed("member", link_klass);
+  Cpp::DeclRef link_member = VALUE_OF(Cpp::GetNamed("member", link_klass));
   ASSERT_TRUE(link_member);
-  EXPECT_TRUE(Cpp::GetVariableOffset(link_member));
+  EXPECT_TRUE(Cpp::GetVariableOffset(link_member).ok());
   EXPECT_FALSE(Cpp::unwrap<Decl>(link_member)->hasAttr<clang::UsedAttr>());
 }
 
@@ -968,17 +1039,28 @@ TYPED_TEST(CPPINTEROP_TEST_MODE,
   if (TypeParam::isOutOfProcess)
     GTEST_SKIP() << "A failed dlupdate wedges the out-of-process session";
   TestFixture::CreateInterpreter();
+  // Whether the input fails depends on whether the JIT runs the initializer
+  // now; the query below is what is tested. What ORC prints of what it cannot
+  // materialize is captured here and below: MSBuild takes such a line for an
+  // error.
+  testing::internal::CaptureStderr();
   Cpp::Declare(R"(
     int undefined_fn();
     struct Unmaterializable {
       inline static int probe = undefined_fn();
     };
-  )");
-  Cpp::DeclRef klass = Cpp::GetNamed("Unmaterializable");
+  )")
+      .ignore();
+  testing::internal::GetCapturedStderr();
+  Cpp::DeclRef klass = VALUE_OF(Cpp::GetNamed("Unmaterializable"));
   ASSERT_TRUE(klass);
-  Cpp::DeclRef var = Cpp::GetNamed("probe", klass);
+  Cpp::DeclRef var = VALUE_OF(Cpp::GetNamed("probe", klass));
   ASSERT_TRUE(var);
-  EXPECT_FALSE(Cpp::GetVariableOffset(var));
+  // The JIT reports the initializer that it cannot run, not what it misses.
+  testing::internal::CaptureStderr();
+  auto Offset = Cpp::GetVariableOffset(var);
+  testing::internal::GetCapturedStderr();
+  EXPECT_TRUE(Offset.getAs<Cpp::SystemError>()) << Offset.message();
 }
 #endif // !CPPINTEROP_USE_CLING
 
@@ -990,26 +1072,31 @@ TYPED_TEST(CPPINTEROP_TEST_MODE,
   // has run.
   Cpp::InterpRef I1 = TestFixture::CreateInterpreter();
   ASSERT_TRUE(I1);
-  Cpp::Declare(R"(struct PerInterpA { inline static int probe = 1; };)");
-  Cpp::DeclRef ka = Cpp::GetNamed("PerInterpA");
+  ASSERT_TRUE(
+      Cpp::Declare(R"(struct PerInterpA { inline static int probe = 1; };)")
+          .ok());
+  Cpp::DeclRef ka = VALUE_OF(Cpp::GetNamed("PerInterpA"));
   ASSERT_TRUE(ka);
-  Cpp::DeclRef va = Cpp::GetNamed("probe", ka);
+  Cpp::DeclRef va = VALUE_OF(Cpp::GetNamed("probe", ka));
   ASSERT_TRUE(va);
-  EXPECT_TRUE(Cpp::GetVariableOffset(va));
-  EXPECT_TRUE(Cpp::GetNamed("__cppinterop_odr_use_v0"));
+  EXPECT_TRUE(Cpp::GetVariableOffset(va).ok());
+  EXPECT_TRUE(VALUE_OF(Cpp::GetNamed("__cppinterop_odr_use_v0")));
 
   Cpp::InterpRef I2 = TestFixture::CreateInterpreter();
   ASSERT_TRUE(I2);
-  Cpp::Declare(R"(struct PerInterpB { inline static int probe = 2; };)");
-  Cpp::DeclRef kb = Cpp::GetNamed("PerInterpB");
+  ASSERT_TRUE(
+      Cpp::Declare(R"(struct PerInterpB { inline static int probe = 2; };)")
+          .ok());
+  Cpp::DeclRef kb = VALUE_OF(Cpp::GetNamed("PerInterpB"));
   ASSERT_TRUE(kb);
-  Cpp::DeclRef vb = Cpp::GetNamed("probe", kb);
+  Cpp::DeclRef vb = VALUE_OF(Cpp::GetNamed("probe", kb));
   ASSERT_TRUE(vb);
-  EXPECT_TRUE(Cpp::GetVariableOffset(vb));
+  EXPECT_TRUE(Cpp::GetVariableOffset(vb).ok());
   // The second interpreter's first anchor is also its v0.
-  EXPECT_TRUE(Cpp::GetNamed("__cppinterop_odr_use_v0"));
-  EXPECT_FALSE(Cpp::GetNamed("__cppinterop_odr_use_v1"));
-  EXPECT_TRUE(Cpp::DeleteInterpreter(I2));
+  EXPECT_TRUE(VALUE_OF(Cpp::GetNamed("__cppinterop_odr_use_v0")));
+  EXPECT_TRUE(Cpp::GetNamed("__cppinterop_odr_use_v1").reason() ==
+              Cpp::LookupError::NotFound);
+  EXPECT_TRUE(Cpp::DeleteInterpreter(I2).ok());
 }
 
 #define CODE                                                                   \
@@ -1049,16 +1136,16 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, VariableReflection_VariableOffsetsWithInheritan
   std::vector<const char*> interpreter_args = {"-include", "new"};
   TestFixture::CreateInterpreter(interpreter_args);
 
-  Cpp::Declare("#include<string>");
+  ASSERT_TRUE(Cpp::Declare("#include<string>").ok());
 
 #define Stringify(s) Stringifyx(s)
 #define Stringifyx(...) #__VA_ARGS__
-  Cpp::Declare(Stringify(CODE));
+  ASSERT_TRUE(Cpp::Declare(Stringify(CODE)).ok());
 #undef Stringifyx
 #undef Stringify
 #undef CODE
 
-  Cpp::DeclRef myklass = Cpp::GetNamed("MyKlass");
+  Cpp::DeclRef myklass = VALUE_OF(Cpp::GetNamed("MyKlass"));
   EXPECT_TRUE(myklass);
 
   size_t num_bases = Cpp::GetNumBases(myklass);
@@ -1067,10 +1154,10 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, VariableReflection_VariableOffsetsWithInheritan
   std::vector<Cpp::DeclRef> datamembers;
   Cpp::GetDatamembers(myklass, datamembers);
   for (size_t i = 0; i < num_bases; i++) {
-    Cpp::DeclRef base = Cpp::GetBaseClass(myklass, i);
+    Cpp::DeclRef base = VALUE_OF(Cpp::GetBaseClass(myklass, i));
     EXPECT_TRUE(base);
     for (size_t i = 0; i < Cpp::GetNumBases(base); i++) {
-      Cpp::DeclRef bbase = Cpp::GetBaseClass(base, i);
+      Cpp::DeclRef bbase = VALUE_OF(Cpp::GetBaseClass(base, i));
       EXPECT_TRUE(base);
       Cpp::GetDatamembers(bbase, datamembers);
     }
@@ -1078,26 +1165,33 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, VariableReflection_VariableOffsetsWithInheritan
   }
   EXPECT_EQ(datamembers.size(), 5);
 
-  EXPECT_EQ(Cpp::GetVariableOffset(datamembers[0], myklass),
-            ((intptr_t)&(my_k.k)) - ((intptr_t)&(my_k)));
+  // NOLINTBEGIN(cppcoreguidelines-pro-type-reinterpret-cast)
+  EXPECT_EQ(VALUE_OF(Cpp::GetVariableOffset(datamembers[0], myklass)),
+            reinterpret_cast<intptr_t>(&my_k.k) -
+                reinterpret_cast<intptr_t>(&my_k));
 
-  EXPECT_EQ(Cpp::GetVariableOffset(datamembers[1], myklass),
-            ((intptr_t)&(my_k.a)) - ((intptr_t)&(my_k)));
+  EXPECT_EQ(VALUE_OF(Cpp::GetVariableOffset(datamembers[1], myklass)),
+            reinterpret_cast<intptr_t>(&my_k.a) -
+                reinterpret_cast<intptr_t>(&my_k));
 
-  EXPECT_EQ(Cpp::GetVariableOffset(datamembers[2], myklass),
-            ((intptr_t)&(my_k.b)) - ((intptr_t)&(my_k)));
+  EXPECT_EQ(VALUE_OF(Cpp::GetVariableOffset(datamembers[2], myklass)),
+            reinterpret_cast<intptr_t>(&my_k.b) -
+                reinterpret_cast<intptr_t>(&my_k));
 
-  EXPECT_EQ(Cpp::GetVariableOffset(datamembers[3], myklass),
-            ((intptr_t)&(my_k.i)) - ((intptr_t)&(my_k)));
+  EXPECT_EQ(VALUE_OF(Cpp::GetVariableOffset(datamembers[3], myklass)),
+            reinterpret_cast<intptr_t>(&my_k.i) -
+                reinterpret_cast<intptr_t>(&my_k));
 
-  EXPECT_EQ(Cpp::GetVariableOffset(datamembers[4], myklass),
-            ((intptr_t)&(my_k.s)) - ((intptr_t)&(my_k)));
+  EXPECT_EQ(VALUE_OF(Cpp::GetVariableOffset(datamembers[4], myklass)),
+            reinterpret_cast<intptr_t>(&my_k.s) -
+                reinterpret_cast<intptr_t>(&my_k));
+  // NOLINTEND(cppcoreguidelines-pro-type-reinterpret-cast)
 }
 
 TYPED_TEST(CPPINTEROP_TEST_MODE,
            VariableReflection_GetVariableOffsetAnonymous) {
   TestFixture::CreateInterpreter();
-  Cpp::Declare(R"(
+  ASSERT_TRUE(Cpp::Declare(R"(
     struct A {
       int a;
       union { int x; union { char y; }; struct { char c; int z; }; };
@@ -1105,7 +1199,8 @@ TYPED_TEST(CPPINTEROP_TEST_MODE,
     struct B { int b; };
     struct D : B, A {};
     static union { int u1; struct { char c; int u3; }; };
-  )");
+  )")
+                  .ok());
   struct S3 {
     char c;
     int z;
@@ -1118,27 +1213,30 @@ TYPED_TEST(CPPINTEROP_TEST_MODE,
     };
   };
   const auto Off = [](size_t O) { return static_cast<intptr_t>(O); };
-  Cpp::DeclRef ClassA = Cpp::GetNamed("A");
-  Cpp::DeclRef ClassD = Cpp::GetNamed("D");
+  Cpp::DeclRef ClassA = VALUE_OF(Cpp::GetNamed("A"));
+  Cpp::DeclRef ClassD = VALUE_OF(Cpp::GetNamed("D"));
   ASSERT_TRUE(ClassA && ClassD);
   // Lookup finds a member of an anonymous union as an IndirectFieldDecl.
-  Cpp::DeclRef x = Cpp::GetNamed("x", ClassA);
-  Cpp::DeclRef y = Cpp::GetNamed("y", ClassA);
-  Cpp::DeclRef z = Cpp::GetNamed("z", ClassA);
+  Cpp::DeclRef x = VALUE_OF(Cpp::GetNamed("x", ClassA));
+  Cpp::DeclRef y = VALUE_OF(Cpp::GetNamed("y", ClassA));
+  Cpp::DeclRef z = VALUE_OF(Cpp::GetNamed("z", ClassA));
   ASSERT_TRUE(x && y && z);
-  EXPECT_EQ(Cpp::GetVariableOffset(x), Off(offsetof(AH, x)));
-  EXPECT_EQ(Cpp::GetVariableOffset(y), Off(offsetof(AH, x)));
-  EXPECT_EQ(Cpp::GetVariableOffset(z),
+  EXPECT_EQ(VALUE_OF(Cpp::GetVariableOffset(x)), Off(offsetof(AH, x)));
+  // It is a field: its parent is a class.
+  EXPECT_TRUE(Cpp::GetVariableOffset(x, Cpp::GetGlobalScope()).reason() ==
+              Cpp::UsageError::InvalidArgument);
+  EXPECT_EQ(VALUE_OF(Cpp::GetVariableOffset(y)), Off(offsetof(AH, x)));
+  EXPECT_EQ(VALUE_OF(Cpp::GetVariableOffset(z)),
             Off(offsetof(AH, s)) + Off(offsetof(S3, z)));
-  int64_t AInD = Cpp::GetBaseClassOffset(ClassD, ClassA);
+  int64_t AInD = VALUE_OF(Cpp::GetBaseClassOffset(ClassD, ClassA));
   EXPECT_NE(AInD, 0);
-  EXPECT_EQ(Cpp::GetVariableOffset(z, ClassD),
+  EXPECT_EQ(VALUE_OF(Cpp::GetVariableOffset(z, ClassD)),
             AInD + Off(offsetof(AH, s)) + Off(offsetof(S3, z)));
   // At namespace scope the anonymous union is a variable with an address.
-  Cpp::DeclRef u1 = Cpp::GetNamed("u1");
-  intptr_t U1 = Cpp::GetVariableOffset(u1);
+  Cpp::DeclRef u1 = VALUE_OF(Cpp::GetNamed("u1"));
+  intptr_t U1 = VALUE_OF(Cpp::GetVariableOffset(u1));
   EXPECT_NE(U1, 0);
-  EXPECT_EQ(Cpp::GetVariableOffset(Cpp::GetNamed("u3")),
+  EXPECT_EQ(VALUE_OF(Cpp::GetVariableOffset(VALUE_OF(Cpp::GetNamed("u3")))),
             U1 + Off(offsetof(S3, z)));
   // Its own fields have no offset in an enclosing class.
   const auto* IFD = Cpp::unwrap<clang::IndirectFieldDecl>(u1);
@@ -1146,42 +1244,49 @@ TYPED_TEST(CPPINTEROP_TEST_MODE,
   std::vector<Cpp::DeclRef> Fields;
   Cpp::GetDatamembers(IFD->getAnonField()->getParent(), Fields);
   ASSERT_FALSE(Fields.empty());
-  EXPECT_EQ(Cpp::GetVariableOffset(Fields[0]), 0);
+  EXPECT_TRUE(Cpp::GetVariableOffset(Fields[0]).reason() ==
+              Cpp::UsageError::InvalidArgument);
 }
 
 TYPED_TEST(CPPINTEROP_TEST_MODE,
            VariableReflection_GetVariableOffsetVirtualBase) {
   TestFixture::CreateInterpreter();
-  Cpp::Declare(R"(
+  ASSERT_TRUE(Cpp::Declare(R"(
     struct VB { int v; union { int vu; }; };
     struct VD : virtual VB { int d; };
     struct VX { virtual void f() {} int x; };
     struct VE : VX, VD {};
     struct VF : virtual VD {};
     struct VG : virtual VE {};
-  )");
-  Cpp::DeclRef ClassVB = Cpp::GetNamed("VB");
-  Cpp::DeclRef ClassVD = Cpp::GetNamed("VD");
-  Cpp::DeclRef ClassVE = Cpp::GetNamed("VE");
+  )")
+                  .ok());
+  Cpp::DeclRef ClassVB = VALUE_OF(Cpp::GetNamed("VB"));
+  Cpp::DeclRef ClassVD = VALUE_OF(Cpp::GetNamed("VD"));
+  Cpp::DeclRef ClassVE = VALUE_OF(Cpp::GetNamed("VE"));
   ASSERT_TRUE(ClassVB && ClassVD && ClassVE);
-  Cpp::DeclRef v = Cpp::GetNamed("v", ClassVB);
-  Cpp::DeclRef vu = Cpp::GetNamed("vu", ClassVB);
-  Cpp::DeclRef d = Cpp::GetNamed("d", ClassVD);
-  Cpp::DeclRef x = Cpp::GetNamed("x", Cpp::GetNamed("VX"));
+  Cpp::DeclRef v = VALUE_OF(Cpp::GetNamed("v", ClassVB));
+  Cpp::DeclRef vu = VALUE_OF(Cpp::GetNamed("vu", ClassVB));
+  Cpp::DeclRef d = VALUE_OF(Cpp::GetNamed("d", ClassVD));
+  Cpp::DeclRef x = VALUE_OF(Cpp::GetNamed("x", VALUE_OF(Cpp::GetNamed("VX"))));
   ASSERT_TRUE(v && vu && d && x);
   // A member of a virtual base has no offset fixed by the derived class,
   // whether the virtual edge is the first step from the field's class or
   // a later one.
-  EXPECT_EQ(Cpp::GetVariableOffset(v, ClassVD), 0);
-  EXPECT_EQ(Cpp::GetVariableOffset(vu, ClassVD), 0);
-  EXPECT_EQ(Cpp::GetVariableOffset(v, ClassVE), 0);
-  EXPECT_EQ(Cpp::GetVariableOffset(d, Cpp::GetNamed("VF")), 0);
-  EXPECT_EQ(Cpp::GetVariableOffset(x, Cpp::GetNamed("VG")), 0);
+  const auto Unsupported = Cpp::UsageError::Unsupported;
+  EXPECT_TRUE(Cpp::GetVariableOffset(v, ClassVD).reason() == Unsupported);
+  EXPECT_TRUE(Cpp::GetVariableOffset(vu, ClassVD).reason() == Unsupported);
+  EXPECT_TRUE(Cpp::GetVariableOffset(v, ClassVE).reason() == Unsupported);
+  EXPECT_TRUE(
+      Cpp::GetVariableOffset(d, VALUE_OF(Cpp::GetNamed("VF"))).reason() ==
+      Unsupported);
+  EXPECT_TRUE(
+      Cpp::GetVariableOffset(x, VALUE_OF(Cpp::GetNamed("VG"))).reason() ==
+      Unsupported);
   // The non-virtual path still adds the offset of the base.
-  int64_t VDInVE = Cpp::GetBaseClassOffset(ClassVE, ClassVD);
+  int64_t VDInVE = VALUE_OF(Cpp::GetBaseClassOffset(ClassVE, ClassVD));
   EXPECT_NE(VDInVE, 0);
-  EXPECT_EQ(Cpp::GetVariableOffset(d, ClassVE),
-            VDInVE + Cpp::GetVariableOffset(d));
+  EXPECT_EQ(VALUE_OF(Cpp::GetVariableOffset(d, ClassVE)),
+            VDInVE + VALUE_OF(Cpp::GetVariableOffset(d)));
 }
 
 MEASURED_TYPED_TEST(CPPINTEROP_TEST_MODE, VariableReflection_IsPublicVariable) {
@@ -1316,7 +1421,7 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, VariableReflection_StaticConstExprDatamember) {
 
   TestFixture::CreateInterpreter();
 
-  Cpp::Declare(R"(
+  ASSERT_TRUE(Cpp::Declare(R"(
   class MyClass {
   public:
     static constexpr int x = 3;
@@ -1337,49 +1442,50 @@ TYPED_TEST(CPPINTEROP_TEST_MODE, VariableReflection_StaticConstExprDatamember) {
   template<typename... Eles>
   struct Elements
   : public integral_constant<int, sizeof...(Eles)> {};
-  )");
+  )")
+                  .ok());
 
-  Cpp::DeclRef MyClass = Cpp::GetNamed("MyClass");
+  Cpp::DeclRef MyClass = VALUE_OF(Cpp::GetNamed("MyClass"));
   EXPECT_TRUE(MyClass);
 
   std::vector<Cpp::DeclRef> datamembers;
   Cpp::GetStaticDatamembers(MyClass, datamembers);
   EXPECT_EQ(datamembers.size(), 1);
 
-  intptr_t offset = Cpp::GetVariableOffset(datamembers[0]);
+  intptr_t offset = VALUE_OF(Cpp::GetVariableOffset(datamembers[0]));
   EXPECT_EQ(3, *(size_t*)offset);
 
   ASTContext& C = Interp->getCI()->getASTContext();
   std::vector<Cpp::TemplateArgInfo> template_args = {
       {C.IntTy.getAsOpaquePtr(), "5"}};
 
-  Cpp::DeclRef MyTemplatedClass = Cpp::InstantiateTemplate(
-      Cpp::GetNamed("MyTemplatedClass"), template_args);
+  Cpp::DeclRef MyTemplatedClass = VALUE_OF(Cpp::InstantiateTemplate(
+      VALUE_OF(Cpp::GetNamed("MyTemplatedClass")), template_args));
   EXPECT_TRUE(MyTemplatedClass);
 
   datamembers.clear();
   Cpp::GetStaticDatamembers(MyTemplatedClass, datamembers);
   EXPECT_EQ(datamembers.size(), 1);
 
-  offset = Cpp::GetVariableOffset(datamembers[0]);
+  offset = VALUE_OF(Cpp::GetVariableOffset(datamembers[0]));
   EXPECT_EQ(5, *(size_t*)offset);
 
   std::vector<Cpp::TemplateArgInfo> ele_template_args = {
       {C.IntTy.getAsOpaquePtr()}, {C.FloatTy.getAsOpaquePtr()}};
 
-  Cpp::DeclRef Elements =
-      Cpp::InstantiateTemplate(Cpp::GetNamed("Elements"), ele_template_args);
+  Cpp::DeclRef Elements = VALUE_OF(Cpp::InstantiateTemplate(
+      VALUE_OF(Cpp::GetNamed("Elements")), ele_template_args));
   EXPECT_TRUE(Elements);
 
   EXPECT_EQ(1, Cpp::GetNumBases(Elements));
 
-  Cpp::DeclRef IC = Cpp::GetBaseClass(Elements, 0);
+  Cpp::DeclRef IC = VALUE_OF(Cpp::GetBaseClass(Elements, 0));
 
   datamembers.clear();
   Cpp::GetStaticDatamembers(IC, datamembers);
   EXPECT_EQ(datamembers.size(), 1);
 
-  offset = Cpp::GetVariableOffset(datamembers[0]);
+  offset = VALUE_OF(Cpp::GetVariableOffset(datamembers[0]));
   EXPECT_EQ(2, *(size_t*)offset);
 }
 
@@ -1387,15 +1493,16 @@ MEASURED_TYPED_TEST(CPPINTEROP_TEST_MODE,
                     VariableReflection_GetEnumConstantDatamembers) {
   TestFixture::CreateInterpreter();
 
-  Cpp::Declare(R"(
+  ASSERT_TRUE(Cpp::Declare(R"(
   class MyEnumClass {
     enum { FOUR, FIVE, SIX };
     enum A { ONE, TWO, THREE };
     enum class B { SEVEN, EIGHT, NINE };
   };
-  )");
+  )")
+                  .ok());
 
-  Cpp::DeclRef MyEnumClass = Cpp::GetNamed("MyEnumClass");
+  Cpp::DeclRef MyEnumClass = VALUE_OF(Cpp::GetNamed("MyEnumClass"));
   EXPECT_TRUE(MyEnumClass);
 
   std::vector<Cpp::DeclRef> datamembers;
@@ -1433,7 +1540,7 @@ TYPED_TEST(CPPINTEROP_TEST_MODE,
 
   ASTContext& C = Interp->getCI()->getASTContext();
   std::vector<Cpp::TemplateArgInfo> args = {C.CharTy.getAsOpaquePtr()};
-  Cpp::DeclRef Holder = Cpp::InstantiateTemplate(Decls[0], args);
+  Cpp::DeclRef Holder = VALUE_OF(Cpp::InstantiateTemplate(Decls[0], args));
   ASSERT_TRUE(Holder);
 
   // Any code handed to the interpreter adds a top-level decl (cling's wrapper
@@ -1460,7 +1567,8 @@ TYPED_TEST(CPPINTEROP_TEST_MODE,
     EXPECT_EQ(Cpp::GetEnumConstantValue(datamembers[i]), Expected[i].second);
     EXPECT_TRUE(Cpp::GetEnumConstantType(datamembers[i]));
     // Enumerators have no storage, hence no offset.
-    EXPECT_EQ(Cpp::GetVariableOffset(datamembers[i], Holder), 0);
+    EXPECT_TRUE(Cpp::GetVariableOffset(datamembers[i], Holder).reason() ==
+                Cpp::UsageError::InvalidArgument);
   }
 
   EXPECT_EQ(CountTopLevelDecls(), NumTopLevelDecls);

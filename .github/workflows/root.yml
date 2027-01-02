@@ -148,6 +148,26 @@ jobs:
       run: |
         rm -rf root
         git clone --depth=1 --branch master https://github.com/root-project/root.git
+        # A PR that changes an API ROOT uses carries the fix for ROOT as a
+        # patch in .github/root-patches/, applied here in name order. A
+        # patch ROOT master already has is skipped with a warning to
+        # delete it; any other patch that does not apply fails the job.
+        # They apply before the copy below replaces interpreter/CppInterOp,
+        # so a patch must not touch that directory.
+        shopt -s nullglob
+        for p in cppinterop/.github/root-patches/*.patch; do
+          f=${p#cppinterop/}
+          if git -C root apply --reverse --check "$PWD/$p" 2>/dev/null; then
+            echo "::warning file=$f::ROOT master already has $f; delete it"
+            continue
+          fi
+          echo "Applying $f"
+          git -C root apply "$PWD/$p" || {
+            echo "::error file=$f::$f does not apply to ROOT master"
+            exit 1
+          }
+        done
+        shopt -u nullglob
         # ROOT bundles a copy of CppInterOp under interpreter/CppInterOp.
         # Replace it with the PR's tree so the integration build exercises
         # this PR's headers, sources, and CMake glue.
@@ -167,6 +187,15 @@ jobs:
         # FIXME: Drop this once ROOT uses the name CppInterOp for the target.
         sed -i 's/clangCppInterOp/CppInterOp/g' root/interpreter/CMakeLists.txt \
           root/core/metacling/src/CMakeLists.txt
+        # FIXME: Drop this once ROOT stages the headers that CppInterOp.h
+        # includes for its errors: Error.h, Result.h and the generated Config.h.
+        sed -i -e 's|^\(  .*/CppInterOp/include/CppInterOp/\)Box.h$|&\n\1Error.h\n\1Result.h|' \
+          -e 's|^  ${cppinterop_gen_dir}/BuildInfo.inc$|&\n  ${cppinterop_gen_dir}/Config.h|' \
+          root/interpreter/CMakeLists.txt
+        # A sed whose pattern no longer matches changes nothing: fail here,
+        # not later on a missing header.
+        grep -q '/CppInterOp/Result.h$' root/interpreter/CMakeLists.txt
+        grep -q 'cppinterop_gen_dir}/Config.h$' root/interpreter/CMakeLists.txt
 
     - name: Configure ROOT
       shell: bash
@@ -196,6 +225,8 @@ jobs:
         # `TClingCallFunc.h`'s `#include "CppInterOp/CppInterOpDecl.inc"`
         # fails without help. Inject the path globally via `CMAKE_CXX_FLAGS`
         # until ROOT lands the companion etc/cppinterop staging change.
+        # The check mode of CppInterOp is set: ROOT may define NDEBUG where
+        # WITH_ASSERTS does not look, and a release build has no checks.
         CPPINTEROP_GEN_INC="$PWD/interpreter/CppInterOp/include"
         cmake -G Ninja \
               -DCMAKE_BUILD_TYPE=Release \
@@ -206,6 +237,7 @@ jobs:
               -Dtestsupport=ON \
               -Dbuiltin_gtest=OFF \
               -DCPPINTEROP_ENABLE_TESTING=ON \
+              -DCPPINTEROP_ABI_BREAKING_CHECKS=FORCE_OFF \
               -Dfail-on-missing=ON \
               -Dbuiltin_llvm=OFF \
               -Dbuiltin_clang=OFF \

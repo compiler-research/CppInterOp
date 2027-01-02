@@ -477,7 +477,7 @@ int main(int argc, char** argv) {
     // peak RSS) only if it recorded a region.
     if (bench_region_begin)
       bench_region_begin("startup");
-    Cpp::CreateInterpreter({"-std=c++17"});
+    (void)Cpp::CreateInterpreter({"-std=c++17"}).ok();
     if (bench_region_end)
       bench_region_end(1);
     return 0;

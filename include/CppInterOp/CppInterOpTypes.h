@@ -26,18 +26,6 @@
 #endif
 #endif
 
-// Visibility of friend redeclarations of API functions. MSVC treats a friend
-// declaration without the dllimport/dllexport attribute as a
-// different-linkage redeclaration, so it needs CPPINTEROP_API. Elsewhere the
-// visibility comes from the API declaration itself; leaving it off here lets
-// Dispatch.h define these functions with hidden visibility (Clang rejects a
-// visibility that differs from a previous declaration).
-#if defined _WIN32 || defined __CYGWIN__
-#define CPPINTEROP_FRIEND_API CPPINTEROP_API
-#else
-#define CPPINTEROP_FRIEND_API
-#endif
-
 // Cross-platform deprecation attribute. Older Clang versions (Cling)
 // mis-parse C++11 `[[deprecated]]` near the return type, so we use
 // the vendor-specific spelling on each compiler.
@@ -273,7 +261,9 @@ typedef struct CppInterOpStringArray {
 } CppInterOpStringArray;
 
 /// Holds information for instantiating a template.
-/// Standard-layout, C-compatible.
+/// Standard-layout, C-compatible. Frozen: DeductionError of
+/// CppInterOp/Error.h holds it by value, and its layout crosses libraries of
+/// other versions.
 typedef struct TemplateArgInfo {
   void* m_Type;
   const char* m_IntegralValue;
@@ -282,6 +272,10 @@ typedef struct TemplateArgInfo {
       : m_Type(type), m_IntegralValue(integral_value) {}
 #endif
 } TemplateArgInfo;
+#ifdef __cplusplus
+static_assert(sizeof(TemplateArgInfo) == 2 * sizeof(void*),
+              "TemplateArgInfo is frozen");
+#endif
 
 #ifdef __cplusplus
 namespace Cpp {
@@ -499,8 +493,8 @@ enum class ValueKind : std::uint8_t {
 /// function, constructor or destructor.
 class JitCall {
 public:
-  friend CPPINTEROP_FRIEND_API JitCall MakeFunctionCallable(InterpRef I,
-                                                            ConstFuncRef func);
+  // Makes them for MakeFunctionCallable, in the library.
+  friend struct JitCallBuilder;
   enum Kind : char {
     kUnknown = 0,
     kGenericCall,

@@ -331,7 +331,49 @@ set(CMAKE_INCLUDE_CURRENT_DIR ON)
 # via add_subdirectory() (e.g. ROOT) don't write CppInterOp artifacts into
 # top-level build/include
 set(CPPINTEROP_GEN_DIR ${CMAKE_CURRENT_BINARY_DIR}/include/CppInterOp)
+# What is generated for the docs and the tests, not installed.
+set(CPPINTEROP_BINARY_DIR ${CMAKE_CURRENT_BINARY_DIR})
 include_directories(${CMAKE_CURRENT_BINARY_DIR}/include)
+
+# ABI-breaking checks, as LLVM_ABI_BREAKING_CHECKS; today the check that a
+# Cpp::Result's error was looked at (see Result.h). WITH_ASSERTS turns them on
+# when CppInterOp compiles with assertions, that is, in two cases. One: neither
+# CMAKE_CXX_FLAGS nor the flags of CMAKE_BUILD_TYPE define NDEBUG (so on with a
+# multi-config generator and no CMAKE_BUILD_TYPE). Two: the compile options of
+# this directory undefine NDEBUG again (-UNDEBUG), as LLVM's HandleLLVMOptions
+# does with LLVM_ENABLE_ASSERTIONS, standalone and in-tree. NDEBUG that a
+# parent project adds otherwise is not seen, for which FORCE_OFF is.
+# The value is baked into the installed headers; a client of the other mode
+# does not link or load (with MSVC, less: see the top of Result.h).
+# [mode]
+set(CPPINTEROP_ABI_BREAKING_CHECKS WITH_ASSERTS CACHE STRING
+  "ABI-breaking checks: WITH_ASSERTS, FORCE_ON or FORCE_OFF")
+set_property(CACHE CPPINTEROP_ABI_BREAKING_CHECKS PROPERTY STRINGS
+  WITH_ASSERTS FORCE_ON FORCE_OFF)
+if(CPPINTEROP_ABI_BREAKING_CHECKS STREQUAL "WITH_ASSERTS")
+  string(TOUPPER "${CMAKE_BUILD_TYPE}" _cppinterop_build_type)
+  get_directory_property(_cppinterop_options COMPILE_OPTIONS)
+  if("${_cppinterop_options}" MATCHES "-UNDEBUG" OR NOT
+      "${CMAKE_CXX_FLAGS} ${CMAKE_CXX_FLAGS_${_cppinterop_build_type}}"
+      MATCHES "(^|[ \t])[-/]D *NDEBUG(=[^ \t]*)?([ \t]|$)")
+    set(CPPINTEROP_ENABLE_ABI_BREAKING_CHECKS 1)
+  else()
+    set(CPPINTEROP_ENABLE_ABI_BREAKING_CHECKS 0)
+  endif()
+elseif(CPPINTEROP_ABI_BREAKING_CHECKS STREQUAL "FORCE_ON")
+  set(CPPINTEROP_ENABLE_ABI_BREAKING_CHECKS 1)
+elseif(CPPINTEROP_ABI_BREAKING_CHECKS STREQUAL "FORCE_OFF")
+  set(CPPINTEROP_ENABLE_ABI_BREAKING_CHECKS 0)
+else()
+  message(FATAL_ERROR "CPPINTEROP_ABI_BREAKING_CHECKS is WITH_ASSERTS, "
+    "FORCE_ON or FORCE_OFF, not '${CPPINTEROP_ABI_BREAKING_CHECKS}'")
+endif()
+message(STATUS "CppInterOp ABI-breaking checks: "
+  "${CPPINTEROP_ENABLE_ABI_BREAKING_CHECKS} "
+  "(CPPINTEROP_ABI_BREAKING_CHECKS=${CPPINTEROP_ABI_BREAKING_CHECKS})")
+configure_file(${CMAKE_CURRENT_SOURCE_DIR}/include/CppInterOp/Config.h.cmake
+  ${CPPINTEROP_GEN_DIR}/Config.h)
+# [mode]
 
 # In rare cases we might want to have clang installed in a different place
 # than llvm and the header files should be found first (even though the
@@ -518,6 +560,7 @@ if(CPPINTEROP_INSTALL)
     COMPONENT cppinterop-headers
     FILES_MATCHING
     PATTERN "CMakeFiles" EXCLUDE
+    PATTERN "Config.h"
     PATTERN "*.inc"
     )
 

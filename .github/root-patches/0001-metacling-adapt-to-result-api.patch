@@ -1,0 +1,108 @@
+From 2e43f8de1972516245ddea9bde1b5337a9233545 Mon Sep 17 00:00:00 2001
+From: Vassil Vassilev <v.g.vassilev@gmail.com>
+Date: Fri, 1 Jan 2027 09:17:20 +0000
+Subject: [PATCH] [metacling] Adapt to CppInterOp's Result API.
+
+CppInterOp now returns Cpp::Result<T> or Cpp::Result<T, Cpp::Error> from
+the functions that can fail, instead of a null handle, zero or false.
+Construct gives a Result<ObjectRef, Error>, which has no data member;
+Destruct gives a Result<void, Error>, which does not convert to bool;
+GetSizeOfType gives a Result<size_t, Error>, which does not convert to
+size_t; and UseExternalInterpreter is now nodiscard. TClingCallFunc.cxx,
+TClingDataMemberInfo.cxx and TClingTypeInfo.cxx no longer compile, and
+TCling.cxx warns.
+
+Where Construct or Destruct fail, report the Error's message with
+::Error. ExecDefaultConstructor returned null silently before and now
+says why; ExecDestructor's "Called with no wrapper, not implemented!"
+becomes the actual reason. Where GetSizeOfType fails, return 0 as
+before, without a message: asking the size of an incomplete type is an
+ordinary query, and the old code printed nothing either.
+UseExternalInterpreter returned nothing before; its Result is ignored
+explicitly.
+
+This covers metacling only. ROOT also ships its own copy of cppjit in
+bindings/pyroot/cppjit, which calls the same API the old way (for
+example interop_wrapper.cxx:1061 returns Cpp::GetSizeOfType(klass) as a
+size_t) and needs the matching cppjit changes; a -Dminimal=ON build does
+not compile it.
+---
+ core/metacling/src/TCling.cxx               |  2 +-
+ core/metacling/src/TClingCallFunc.cxx       | 11 ++++++++---
+ core/metacling/src/TClingDataMemberInfo.cxx |  2 +-
+ core/metacling/src/TClingTypeInfo.cxx       |  2 +-
+ 4 files changed, 11 insertions(+), 6 deletions(-)
+
+diff --git a/core/metacling/src/TCling.cxx b/core/metacling/src/TCling.cxx
+index 4d808e63..44a510c5 100644
+--- a/core/metacling/src/TCling.cxx
++++ b/core/metacling/src/TCling.cxx
+@@ -1607,7 +1607,7 @@ TCling::TCling(const char *name, const char *title, const char* const argv[], vo
+    // Tell CppInterOp that the cling::Interpreter instance is managed externally by ROOT
+    // Sets the interpreter by passing the fInterpreter handle as soon as TCling is initialized
+    if (!IsFromRootCling())
+-      Cpp::UseExternalInterpreter(fInterpreter.get());
++      Cpp::UseExternalInterpreter(fInterpreter.get()).ignore();
+ 
+    // Don't check whether modules' files exist.
+    fInterpreter->getCI()->getPreprocessorOpts().DisablePCHOrModuleValidation =
+diff --git a/core/metacling/src/TClingCallFunc.cxx b/core/metacling/src/TClingCallFunc.cxx
+index 2a077cd6..18c49f93 100644
+--- a/core/metacling/src/TClingCallFunc.cxx
++++ b/core/metacling/src/TClingCallFunc.cxx
+@@ -1257,7 +1257,11 @@ void *TClingCallFunc::ExecDefaultConstructor(const TClingClassInfo *info,
+ 
+    if (Cpp::IsClass(D) || Cpp::IsConstructor(D)) {
+       R__LOCKGUARD_CLING(gInterpreterMutex);
+-      return Cpp::Construct(D, address, nary).data;
++      auto obj = Cpp::Construct(D, address, nary);
++      if (obj)
++         return obj->data;
++      ::Error("TClingCallFunc::ExecDefaultConstructor", "%s", obj.message().c_str());
++      return nullptr;
+    }
+ 
+    ::Error("TClingCallFunc::ExecDefaultConstructor", "ClassInfo missing a valid Scope/Constructor");
+@@ -1274,10 +1278,11 @@ void TClingCallFunc::ExecDestructor(const TClingClassInfo *info, void *address /
+ 
+    R__LOCKGUARD_CLING(gInterpreterMutex);
+ 
+-   if (Cpp::Destruct(address, const_cast<clang::Decl *>(info->GetDecl()), withFree, nary))
++   auto res = Cpp::Destruct(address, const_cast<clang::Decl *>(info->GetDecl()), withFree, nary);
++   if (res.ok())
+       return;
+ 
+-   ::Error("TClingCallFunc::ExecDestructor", "Called with no wrapper, not implemented!");
++   ::Error("TClingCallFunc::ExecDestructor", "%s", res.message().c_str());
+ }
+ 
+ TClingMethodInfo *
+diff --git a/core/metacling/src/TClingDataMemberInfo.cxx b/core/metacling/src/TClingDataMemberInfo.cxx
+index 92972c04..8fb87fba 100644
+--- a/core/metacling/src/TClingDataMemberInfo.cxx
++++ b/core/metacling/src/TClingDataMemberInfo.cxx
+@@ -562,7 +562,7 @@ int TClingDataMemberInfo::TypeSize() const
+       // Error, was not a data member, variable, or enumerator.
+       return -1;
+    }
+-   return Cpp::GetSizeOfType(vd->getType().getAsOpaquePtr());
++   return Cpp::GetSizeOfType(vd->getType().getAsOpaquePtr()).value_or(0);
+ }
+ 
+ const char *TClingDataMemberInfo::TypeName() const
+diff --git a/core/metacling/src/TClingTypeInfo.cxx b/core/metacling/src/TClingTypeInfo.cxx
+index 8a4b3639..64dd7fd9 100644
+--- a/core/metacling/src/TClingTypeInfo.cxx
++++ b/core/metacling/src/TClingTypeInfo.cxx
+@@ -237,7 +237,7 @@ int TClingTypeInfo::Size() const
+    if (!IsValid()) {
+       return 1;
+    }
+-   return Cpp::GetSizeOfType(QualTypePtr());
++   return Cpp::GetSizeOfType(QualTypePtr()).value_or(0);
+ }
+ 
+ ////////////////////////////////////////////////////////////////////////////////
+-- 
+2.56.1
+

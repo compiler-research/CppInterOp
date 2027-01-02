@@ -34,9 +34,14 @@ jobs:
           os: ubuntu-24.04
           cmake-args: -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=ON
           # The headers the sources include that the build makes: the
-          # tablegen'd API and the measured tests' view of it, and those of
-          # googletest.
+          # tablegen'd API and the measured tests' view of it, the
+          # unittests' error-kind checks, and those of googletest.
           build-targets: >-
-            CppInterOpTableGen CppInterOpBenchInc googletest
+            CppInterOpTableGen CppInterOpBenchInc CppInterOpErrorChecks
+            googletest
 
       - uses: compiler-research/ci-workflows/actions/clang-tidy-review@main
+        with:
+          # Objective-C, -include'd only into the ObjC header checks; as a
+          # C++ header it does not parse.
+          exclude: unittests/Result/ObjCNames.h

@@ -1,6 +1,7 @@
 #include "Utils.h"
 
 #include "CppInterOp/CppInterOp.h"
+#include "CppInterOp/CppInterOpTypes.h"
 
 #include "llvm/ADT/SmallString.h"
 #include "llvm/Support/FileSystem.h"
@@ -26,31 +27,33 @@ protected:
 #if defined(CPPINTEROP_USE_CLING) || defined(_WIN32)
     return; // FIXME: Enable for cling and Windows.
 #endif
-    auto I = Cpp::CreateInterpreter({}, {"--cuda"});
+    auto I = Cpp::CreateInterpreter({}, {"--cuda"}).value_or(nullptr);
     if (!I)
       return;
     // Launch from a host function in a later input: a top-level launch in the
     // defining input runs before the device binary is registered, and LLVM 22
     // rejects it in device compilation.
-    if (Cpp::Declare("__global__ void test_func() {}"
-                     "void test_launch() { test_func<<<1,1>>>(); }") != 0)
+    if (!Cpp::Declare("__global__ void test_func() {}"
+                      "void test_launch() { test_func<<<1,1>>>(); }")
+             .ok())
       return;
 
     HasSDK = true;
 
-    if (Cpp::Declare("test_launch(); cudaDeviceSynchronize();") != 0) {
-      Cpp::DeleteInterpreter(I);
+    if (!Cpp::Declare("test_launch(); cudaDeviceSynchronize();").ok()) {
+      EXPECT_TRUE(Cpp::DeleteInterpreter(I).ok());
       return;
     }
-    Cpp::Box v = Cpp::Evaluate("(int)cudaGetLastError()");
-    bool evalErr = v.getKind() == Cpp::Box::K_Unspecified;
-    int cudaErr = evalErr ? -1 : v.unbox<int>();
+    // A probe: an error skips the runtime tests, as no value does.
+    auto V = Cpp::Evaluate("(int)cudaGetLastError()");
+    bool evalErr = !V.ok() || V->getKind() == Cpp::Box::K_Unspecified;
+    int cudaErr = evalErr ? -1 : V->unbox<int>();
     if (evalErr || cudaErr != 0)
       GTEST_LOG_(WARNING) << "CUDA Kernel execution failed (cudaError="
                           << cudaErr << "). Runtime tests will be skipped.";
     else
       HasRuntime = true;
-    Cpp::DeleteInterpreter(I);
+    EXPECT_TRUE(Cpp::DeleteInterpreter(I).ok());
   }
 };
 
@@ -68,7 +71,7 @@ protected:
 
 TEST_F(CUDATest, Sanity) {
   SKIP_IF_NO_SDK;
-  EXPECT_TRUE(Cpp::CreateInterpreter({}, {"--cuda"}));
+  EXPECT_TRUE(Cpp::CreateInterpreter({}, {"--cuda"}).ok());
 }
 
 #ifndef CPPINTEROP_USE_CLING
@@ -105,26 +108,28 @@ TEST_F(CUDATest, DetectCudaInstallAndArch) {
   std::string pathArg = "--cuda-path=" + detectedPath;
   std::string archArg = "--offload-arch=" + arch;
   EXPECT_TRUE(
-      Cpp::CreateInterpreter({}, {"--cuda", pathArg.c_str(), archArg.c_str()}));
+      Cpp::CreateInterpreter({}, {"--cuda", pathArg.c_str(), archArg.c_str()})
+          .ok());
 }
 #endif
 
 TEST_F(CUDATest, CUDAH) {
   SKIP_IF_NO_SDK;
 
-  Cpp::CreateInterpreter({}, {"--cuda"});
-  EXPECT_EQ(0, Cpp::Declare("#include <cuda_runtime.h>"));
+  ASSERT_TRUE(Cpp::CreateInterpreter({}, {"--cuda"}).ok());
+  EXPECT_TRUE(Cpp::Declare("#include <cuda_runtime.h>").ok());
 }
 
 TEST_F(CUDATest, CUDARuntime) {
   SKIP_IF_NO_RUNTIME;
 
-  Cpp::CreateInterpreter({}, {"--cuda"});
-  EXPECT_EQ(0, Cpp::Declare(R"(
+  ASSERT_TRUE(Cpp::CreateInterpreter({}, {"--cuda"}).ok());
+  EXPECT_TRUE(Cpp::Declare(R"(
     int deviceCount = 0;
     cudaGetDeviceCount(&deviceCount);
-  )"));
-  Cpp::Box count = Cpp::Evaluate("deviceCount");
+  )")
+                  .ok());
+  Cpp::Box count = VALUE_OF(Cpp::Evaluate("deviceCount"));
   EXPECT_NE(count.getKind(), Cpp::Box::K_Unspecified);
   EXPECT_GT(count.unbox<int>(), 0);
 }
@@ -132,39 +137,40 @@ TEST_F(CUDATest, CUDARuntime) {
 TEST_F(CUDATest, Interpreter_GetLanguageCUDA) {
   SKIP_IF_NO_RUNTIME;
 
-  Cpp::CreateInterpreter({}, {"--cuda"});
+  ASSERT_TRUE(Cpp::CreateInterpreter({}, {"--cuda"}).ok());
   EXPECT_EQ(Cpp::GetLanguage(nullptr), Cpp::InterpreterLanguage::CUDA);
 }
 
 TEST_F(CUDATest, HasAttribute) {
   SKIP_IF_NO_SDK;
 
-  Cpp::CreateInterpreter({}, {"--cuda"});
-  EXPECT_EQ(0, Cpp::Declare(R"(
+  ASSERT_TRUE(Cpp::CreateInterpreter({}, {"--cuda"}).ok());
+  EXPECT_TRUE(Cpp::Declare(R"(
     __global__ void kernel(int* x) { *x = 1; }
     __device__ int device_fn(int x) { return x; }
     __host__ __device__ int both(int x) { return x; }
     void host_fn(int* x) { *x = 2; }
     __constant__ int c = 1;
-  )"));
+  )")
+                  .ok());
+  EXPECT_TRUE(Cpp::HasAttribute(VALUE_OF(Cpp::GetNamed("kernel")),
+                                Cpp::AttrKind::CUDAGlobal));
+  EXPECT_FALSE(Cpp::HasAttribute(VALUE_OF(Cpp::GetNamed("kernel")),
+                                 Cpp::AttrKind::CUDADevice));
+  EXPECT_TRUE(Cpp::HasAttribute(VALUE_OF(Cpp::GetNamed("device_fn")),
+                                Cpp::AttrKind::CUDADevice));
+  EXPECT_FALSE(Cpp::HasAttribute(VALUE_OF(Cpp::GetNamed("device_fn")),
+                                 Cpp::AttrKind::CUDAHost));
   EXPECT_TRUE(
-      Cpp::HasAttribute(Cpp::GetNamed("kernel"), Cpp::AttrKind::CUDAGlobal));
-  EXPECT_FALSE(
-      Cpp::HasAttribute(Cpp::GetNamed("kernel"), Cpp::AttrKind::CUDADevice));
-  EXPECT_TRUE(
-      Cpp::HasAttribute(Cpp::GetNamed("device_fn"), Cpp::AttrKind::CUDADevice));
-  EXPECT_FALSE(
-      Cpp::HasAttribute(Cpp::GetNamed("device_fn"), Cpp::AttrKind::CUDAHost));
-  EXPECT_TRUE(
-      Cpp::HasAttribute(Cpp::GetNamed("both"),
+      Cpp::HasAttribute(VALUE_OF(Cpp::GetNamed("both")),
                         Cpp::AttrKind::CUDAHost | Cpp::AttrKind::CUDADevice));
   EXPECT_FALSE(
-      Cpp::HasAttribute(Cpp::GetNamed("kernel"),
+      Cpp::HasAttribute(VALUE_OF(Cpp::GetNamed("kernel")),
                         Cpp::AttrKind::CUDAGlobal | Cpp::AttrKind::CUDADevice));
-  EXPECT_FALSE(
-      Cpp::HasAttribute(Cpp::GetNamed("host_fn"), Cpp::AttrKind::CUDAHost));
-  EXPECT_TRUE(
-      Cpp::HasAttribute(Cpp::GetNamed("c"), Cpp::AttrKind::CUDAConstant));
+  EXPECT_FALSE(Cpp::HasAttribute(VALUE_OF(Cpp::GetNamed("host_fn")),
+                                 Cpp::AttrKind::CUDAHost));
+  EXPECT_TRUE(Cpp::HasAttribute(VALUE_OF(Cpp::GetNamed("c")),
+                                Cpp::AttrKind::CUDAConstant));
 }
 
 TEST(CUDAHostOnlyTest, HasAttributeWithoutToolkit) {
@@ -173,52 +179,59 @@ TEST(CUDAHostOnlyTest, HasAttributeWithoutToolkit) {
 #endif
   // A host-only CUDA parse attaches the attributes without a toolkit.
   ASSERT_TRUE(Cpp::CreateInterpreter(
-      {"-xcuda", "--cuda-host-only", "-nocudainc", "-nocudalib"}));
-  ASSERT_EQ(0, Cpp::Declare(R"(
+                  {"-xcuda", "--cuda-host-only", "-nocudainc", "-nocudalib"})
+                  .ok());
+  ASSERT_TRUE(Cpp::Declare(R"(
     __attribute__((global)) void kernel(int* x);
     __attribute__((device)) int device_fn(int x);
     __attribute__((host)) __attribute__((device)) int both(int x);
     void host_fn(int* x);
     __attribute__((constant)) extern int c;
     __attribute__((shared)) int s;
-  )"));
+  )")
+                  .ok());
+  EXPECT_TRUE(Cpp::HasAttribute(VALUE_OF(Cpp::GetNamed("kernel")),
+                                Cpp::AttrKind::CUDAGlobal));
+  EXPECT_TRUE(Cpp::HasAttribute(VALUE_OF(Cpp::GetNamed("device_fn")),
+                                Cpp::AttrKind::CUDADevice));
+  EXPECT_FALSE(Cpp::HasAttribute(VALUE_OF(Cpp::GetNamed("kernel")),
+                                 Cpp::AttrKind::CUDADevice));
   EXPECT_TRUE(
-      Cpp::HasAttribute(Cpp::GetNamed("kernel"), Cpp::AttrKind::CUDAGlobal));
-  EXPECT_TRUE(
-      Cpp::HasAttribute(Cpp::GetNamed("device_fn"), Cpp::AttrKind::CUDADevice));
-  EXPECT_FALSE(
-      Cpp::HasAttribute(Cpp::GetNamed("kernel"), Cpp::AttrKind::CUDADevice));
-  EXPECT_TRUE(
-      Cpp::HasAttribute(Cpp::GetNamed("both"),
+      Cpp::HasAttribute(VALUE_OF(Cpp::GetNamed("both")),
                         Cpp::AttrKind::CUDAHost | Cpp::AttrKind::CUDADevice));
+  EXPECT_FALSE(Cpp::HasAttribute(VALUE_OF(Cpp::GetNamed("host_fn")),
+                                 Cpp::AttrKind::CUDAHost));
+  EXPECT_TRUE(Cpp::HasAttribute(VALUE_OF(Cpp::GetNamed("c")),
+                                Cpp::AttrKind::CUDAConstant));
+  EXPECT_FALSE(Cpp::HasAttribute(VALUE_OF(Cpp::GetNamed("kernel")),
+                                 Cpp::AttrKind::CUDAConstant));
+  EXPECT_TRUE(Cpp::HasAttribute(VALUE_OF(Cpp::GetNamed("s")),
+                                Cpp::AttrKind::CUDAShared));
+  EXPECT_FALSE(Cpp::HasAttribute(VALUE_OF(Cpp::GetNamed("kernel")),
+                                 Cpp::AttrKind::CUDAShared));
   EXPECT_FALSE(
-      Cpp::HasAttribute(Cpp::GetNamed("host_fn"), Cpp::AttrKind::CUDAHost));
-  EXPECT_TRUE(
-      Cpp::HasAttribute(Cpp::GetNamed("c"), Cpp::AttrKind::CUDAConstant));
-  EXPECT_FALSE(
-      Cpp::HasAttribute(Cpp::GetNamed("kernel"), Cpp::AttrKind::CUDAConstant));
-  EXPECT_TRUE(Cpp::HasAttribute(Cpp::GetNamed("s"), Cpp::AttrKind::CUDAShared));
-  EXPECT_FALSE(
-      Cpp::HasAttribute(Cpp::GetNamed("kernel"), Cpp::AttrKind::CUDAShared));
-  EXPECT_FALSE(
-      Cpp::HasAttribute(Cpp::GetNamed("kernel"),
+      Cpp::HasAttribute(VALUE_OF(Cpp::GetNamed("kernel")),
                         Cpp::AttrKind::CUDAGlobal | Cpp::AttrKind::CUDADevice));
-  EXPECT_FALSE(Cpp::HasAttribute(Cpp::GetNamed("kernel"), Cpp::AttrKind::None));
-  EXPECT_TRUE(Cpp::HasAttribute(Cpp::GetNamed("kernel"), Cpp::AttrKind::Any));
-  EXPECT_TRUE(Cpp::HasAttribute(Cpp::GetNamed("host_fn"), Cpp::AttrKind::None));
-  EXPECT_FALSE(Cpp::HasAttribute(Cpp::GetNamed("host_fn"), Cpp::AttrKind::Any));
+  EXPECT_FALSE(Cpp::HasAttribute(VALUE_OF(Cpp::GetNamed("kernel")),
+                                 Cpp::AttrKind::None));
+  EXPECT_TRUE(
+      Cpp::HasAttribute(VALUE_OF(Cpp::GetNamed("kernel")), Cpp::AttrKind::Any));
+  EXPECT_TRUE(Cpp::HasAttribute(VALUE_OF(Cpp::GetNamed("host_fn")),
+                                Cpp::AttrKind::None));
+  EXPECT_FALSE(Cpp::HasAttribute(VALUE_OF(Cpp::GetNamed("host_fn")),
+                                 Cpp::AttrKind::Any));
   EXPECT_FALSE(Cpp::HasAttribute(nullptr, Cpp::AttrKind::CUDAGlobal));
   // A bit no attribute stands for does not turn the answer false.
   // NOLINTNEXTLINE(clang-analyzer-optin.core.EnumCastOutOfRange)
   const auto unknown = static_cast<Cpp::AttrKind>(1 << 7);
-  EXPECT_TRUE(Cpp::HasAttribute(Cpp::GetNamed("kernel"),
+  EXPECT_TRUE(Cpp::HasAttribute(VALUE_OF(Cpp::GetNamed("kernel")),
                                 Cpp::AttrKind::CUDAGlobal | unknown));
 }
 
 TEST_F(CUDATest, AddIncludePathReachesDevice) {
   SKIP_IF_NO_SDK;
 
-  Cpp::CreateInterpreter({}, {"--cuda"});
+  ASSERT_TRUE(Cpp::CreateInterpreter({}, {"--cuda"}).ok());
 
   llvm::SmallString<128> Dir;
   ASSERT_FALSE(llvm::sys::fs::createUniqueDirectory("cuda-inc", Dir));
@@ -232,7 +245,7 @@ TEST_F(CUDATest, AddIncludePathReachesDevice) {
   }
 
   Cpp::AddIncludePath(Dir.c_str());
-  EXPECT_EQ(0, Cpp::Declare("#include \"device_inc.h\""));
+  EXPECT_TRUE(Cpp::Declare("#include \"device_inc.h\"").ok());
 
   EXPECT_FALSE(llvm::sys::fs::remove(Header));
   EXPECT_FALSE(llvm::sys::fs::remove(Dir));
@@ -241,33 +254,37 @@ TEST_F(CUDATest, AddIncludePathReachesDevice) {
 TEST_F(CUDATest, SimpleKernelExecution) {
   SKIP_IF_NO_RUNTIME;
 
-  Cpp::CreateInterpreter({}, {"--cuda"});
-  EXPECT_EQ(0, Cpp::Declare(R"(
+  ASSERT_TRUE(Cpp::CreateInterpreter({}, {"--cuda"}).ok());
+  EXPECT_TRUE(Cpp::Declare(R"(
     __global__ void addOne(int* x) { *x += 1; }
     void launchAddOne(int* x) { addOne<<<1,1>>>(x); }
-  )")) << "Failed to declare kernel";
+  )")
+                  .ok())
+      << "Failed to declare kernel";
 
-  EXPECT_EQ(0, Cpp::Declare(R"(
+  EXPECT_TRUE(Cpp::Declare(R"(
     int* d;
     cudaMallocManaged(&d, sizeof(int));
     *d = 41;
     launchAddOne(d);
     cudaDeviceSynchronize();
     int kernelErr = (int)cudaGetLastError();
-  )")) << "Failed to launch kernel";
+  )")
+                  .ok())
+      << "Failed to launch kernel";
 
-  Cpp::Box kernelErrV = Cpp::Evaluate("kernelErr");
+  Cpp::Box kernelErrV = VALUE_OF(Cpp::Evaluate("kernelErr"));
   EXPECT_NE(kernelErrV.getKind(), Cpp::Box::K_Unspecified);
   int cudaErr = kernelErrV.unbox<int>();
   EXPECT_EQ(cudaErr, 0) << "Simple kernel launch failed";
 
   if (cudaErr == 0) {
-    Cpp::Box result = Cpp::Evaluate("*d");
+    Cpp::Box result = VALUE_OF(Cpp::Evaluate("*d"));
     EXPECT_NE(result.getKind(), Cpp::Box::K_Unspecified);
     EXPECT_EQ(result.unbox<int>(), 42);
   }
 
-  Cpp::Declare("cudaFree(d);");
+  ASSERT_TRUE(Cpp::Declare("cudaFree(d);").ok());
 }
 
 // demonstrate incremental CUDA compilation with CUB BlockReduce
@@ -286,9 +303,9 @@ TEST_F(CUDATest, CUB_BlockReduceWithDeviceFunction) {
                  << arch;
 #endif
 
-  Cpp::CreateInterpreter({}, {"--cuda"});
+  VALUE_OF(Cpp::CreateInterpreter({}, {"--cuda"}));
 
-  EXPECT_EQ(0, Cpp::Declare(R"(
+  EXPECT_TRUE(Cpp::Declare(R"(
     #include <cub/block/block_reduce.cuh>
 
     constexpr int BLOCK_SIZE = 128;
@@ -311,9 +328,11 @@ TEST_F(CUDATest, CUB_BlockReduceWithDeviceFunction) {
                             int numBlocks) {
       sumOfSquaresKernel<<<numBlocks, BLOCK_SIZE>>>(input, output, N);
     }
-  )")) << "Failed to declare kernel";
+  )")
+                  .ok())
+      << "Failed to declare kernel";
 
-  EXPECT_EQ(0, Cpp::Declare(R"(
+  EXPECT_TRUE(Cpp::Declare(R"(
     const int N = 256;
     int* d_in;
     int* d_out;
@@ -325,15 +344,17 @@ TEST_F(CUDATest, CUB_BlockReduceWithDeviceFunction) {
     launchSumOfSquares(d_in, d_out, N, numBlocks);
     cudaError_t syncErr = cudaDeviceSynchronize();
     cudaError_t lastErr = cudaGetLastError();
-  )")) << "Failed to launch kernel";
+  )")
+                  .ok())
+      << "Failed to launch kernel";
 
-  EXPECT_EQ(Cpp::Evaluate("(int)syncErr").unbox<int>(), 0);
-  EXPECT_EQ(Cpp::Evaluate("(int)lastErr").unbox<int>(), 0);
+  EXPECT_EQ(VALUE_OF(Cpp::Evaluate("(int)syncErr")).unbox<int>(), 0);
+  EXPECT_EQ(VALUE_OF(Cpp::Evaluate("(int)lastErr")).unbox<int>(), 0);
 
   // read result directly from managed memory
-  Cpp::Box result = Cpp::Evaluate("*d_out");
+  Cpp::Box result = VALUE_OF(Cpp::Evaluate("*d_out"));
   EXPECT_NE(result.getKind(), Cpp::Box::K_Unspecified);
   EXPECT_EQ(result.unbox<int>(), 5625216);
 
-  Cpp::Declare("cudaFree(d_in); cudaFree(d_out);");
+  ASSERT_TRUE(Cpp::Declare("cudaFree(d_in); cudaFree(d_out);").ok());
 }

@@ -9,15 +9,15 @@
 using namespace TestUtils;
 
 TYPED_TEST(CPPINTEROP_TEST_MODE, CladTest_Sanity) {
-  Cpp::CreateInterpreter({"-std=c++17"}, {});
+  ASSERT_TRUE(Cpp::CreateInterpreter({"-std=c++17"}, {}).ok());
 
   std::string code = R"(
     #include "clad/Differentiator/Differentiator.h"
     static double pow2(double x) { return x * x; }
   )";
-  EXPECT_EQ(Cpp::Declare(code.c_str()), 0);
+  EXPECT_TRUE(Cpp::Declare(code.c_str()).ok());
 
-  EXPECT_EQ(Cpp::Evaluate("clad::differentiate(pow2, 0).execute(3)")
+  EXPECT_EQ(VALUE_OF(Cpp::Evaluate("clad::differentiate(pow2, 0).execute(3)"))
                 .unbox<double>(),
             6.);
 }

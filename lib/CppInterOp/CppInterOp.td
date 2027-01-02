@@ -14,30 +14,140 @@
 
 include "CppInterOpAPI.td"
 
+// --- Errors: the kinds of Cpp::Errors, in its order ---
+
+def LookupError : ErrorKind<1,
+    "No single entity has the name, or it is of another kind than asked for.",
+    [ErrorReasons<"Cpp::LookupError", [
+      ErrorReason<"NotFound", "nothing has the name",
+                  "ErrorTest.cpp:lookup">,
+      ErrorReason<"Ambiguous",
+                  "several entities have it, and none hides the others">,
+      ErrorReason<"WrongKind",
+                  "not what was asked for, such as a variable for a scope or "
+                  "a function for a field",
+                  "ErrorTest.cpp:lookup-kind">,
+      ErrorReason<"Overloaded",
+                  "several declarations, such as functions; ask for those by "
+                  "name instead",
+                  "ErrorTest.cpp:overloaded">]>],
+    "ErrorTest.cpp:load">;
+def UsageError : ErrorKind<2,
+    "The request makes no sense: the same arguments fail again.",
+    [ErrorReasons<"Cpp::UsageError", [
+      ErrorReason<"InvalidArgument",
+                  "such as a null handle, or a handle of another kind",
+                  "ErrorTest.cpp:usage">,
+      ErrorReason<"Unsupported",
+                  "not available with this build, backend or platform">,
+      ErrorReason<"Deleted", "a deleted function",
+                  "ErrorTest.cpp:construct">,
+      ErrorReason<"Incomplete",
+                  "a class, function or variable without a definition, or "
+                  "another incomplete type, such as void or an array of "
+                  "unknown bound",
+                  "ErrorTest.cpp:construct">,
+      ErrorReason<"Abstract", "a class with a pure virtual function",
+                  "ErrorTest.cpp:construct">]>]>;
+def CompileError : ErrorKind<3,
+    "The code does not compile; Diagnostics has what Clang reported.", [],
+    "ErrorTest.cpp:compile">;
+def SystemError : ErrorKind<4,
+    "Something outside of C++, such as a library that does not load. Every "
+    "function that returns a Result<T, Error> lists it.">;
+def OverloadError : ErrorKind<5,
+    "No best function for the call; Candidates tells why for each.",
+    [ErrorReasons<"Cpp::OverloadError::Reason", [
+      ErrorReason<"NoViable", "no candidate fits; Candidates has every one "
+                  "that overload resolution considered",
+                  "ErrorTest.cpp:no-viable">,
+      ErrorReason<"Ambiguous", "several candidates are equally good",
+                  "ErrorTest.cpp:ambiguous">,
+      ErrorReason<"Deleted", "the best candidate is deleted",
+                  "ErrorTest.cpp:deleted">]>,
+     ErrorReasons<"Cpp::OverloadError::Candidate::Reason", [
+      ErrorReason<"Other", "Clang has nothing more specific">,
+      ErrorReason<"Viable", "it fits; for Ambiguous and Deleted">,
+      ErrorReason<"TooFewArgs", "too few arguments for the call",
+                  "ErrorTest.cpp:number-of-arguments">,
+      ErrorReason<"TooManyArgs", "too many arguments for the call">,
+      ErrorReason<"NoConversion",
+                  "entry ArgIndex of arg_types does not convert From a type To "
+                  "that of the parameter",
+                  "ErrorTest.cpp:no-conversion">,
+      ErrorReason<"Deduction",
+                  "its template arguments do not fit; Deduced has a "
+                  "DeductionError">,
+      ErrorReason<"Constraint", "the constraints are not satisfied">], 0>]>;
+def DeductionError : ErrorKind<6,
+    "The arguments of a template cannot be deduced, or do not fit.",
+    [ErrorReasons<"Cpp::DeductionError::Reason", [
+      ErrorReason<"Other", "Clang has nothing more specific">,
+      ErrorReason<"Incomplete",
+                  "nothing determines ParamName; give the arguments up to it",
+                  "ErrorTest.cpp:incomplete">,
+      ErrorReason<"Conflicting",
+                  "ParamName was deduced as First and as Second",
+                  "ErrorTest.cpp:conflicting">,
+      ErrorReason<"Mismatch",
+                  "the parameter expects First, the argument has Second",
+                  "ErrorTest.cpp:mismatch">,
+      ErrorReason<"InvalidExplicitArg",
+                  "an explicitly given template argument does not fit its "
+                  "parameter",
+                  "ErrorTest.cpp:invalid-explicit-arg">,
+      ErrorReason<"Substitution",
+                  "the declaration is ill-formed with Deduced; Detail is what "
+                  "Clang says",
+                  "ErrorTest.cpp:substitution">,
+      ErrorReason<"Constraint",
+                  "Deduced does not satisfy a requires clause or a concept",
+                  "ErrorTest.cpp:constraint">]>],
+    "ErrorTest.cpp:deduction">;
+def InstantiationError : ErrorKind<7,
+    "The template does not compile with its arguments; the specialization "
+    "becomes invalid, and later calls for it fail too (with cling, which "
+    "undoes the input that failed, later calls instantiate and report "
+    "again). Specialization is null when the arguments do not fit the "
+    "template, as Diagnostics say.", [],
+    "ErrorTest.cpp:instantiation">;
+def LinkError : ErrorKind<8,
+    "The code compiles, but the JIT cannot link it. A symbol that code which "
+    "runs does not find is a SystemError instead with cling, and in an "
+    "interpreter that CppInterOp did not create, whose JIT session keeps its "
+    "own reporter; so is every link failure on Emscripten. Out of process, "
+    "the JIT may report a missing symbol after the call returned: it is "
+    "part of the LinkError of another call that fails meanwhile because a "
+    "symbol is missing, or is printed.",
+    [ErrorReasons<"Cpp::LinkError::Reason", [
+      ErrorReason<"Undefined", "a symbol is missing", "ErrorTest.cpp:link">,
+      ErrorReason<"Duplicate", "a symbol is defined twice">]>]>;
+
 // --- Interpreter management ---
 
 def CreateInterpreter : CppInterOpAPI {
   let Doc = [{Creates an owned instance of the interpreter we need for the various interop
 services and pushes it onto a stack.
 \param[in] Args - the list of arguments for interpreter constructor.
+\param[in] GpuArgs - the arguments for CUDA; the first must be --cuda.
 \param[in] CPPINTEROP_EXTRA_INTERPRETER_ARGS - an env variable, if defined,
           adds additional arguments to the interpreter.
-\returns nullptr on failure.}];
+Clang prints the diagnostics of bad arguments.}];
+  let Errors = [
+    Returns<UsageError, "InvalidArgument if GpuArgs do not start with --cuda">,
+    Returns<SystemError, "with what went wrong">];
 
-  let ReturnType = "InterpRef";
+  let ReturnType = "Result<InterpRef, Error>";
+  let NoCWrapper = true;
   let Args = [
     Arg<"const std::vector<const char*>&", "Args", "{}">,
     Arg<"const std::vector<const char*>&", "GpuArgs", "{}">
   ];
   let Class = Generation;
-  let ErrorCase = false;
 }
 
 def GetInterpreter : CppInterOpAPI {
-  let Doc = [{Checks which Interpreter backend was CppInterOp library built with (Cling,
-Clang-REPL, etcetera). In practice, the selected interpreter should not
-matter, since the library will function in the same way.
-\returns the current interpreter instance, if any.}];
+  let Doc = [{\returns the current interpreter instance, if any.}];
 
   let ReturnType = "InterpRef";
   let Class = Reflection;
@@ -47,28 +157,51 @@ matter, since the library will function in the same way.
 def DeleteInterpreter : CppInterOpAPI {
   let Doc = [{Deletes an instance of an interpreter.
 \param[in] I - the interpreter to be deleted, if nullptr, deletes the last.
-Also accepts the interpreter given to UseExternalInterpreter.
-\returns false on failure or if \c I is not tracked in the stack.}];
-
-  let ReturnType = "bool";
+Also accepts the interpreter given to UseExternalInterpreter. No thread may
+delete \c I while a call of another thread into it, of any function, has not
+returned.}];
+  let Errors = [
+    Returns<UsageError, "InvalidArgument if there is no interpreter, I is not "
+                        "tracked in the stack, or while a call on I that "
+                        "compiles, instantiates, links or runs code, such as "
+                        "Declare, Process, InstantiateTemplate or "
+                        "GetFunctionAddress, has not returned, of any thread, "
+                        "as when code that I runs calls it">];
+  let ReturnType = "Result<void>";
+  let NoCWrapper = true;
   let Args = [Arg<"InterpRef", "I", "nullptr">];
   let Class = Generation;
 }
 
 def Process : CppInterOpAPI {
-  let Doc = [{Declares and executes a code snippet in \c code.
-\returns 0 on success}];
+  let Doc = [{Declares and executes a code snippet in \c code. An error is not
+printed; warnings are.}];
+  let Errors = [
+    Returns<CompileError, "of the code">,
+    Returns<LinkError, "of running it">,
+    Returns<SystemError, "for a failure that Clang does not describe">,
+    Returns<UsageError, "InvalidArgument for a null code">];
 
-  let ReturnType = "int";
+  let ReturnType = "Result<void, Error>";
+  let NoCWrapper = true;
   let Args = [Arg<"const char*", "code">];
   let Class = Generation;
 }
 
 def Declare : CppInterOpAPI {
-  let Doc = [{Only Declares a code snippet in \c code and does not execute it.
-\returns 0 on success}];
+  let Doc = [{Declares a code snippet in \c code. With cling, statements are not
+run; clang-repl runs the code as Process does.
+An error is not printed. Warnings are, unless \c silent is set. With
+\c silent the diagnostics are suppressed, not captured: a CompileError has
+none, and a failed input is not rolled back.}];
+  let Errors = [
+    Returns<CompileError, "of the code">,
+    Returns<LinkError, "of linking it">,
+    Returns<SystemError, "for a failure that Clang does not describe">,
+    Returns<UsageError, "InvalidArgument for a null code">];
 
-  let ReturnType = "int";
+  let ReturnType = "Result<void, Error>";
+  let NoCWrapper = true;
   let Args = [
     Arg<"const char*", "code">,
     Arg<"bool", "silent", "false">
@@ -79,36 +212,43 @@ def Declare : CppInterOpAPI {
 def Evaluate : CppInterOpAPI {
   let Doc = [{Declares, executes and returns the execution result as a typed
 \c Cpp::Box carrying the Kind tag and the source QualType (when available).
-\c getKind() returns \c K_Unspecified on parse error or
-no-value-after-success.
+\c getKind() returns \c K_Unspecified if the input has no value.
 \param[in] code - the snippet to declare and execute.
-\returns a \c Cpp::Box. Use \c unbox<T>() to extract a fundamental
-         (assert-checked: \c T must match the runtime Kind) or
+\returns a \c Cpp::Box. An error is not printed. Use \c unbox<T>() to extract a
+         fundamental (assert-checked: \c T must match the runtime Kind) or
          \c getObjectPtr() for object payloads. For unknown-Kind extraction
          dispatch on \c getKind() / \c KindOf<T>() first, or use \c visit().}];
-  // Box has non-trivial copy/dtor and cannot cross the C ABI; suppress
-  // the auto-generated C wrapper.
+  let Errors = [
+    Returns<CompileError, "of the code">,
+    Returns<LinkError, "of running it">,
+    Returns<SystemError, "for a failure that Clang does not describe">,
+    Returns<UsageError, "InvalidArgument for a null code">];
+  // A Result, and Box has non-trivial copy/dtor and cannot cross the C ABI;
+  // no generated C wrapper.
   let NoCWrapper = true;
-  let ReturnType = "Box";
+  let ReturnType = "Result<Box, Error>";
   let Args = [
     Arg<"const char*", "code">
   ];
   let Class = Generation;
 }
 
-// NOTE: The legacy C-ABI overload `intptr_t Evaluate(const char*, bool*)`
-// and its matching C wrapper `cppinterop_Evaluate` live hand-written in
-// CXCppInterOp.cpp / CppInterOp.h (look for "C-ABI"). They are not
-// declared here because tablegen does not need to know about them.
+// NOTE: cppinterop_Evaluate, which returns an integer for C, lives
+// hand-written in CXCppInterOp.cpp: a Box cannot cross the C boundary.
 
 // --- Scope / type queries ---
 
 def GetScope : CppInterOpAPI {
-  let Doc = [{Gets the namespace or class (by stripping typedefs) for the name
-passed as a parameter, and if the parent is not passed,
-then global scope will be assumed.}];
+  let Doc = [{Gets the namespace, class, class template, or typedef or alias
+named \c name, in the global scope if \c parent is not passed; an empty name
+is the global scope, whatever \c parent is.}];
+  let Errors = [
+    Returns<LookupError, "as GetNamed; WrongKind if the name is not that of "
+                         "one of these">,
+    Returns<UsageError, "as GetNamed">];
 
-  let ReturnType = "DeclRef";
+  let ReturnType = "Result<DeclRef>";
+  let NoCWrapper = true;
   let Args = [
     Arg<"const std::string&", "name">,
     Arg<"ConstDeclRef", "parent", "nullptr">
@@ -119,8 +259,17 @@ then global scope will be assumed.}];
 def GetNamed : CppInterOpAPI {
   let Doc = [{This function performs a lookup within the specified parent,
 a specific named entity (functions, enums, etcetera).}];
+  let Errors = [
+    Returns<LookupError, "NotFound; Overloaded for a set of functions, and "
+                         "for any name with several declarations at global "
+                         "scope or in a scope that is neither a class nor a "
+                         "namespace; Ambiguous within a class or namespace">,
+    Returns<UsageError, "InvalidArgument if parent is not a scope, or a class "
+                        "whose definition is invalid; Incomplete for a class "
+                        "without a definition">];
 
-  let ReturnType = "DeclRef";
+  let ReturnType = "Result<DeclRef>";
+  let NoCWrapper = true;
   let Args = [
     Arg<"const std::string&", "name">,
     Arg<"ConstDeclRef", "parent", "nullptr">
@@ -134,7 +283,7 @@ def IsVisibleName : CppInterOpAPI {
 overload sets and declarations made visible by using-directives. A class
 \c parent is completed first, which instantiates a class template
 specialization; nothing is visible from a class or an enumeration without
-a definition.}];
+a valid definition, nor from a \c parent that is not a scope.}];
 
   let ReturnType = "bool";
   let Args = [
@@ -172,9 +321,18 @@ def GetType : CppInterOpAPI {
   let Doc = [{Used to either get the built-in type of the provided string, or
 use the name to lookup the actual type. When `parent` is non-null, scoped
 lookup honours using-directives and type aliases declared inside it; passing
-`nullptr` (the default) limits lookup to TU scope.}];
+`nullptr` (the default) limits lookup to TU scope.
+\returns the type; for a variable, function, field or enumerator, its type;
+for a typedef, the type it names.}];
+  let Errors = [
+    Returns<LookupError, "as GetNamed; WrongKind if the name has no type, "
+                         "such as that of a namespace">,
+    Returns<UsageError, "InvalidArgument if parent is not a scope; otherwise "
+                        "as GetNamed, unless name is that of a built-in "
+                        "type">];
 
-  let ReturnType = "TypeRef";
+  let ReturnType = "Result<TypeRef>";
+  let NoCWrapper = true;
   let Args = [Arg<"const std::string&", "name">,
               Arg<"ConstDeclRef", "parent", "nullptr">];
   let Class = Lookup;
@@ -198,7 +356,16 @@ def GetScopeFromType : CppInterOpAPI {
 }
 
 def SizeOf : CppInterOpAPI {
-  let ReturnType = "size_t";
+  let Doc = [{Gets the size in bytes of the class \c DRef.}];
+  let Errors = [
+    Returns<UsageError, "Incomplete if it has no definition; InvalidArgument "
+                        "if DRef is not a class, or one that depends on "
+                        "template parameters, or its definition is invalid">,
+    Returns<InstantiationError, "if it is a specialization, or a member "
+                                "class of one, that does not compile">,
+    Returns<SystemError, "for a failure that has no kind of its own">];
+  let ReturnType = "Result<size_t, Error>";
+  let NoCWrapper = true;
   let Args = [Arg<"ConstDeclRef", "DRef">];
   let Class = ASTMutation;
 }
@@ -206,18 +373,38 @@ def SizeOf : CppInterOpAPI {
 // --- Functions with overloads ---
 
 def GetFunctionAddress_str : CppInterOpAPI {
-  let Doc = "\\returns the address of the function given its potentially mangled name.";
+  let Doc = [{\returns the address of the symbol, such as a function, given its
+potentially mangled name.}];
+  let Errors = [
+    Returns<LookupError, "NotFound if no symbol has the name (a SystemError "
+                         "on Emscripten)">,
+    Returns<LinkError, "if the symbol does not materialize">,
+    Returns<UsageError, "InvalidArgument for a null name">,
+    Returns<SystemError, "for a failure that the JIT does not describe">];
   let CppName = "GetFunctionAddress";
-  let ReturnType = "void*";
+  let ReturnType = "Result<void*, Error>";
+  let NoCWrapper = true;
   let Args = [Arg<"const char*", "mangled_name">];
   let Hot = true;
   let Class = Generation;
 }
 
 def GetFunctionAddress_fn : CppInterOpAPI {
-  let Doc = "\\returns the address of the function given its function declaration.";
+  let Doc = [{\returns the address of the function given its function declaration.
+A template instantiation whose symbol the JIT already resolves, such as from a
+library, is not instantiated: its address is that symbol's.}];
+  let Errors = [
+    Returns<LinkError, "if the code of the function is not there, or does "
+                       "not materialize">,
+    Returns<UsageError, "InvalidArgument if method is not a function or is a "
+                        "constructor or a destructor, which have no one "
+                        "address; Deleted for a deleted function">,
+    Returns<InstantiationError, "of a body that does not instantiate">,
+    Returns<CompileError, "if the code of the function does not compile">,
+    Returns<SystemError, "for a failure that the JIT does not describe">];
   let CppName = "GetFunctionAddress";
-  let ReturnType = "void*";
+  let ReturnType = "Result<void*, Error>";
+  let NoCWrapper = true;
   let Args = [Arg<"FuncRef", "method">];
   let Hot = true;
   let Class = Generation;
@@ -228,14 +415,34 @@ def GetFunctionAddress_fn : CppInterOpAPI {
 def Construct : CppInterOpAPI {
   let Doc = [{Creates one or more objects of class \c scope by calling its default
 constructor.
-\param[in] scope Class to construct, or DRef to Constructor
+\param[in] DRef Class to construct, or its constructor
 \param[in] arena If set, this API uses placement new to construct at this
 address.
-\param[in] is used to indicate the number of objects to construct.
+\param[in] count The number of objects to construct.
 \returns a pointer to the constructed object, which is arena if placement
 new is used.}];
+  let Errors = [
+    Returns<UsageError, "InvalidArgument if DRef is null, or neither a "
+                        "class nor a constructor; Incomplete for a class "
+                        "without a definition; Abstract for an abstract one; "
+                        "InvalidArgument for one without a default "
+                        "constructor, a count of 0, a "
+                        "constructor that needs arguments, an inherited one "
+                        "that takes no argument, which would be a default "
+                        "constructor that a using-declaration does not make, "
+                        "or a count above 1 "
+                        "with a constructor that is not a default "
+                        "constructor or that a using-declaration inherits; "
+                        "as GetDefaultConstructor and MakeFunctionCallable">,
+    Returns<InstantiationError, "as GetDefaultConstructor and "
+                                "MakeFunctionCallable">,
+    Returns<CompileError, "as MakeFunctionCallable">,
+    Returns<LinkError, "as MakeFunctionCallable">,
+    Returns<SystemError, "as MakeFunctionCallable, and when the constructor "
+                         "makes no object">];
 
-  let ReturnType = "ObjectRef";
+  let ReturnType = "Result<ObjectRef, Error>";
+  let NoCWrapper = true;
   let Args = [
     Arg<"DeclRef", "DRef">,
     Arg<"void*", "arena", "nullptr">,
@@ -248,14 +455,23 @@ def Destruct : CppInterOpAPI {
   let Doc = [{Destroys one or more objects of a class
 \param[in] This this pointer of the object to destruct. Can also be the
 starting address of an array of objects
-\param[in] scope Class to destruct
+\param[in] DRef Class to destruct
 \param[in] withFree if true, we call operator delete/free, else just the
 destructor
 \param[in] count indicate the number of objects to destruct, if \c This
-points to an array of objects
-\returns true if wrapper generation and invocation succeeded.}];
-
-  let ReturnType = "bool";
+points to an array of objects}];
+  let Errors = [
+    Returns<UsageError, "InvalidArgument if This is null or DRef is not a "
+                        "class; Incomplete if the class has no definition; "
+                        "Deleted if its destructor is deleted">,
+    Returns<InstantiationError, "of a class template specialization that does "
+                                "not instantiate, or of a destructor whose body "
+                                "does not">,
+    Returns<CompileError, "of the wrapper that calls the destructor">,
+    Returns<LinkError, "that kept the destructor from being linked">,
+    Returns<SystemError, "for a failure that the compiler does not describe">];
+  let ReturnType = "Result<void, Error>";
+  let NoCWrapper = true;
   let Args = [
     Arg<"ObjectRef", "This">,
     Arg<"DeclRef", "DRef">,
@@ -289,33 +505,40 @@ GetResourceDir() function.}];
 
 def LoadLibrary : CppInterOpAPI {
   let Doc = [{Finds \c lib_stem considering the list of search paths and loads it by
-calling dlopen.
-\param[out] error - if non-null, receives the reason a load failed (the
-           dlerror() text, or a not-found note when lookup fails). When it
-           is set the reason is not also written to stderr. The Cling
-           backend only reports a generic note.
-\returns true on success.}];
+calling dlopen.}];
+  let Errors = [
+    Returns<UsageError, "InvalidArgument for a null or empty lib_stem">,
+    Returns<LookupError, "NotFound if lookup does not find the library, not "
+            "on Emscripten">,
+    Returns<SystemError, "with the dlerror() text if it does not load, also "
+            "if it is not there on Emscripten; with cling a generic message, "
+            "and cling prints its own">];
 
-  // std::string* cannot cross the C ABI; CXCppInterOp.cpp keeps the
-  // two-argument cppinterop_LoadLibrary wrapper by hand.
+  // The C wrapper returns true on success; CXCppInterOp.cpp keeps it by hand.
   let NoCWrapper = true;
-  let ReturnType = "bool";
+  let ReturnType = "Result<void, Error>";
   let Args = [
     Arg<"const char*", "lib_stem">,
-    Arg<"bool", "lookup", "true">,
-    Arg<"std::string*", "error", "nullptr">
+    Arg<"bool", "lookup", "true">
   ];
   let Class = Generation;
 }
 
 def ObjToString : CppInterOpAPI {
-  let Doc = "Tries to load provided objects in a string format (prettyprint).";
-
-  let ReturnType = "std::string";
-  let Args = [
-    Arg<"const char*", "TyRef">,
-    Arg<"void*", "obj">
-  ];
+  let Doc = [{Prints \c V as the interpreter would show it. A view of an object
+that is not owned is \c Box::AdoptObject(obj, nullptr, type).
+\returns the text.}];
+  let Errors = [
+    Returns<UsageError, "InvalidArgument if V holds no value, has no type, "
+                        "or holds an object that is neither a value of "
+                        "Evaluate nor a view, and with cling if it holds a "
+                        "fundamental whose type is not a built-in or "
+                        "enumeration type of its size, or a view of a null "
+                        "address; Unsupported with clang-repl, which has no "
+                        "printer for it yet">];
+  let ReturnType = "Result<std::string>";
+  let NoCWrapper = true;
+  let Args = [Arg<"const Box&", "V">];
   let Class = Generation;
 }
 
@@ -509,8 +732,9 @@ def GetComplexType : CppInterOpAPI {
 }
 
 def GetUnderlyingScope : CppInterOpAPI {
-  let Doc = [{Strips the typedef and returns the underlying class, and if the
-underlying decl is not a class it returns the input unchanged.}];
+  let Doc = [{\returns the canonical declaration of what \c DRef names: through
+a typedef, the class or enum it names; through a using-declaration, its
+target; else \c DRef itself; null for null.}];
 
   let ReturnType = "DeclRef";
   let Args = [
@@ -520,8 +744,10 @@ underlying decl is not a class it returns the input unchanged.}];
 }
 
 def GetTemplatedDecl : CppInterOpAPI {
-  let Doc = [{Returns the templated (pattern) declaration of the
-template the given declaration belongs to.}];
+  let Doc = [{Returns the templated (pattern) declaration of a class or
+function template, or of the class template that a specialization
+specializes (canonical); any other declaration, such as a variable or alias
+template, comes back unchanged.}];
 
   let ReturnType = "DeclRef";
   let Args = [
@@ -529,6 +755,16 @@ template the given declaration belongs to.}];
   ];
   let Class = Reflection;
 }
+
+defvar InstantiateTemplateErrors = [
+  Returns<UsageError, "InvalidArgument if tmpl is not a template or is an "
+          "alias template that does not name a class, or an argument has no "
+          "type, or a value that is not an optionally negative decimal "
+          "integer that its type, integral or an enumeration, holds, or "
+          "template_args is null with a non-zero template_args_size">,
+  Returns<DeductionError, "of a function template whose arguments do not fit">,
+  Returns<InstantiationError, "of a template that does not compile with them">,
+  Returns<SystemError, "for a failure that has no kind of its own">];
 
 def InstantiateTemplate : CppInterOpAPI {
   let Doc = [{Builds a template instantiation for a given templated declaration.
@@ -542,9 +778,16 @@ variable templates
           passed as \c template_args
 \param[in] instantiate_body - also instantiate/define the body
 
-\returns Instantiated templated class/function/variable pointer}];
+\returns the instantiated class, function or variable.
 
-  let ReturnType = "DeclRef";
+A specialization that fails to instantiate becomes invalid: with clang-repl,
+later calls for it return the first InstantiationError again, with its
+diagnostics; with cling, which undoes the input that failed, later calls
+instantiate and report again. A class
+template without a definition gives an incomplete class, not an error.}];
+  let Errors = InstantiateTemplateErrors;
+  let ReturnType = "Result<DeclRef, Error>";
+  let NoCWrapper = true;
   let Args = [
     Arg<"DeclRef", "tmpl">,
     Arg<"const TemplateArgInfo*", "template_args">,
@@ -560,9 +803,10 @@ def InstantiateTemplateVec : CppInterOpAPI {
 template argument list by const reference. Equivalent to calling the
 pointer+size overload with \c template_args.data() and
 \c template_args.size().}];
-
+  let Errors = InstantiateTemplateErrors;
   let CppName = "InstantiateTemplate";
-  let ReturnType = "DeclRef";
+  let ReturnType = "Result<DeclRef, Error>";
+  let NoCWrapper = true;
   let Args = [
     Arg<"DeclRef", "tmpl">,
     Arg<"const std::vector<TemplateArgInfo>&", "template_args">,
@@ -613,9 +857,11 @@ which means that the class contains or inherits a virtual function}];
 }
 
 def Demangle : CppInterOpAPI {
-  let Doc = "\\returns the demangled representation of the given mangled_name";
-
-  let ReturnType = "std::string";
+  let Doc = [{\returns the demangled representation of \c mangled_name.}];
+  let Errors = [
+    Returns<UsageError, "InvalidArgument if it is not a mangled name">];
+  let ReturnType = "Result<std::string>";
+  let NoCWrapper = true;
   let Args = [
     Arg<"const std::string&", "mangled_name">
   ];
@@ -623,10 +869,20 @@ def Demangle : CppInterOpAPI {
 }
 
 def GetSizeOfType : CppInterOpAPI {
-  let Doc = [{Gets the size of the "type" that is passed in to this function.
-\returns 0 for an incomplete class or an array of one.}];
+  let Doc = [{\returns the size in bytes of the type.}];
+  let Errors = [
+    Returns<UsageError, "InvalidArgument for a null type, a function type, an "
+                        "array of variable length, or one that depends on "
+                        "template parameters, is not deduced, or is the "
+                        "placeholder type of an expression, such as of an "
+                        "overload set; Incomplete for void or an array of "
+                        "unknown bound; for a class or an array of one, as "
+                        "SizeOf">,
+    Returns<InstantiationError, "for a class or an array of one, as SizeOf">,
+    Returns<SystemError, "for a failure that has no kind of its own">];
 
-  let ReturnType = "size_t";
+  let ReturnType = "Result<size_t, Error>";
+  let NoCWrapper = true;
   let Args = [
     Arg<"ConstTypeRef", "TyRef">
   ];
@@ -644,8 +900,10 @@ def IsBuiltin : CppInterOpAPI {
 }
 
 def IsComplete : CppInterOpAPI {
-  let Doc = [{Checks if the class definition is present, or not. Performs a
-template instantiation if necessary.}];
+  let Doc = [{Checks if the class definition is present, or not. A class template
+specialization, or a member class of one, is instantiated if necessary; one
+that does not instantiate is not complete, nor is a class whose definition is
+invalid.}];
 
   let ReturnType = "bool";
   let Args = [
@@ -660,11 +918,18 @@ forcing it into the AST if only a declaration is currently loaded. Dispatches
 on the entity kind using its getDefinition() accessor: a tag (class/struct/
 union/enum) is completed through Sema, which drives on-demand header parsing
 and template instantiation; a function has its body instantiated; a variable
-resolves to its defining declaration. Returns null when the entity has no
-definition available (e.g. a forward declaration whose header is absent) or
-has no definition concept.}];
-
-  let ReturnType = "DeclRef";
+resolves to its defining declaration.}];
+  let Errors = [
+    Returns<UsageError, "Incomplete when the entity has none available, such "
+                        "as a forward declaration whose header is absent; "
+                        "InvalidArgument for a null DRef, an entity without a "
+                        "definition concept, or an invalid definition">,
+    Returns<InstantiationError, "for a specialization, or a member class of "
+                                "one, that does not compile">,
+    Returns<CompileError, "of the definition of a class that Clang completes">,
+    Returns<SystemError, "for a failure that has no kind of its own">];
+  let ReturnType = "Result<DeclRef, Error>";
+  let NoCWrapper = true;
   let Args = [
     Arg<"DeclRef", "DRef">
   ];
@@ -673,11 +938,15 @@ has no definition concept.}];
 
 def Allocate : CppInterOpAPI {
   let Doc = [{Allocates memory required by an object of a given class
-\param[in] scope Given class for which to allocate memory for
-\param[in] count is used to indicate the number of objects to allocate for.
-\returns nullptr if \c count times the size of the class overflows size_t.}];
-
-  let ReturnType = "ObjectRef";
+\param[in] DRef Given class for which to allocate memory for
+\param[in] count The number of objects to allocate for.}];
+  let Errors = [
+    Returns<UsageError, "as SizeOf; InvalidArgument if count times the size "
+                        "of the class overflows size_t">,
+    Returns<InstantiationError, "as SizeOf">,
+    Returns<SystemError, "for a failure that has no kind of its own">];
+  let ReturnType = "Result<ObjectRef, Error>";
+  let NoCWrapper = true;
   let Args = [
     Arg<"DeclRef", "DRef">,
     Arg<"size_t", "count", "1UL">
@@ -734,10 +1003,9 @@ each enum constant that is defined).}];
 }
 
 def IsAggregate : CppInterOpAPI {
-  let Doc = [{Checks if the given class represents an aggregate type).
-\returns true if \c scope is an array or a C++ tag (as per C++
-[dcl.init.aggr]) \returns true if the scope supports aggregate
-initialization; false for a class that is only declared.}];
+  let Doc = [{\returns true if \c DRef is an aggregate class
+([dcl.init.aggr]), or a variable or field of array type; false for a class
+that is only declared.}];
 
   let ReturnType = "bool";
   let Args = [
@@ -787,9 +1055,20 @@ the name, it also gets the template arguments.}];
 }
 
 def GetDestructor : CppInterOpAPI {
-  let Doc = "\\returns the class destructor, if any.";
-
-  let ReturnType = "FuncRef";
+  let Doc = [{\returns the class destructor, also a deleted one (see
+IsFunctionDeleted), null for the pattern of a class template that declares
+none.}];
+  let Errors = [
+    Returns<UsageError, "Incomplete for a class without a definition; "
+                        "InvalidArgument if DRef is not a class or its "
+                        "definition is invalid">,
+    Returns<InstantiationError, "of a class template specialization that does "
+                                "not instantiate">,
+    Returns<CompileError, "of what Clang reports while it declares an implicit "
+                          "one">,
+    Returns<SystemError, "for a failure that has no kind of its own">];
+  let ReturnType = "Result<FuncRef, Error>";
+  let NoCWrapper = true;
   let Args = [
     Arg<"ConstDeclRef", "DRef">
   ];
@@ -810,7 +1089,9 @@ def GetNumBases : CppInterOpAPI {
   let Doc = [{Gets the number of Base Classes for the Derived Class that
 is passed as a parameter. Bases are a property of the class definition: if
 only a declaration is loaded, the definition is first forced into the AST
-(see GetOrForceDefinition).}];
+(see GetOrForceDefinition).
+\returns the number of bases, 0 if DRef is not a class with a definition; with
+clang-repl, why a specialization does not instantiate is kept for SizeOf.}];
 
   let ReturnType = "size_t";
   let Args = [
@@ -835,9 +1116,19 @@ def GetBaseClass : CppInterOpAPI {
 is used to get the number of Base Classes, and then that number
 can be used to iterate through the index value to get each specific
 base class. As for GetNumBases(), the definition is forced into the AST if
-only a declaration is loaded.}];
-
-  let ReturnType = "DeclRef";
+only a declaration is loaded.
+\returns the base class.}];
+  let Errors = [
+    Returns<UsageError, "InvalidArgument for an index out of range, if DRef "
+                        "is not a class, or if its definition is invalid, as "
+                        "that of a specialization that does not instantiate "
+                        "is, for which SizeOf returns why; "
+                        "Incomplete for a class without a definition">,
+    Returns<LookupError, "WrongKind for a dependent base, such as a template "
+                         "parameter, which is a class only in an "
+                         "instantiation">];
+  let ReturnType = "Result<DeclRef>";
+  let NoCWrapper = true;
   let Args = [
     Arg<"ConstDeclRef", "DRef">,
     Arg<"size_t", "ibase">
@@ -847,7 +1138,8 @@ only a declaration is loaded.}];
 
 def IsSubclass : CppInterOpAPI {
   let Doc = [{Checks if the supplied Derived Class is a sub-class of the
-provided Base Class.
+provided Base Class. A class is a sub-class of itself, by any of its
+declarations; what is not a class is a sub-class of nothing.
 \param[in] check_access if true, the base must also be reachable through a
 public path and not be ambiguous, as a derived-to-base conversion outside the
 class and its friends requires. Access is ignored by default.}];
@@ -880,11 +1172,21 @@ def GetBaseClassOffset : CppInterOpAPI {
 the offset comes from the record layout of a complete derived object. If address
 points to a live derived object or subobject and the path to base contains a
 virtual base, the offset is read from its vtable/vbtable. This also works when
-the complete object's dynamic type is unknown to the interpreter. Returns 0 if
-derived and base are the same class, and -1 if derived or base is not a class,
-or if base is not a base of derived exactly once.}];
+the complete object's dynamic type is unknown to the interpreter.
+\returns the offset, 0 if derived and base are the same class.}];
+  let Errors = [
+    Returns<UsageError, "InvalidArgument if either is null or not a class, "
+                        "base is not a base of derived, derived depends on "
+                        "template parameters or its definition is invalid; "
+                        "Incomplete if derived has no definition">,
+    Returns<LookupError, "Ambiguous if derived has several subobjects of base "
+                         "(a non-virtual diamond)">,
+    Returns<InstantiationError, "of derived, a class template specialization "
+                                "that does not instantiate">,
+    Returns<SystemError, "for a failure that has no kind of its own">];
 
-  let ReturnType = "int64_t";
+  let ReturnType = "Result<int64_t, Error>";
+  let NoCWrapper = true;
   let Args = [
     Arg<"ConstDeclRef", "derived">,
     Arg<"ConstDeclRef", "base">,
@@ -1134,9 +1436,18 @@ def GetStaticDatamembers : CppInterOpAPI {
 }
 
 def LookupDatamember : CppInterOpAPI {
-  let Doc = "This is a Lookup function to be used specifically for data members.";
-
-  let ReturnType = "DeclRef";
+  let Doc = [{This is a Lookup function to be used specifically for data members.
+Only \c parent itself is searched, not its bases; a null \c parent is an
+unqualified lookup at global scope, which may be ambiguous through
+using-directives.
+\returns the data member.}];
+  let Errors = [
+    Returns<LookupError, "NotFound or Ambiguous for the name; WrongKind if it "
+            "is not a field of parent, also for static data members, member "
+            "functions and a member of an anonymous union">,
+    Returns<UsageError, "InvalidArgument if parent is not a scope">];
+  let ReturnType = "Result<DeclRef>";
+  let NoCWrapper = true;
   let Args = [
     Arg<"const std::string&", "name">,
     Arg<"ConstDeclRef", "parent">
@@ -1167,10 +1478,26 @@ named decl (a class, namespace, variable, or a function).}];
 
 def GetVariableOffset : CppInterOpAPI {
   let Doc = [{Gets the address of the variable, you can use it to get the
-value stored in the variable. Returns 0 if the offset is not fixed by
-\c parent (e.g. a member of a virtual base).}];
+value stored in the variable. For a field, the offset in \c parent, or in its
+class.}];
+  let Errors = [
+    Returns<InstantiationError, "of a definition that does not instantiate">,
+    Returns<CompileError, "if it does not compile">,
+    Returns<LinkError, "if the variable is not defined">,
+    Returns<UsageError, "InvalidArgument if var is not a variable, or for a "
+                        "field, parent is not a class (or a typedef of one) "
+                        "or does not derive from the class of the field, or "
+                        "parent or that class depends on template parameters "
+                        "or is invalid, or var is a field of an anonymous "
+                        "union that is a variable; Unsupported if the path "
+                        "from parent to that class goes through a virtual "
+                        "base, whose offset depends on the object">,
+    Returns<LookupError, "Ambiguous if parent has several subobjects of the "
+                         "class of the field, as GetBaseClassOffset">,
+    Returns<SystemError, "for a failure that the JIT does not describe">];
 
-  let ReturnType = "intptr_t";
+  let ReturnType = "Result<intptr_t, Error>";
+  let NoCWrapper = true;
   let Args = [
     Arg<"ConstDeclRef", "var">,
     Arg<"ConstDeclRef", "parent", "nullptr">
@@ -1250,7 +1577,7 @@ def GetEnumConstants : CppInterOpAPI {
 }
 
 def GetEnumConstantType : CppInterOpAPI {
-  let Doc = "Gets the enum name when an enum constant is passed.";
+  let Doc = "Gets the type of the enum constant that was passed.";
 
   let ReturnType = "TypeRef";
   let Args = [
@@ -1346,7 +1673,11 @@ def IsExplicit : CppInterOpAPI {
 def ActivateInterpreter : CppInterOpAPI {
   let Doc = [{Activates an instance of an interpreter to DRef subsequent API
 requests. Also accepts the interpreter given to UseExternalInterpreter.}];
-  let ReturnType = "bool";
+  let Errors = [
+    Returns<UsageError, "InvalidArgument if I is null or not tracked in the "
+                        "stack">];
+  let ReturnType = "Result<void>";
+  let NoCWrapper = true;
   let Args = [Arg<"InterpRef", "I">];
   let Class = Generation;
 }
@@ -1386,15 +1717,30 @@ namespace) is only considered if that class is an associated class of one of
 the types in \c arg_types, including the type of the object for a member
 function call.
 
-\returns the best match, or nullptr if there is none. If the call is
-ambiguous, the best viable candidates are appended to
-\c ambiguous_candidates.}];
-  let ReturnType = "FuncRef";
+Overload resolution does not consider, and an error does not list, a null
+candidate, one that is not a function or a function template, a hidden friend
+that argument-dependent lookup of \c arg_types would not find, or a non-static
+member function when the first entry of \c arg_types is not of a class type.
+
+A hard error that Clang reports while it matches, such as of a template nested
+too deep, is not captured: it goes to the diagnostic consumer, and the
+candidate does not fit.
+
+\returns the best match.}];
+  let Errors = [
+    Returns<OverloadError, "that tells for each candidate why it was not "
+            "chosen">,
+    Returns<UsageError, "InvalidArgument for an argument or a template "
+            "argument without a type, or with a value that is not an "
+            "optionally negative decimal integer that its type, integral or "
+            "an enumeration, holds">,
+    Returns<SystemError, "for a failure that has no kind of its own">];
+  let NoCWrapper = true;
+  let ReturnType = "Result<FuncRef, Error>";
   let Args = [
     Arg<"const std::vector<FuncRef>&", "candidates">,
     Arg<"const std::vector<TemplateArgInfo>&", "explicit_types">,
     Arg<"const std::vector<TemplateArgInfo>&", "arg_types">,
-    OutArg<"std::vector<FuncRef>&", "ambiguous_candidates">,
     Arg<"bool", "is_operator", "false">
   ];
   let Hot = true;
@@ -1407,7 +1753,11 @@ def CodeComplete : CppInterOpAPI {
 \param[in] code Code fragment to complete.
 \param[in] complete_line Position (line) in code for suggestion.
 \param[in] complete_column Position (column) in code for suggestion.}];
-  let ReturnType = "void";
+  let Errors = [
+    Returns<UsageError, "InvalidArgument if code is null">,
+    Returns<SystemError, "if the completion cannot be computed">];
+  let ReturnType = "Result<void, Error>";
+  let NoCWrapper = true;
   let Args = [
     OutArg<"std::vector<std::string>&", "Results">,
     Arg<"const char*", "code">,
@@ -1415,29 +1765,39 @@ def CodeComplete : CppInterOpAPI {
     Arg<"unsigned", "complete_column", "1U">
   ];
   let Class = Generation;
-  let ErrorCase = false;
 }
 
 def DetectResourceDir : CppInterOpAPI {
   let Doc = [{Uses the underlying clang compiler to detect the resource directory.
 In essence it asks clang to print its resource-dir and returns the path.
 \param[in] ClangBinaryName The name or full path of the compiler to ask.}];
-  let ReturnType = "std::string";
+  let Errors = [
+    Returns<UsageError, "InvalidArgument if ClangBinaryName is null or empty">,
+    Returns<SystemError, "if the compiler does not print one directory or it "
+                         "is not the resource directory of this Clang version">];
+  let ReturnType = "Result<std::string, Error>";
+  let NoCWrapper = true;
   let Args = [Arg<"const char*", "ClangBinaryName", "\"clang\"">];
   let Class = Generation;
 }
 
 def DetectSystemCompilerIncludePaths : CppInterOpAPI {
   let Doc = [{Asks the system compiler for its default include paths.
-\param[out] Paths The list of include paths returned.
+\param[out] Paths The list of include paths (appended).
 \param[in] CompilerName The name or full path of the compiler binary.}];
-  let ReturnType = "void";
+  let Errors = [
+    Returns<UsageError, "InvalidArgument if CompilerName is null or empty; "
+                        "Unsupported on Windows, which has no POSIX shell to "
+                        "run the compiler with, and under Emscripten, which "
+                        "runs no process">,
+    Returns<SystemError, "if the compiler reports no include paths">];
+  let ReturnType = "Result<void, Error>";
+  let NoCWrapper = true;
   let Args = [
     OutArg<"std::vector<std::string>&", "Paths">,
     Arg<"const char*", "CompilerName", "\"c++\"">
   ];
   let Class = Generation;
-  let ErrorCase = false;
 }
 
 def EndStdStreamCapture : CppInterOpAPI {
@@ -1449,7 +1809,8 @@ def EndStdStreamCapture : CppInterOpAPI {
 
 def ExistsFunctionTemplate : CppInterOpAPI {
   let Doc = [{This function performs a lookup to check if there is a
-templated function of that type within the parent scope.}];
+templated function of that type within the parent scope. A parent that is a
+typedef of a class looks in the class; one that is not a scope has none.}];
   let ReturnType = "bool";
   let Args = [
     Arg<"const std::string&", "name">,
@@ -1499,10 +1860,23 @@ that is supplied as a parameter.}];
 }
 
 def GetDefaultConstructor : CppInterOpAPI {
-  let Doc = [{\returns the default constructor of a class, if any; nullptr for
-a class in a dependent context (a class template's pattern, a member of one,
-or a partial specialization), whose members depend on template parameters.}];
-  let ReturnType = "FuncRef";
+  let Doc = [{\returns the default constructor of a class, also a deleted one
+(see IsFunctionDeleted), null if it has none or Clang finds none (such as of
+two ambiguous ones).}];
+  let Errors = [
+    Returns<UsageError, "Incomplete for a class without a definition; "
+                        "InvalidArgument if DRef is not a class, its "
+                        "definition is invalid, or it is in a dependent "
+                        "context (a class template's pattern, a member of "
+                        "one, or a partial specialization), whose members "
+                        "depend on template parameters">,
+    Returns<InstantiationError, "of a class template specialization that does "
+                                "not instantiate">,
+    Returns<CompileError, "of what Clang reports while it declares an implicit "
+                          "one">,
+    Returns<SystemError, "for a failure that has no kind of its own">];
+  let ReturnType = "Result<FuncRef, Error>";
+  let NoCWrapper = true;
   let Args = [Arg<"DeclRef", "DRef">];
   let Class = ASTMutation;
 }
@@ -1549,8 +1923,18 @@ def GetFunctionRequiredArgs : CppInterOpAPI {
 }
 
 def GetFunctionReturnType : CppInterOpAPI {
-  let Doc = "Gets the return type of the provided function.";
-  let ReturnType = "TypeRef";
+  let Doc = [{Gets the return type of the provided function or function
+template. An \c auto return type of an instantiation is deduced by
+instantiating the body of the function; it stays an undeduced \c auto if the
+constraints are not satisfied or the template has no body.}];
+  let Errors = [
+    Returns<InstantiationError, "of a body that does not instantiate, whose "
+                                "return type stays undeduced">,
+    Returns<UsageError, "InvalidArgument for a handle that is not a function">,
+    Returns<CompileError, "of constraints that do not compile">,
+    Returns<SystemError, "for a failure that has no kind of its own">];
+  let ReturnType = "Result<TypeRef, Error>";
+  let NoCWrapper = true;
   let Args = [Arg<"ConstFuncRef", "func">];
   let Class = ASTMutation;
 }
@@ -1667,9 +2051,14 @@ def GetScopeFromCompleteName : CppInterOpAPI {
   let Doc = [{Gets the scope that a qualified name such as \c A::B::C
 names, as GetScope of each part in the scope that the part before it names.
 A leading \c :: names the global scope, as do \c :: and an empty name
-alone. \returns nullptr if a part names no scope or is empty after the
-first.}];
-  let ReturnType = "DeclRef";
+alone.}];
+  let Errors = [
+    Returns<LookupError, "as GetScope for the first part of name that it does "
+                         "not give; NotFound for a part after the first that "
+                         "is empty">,
+    Returns<UsageError, "as GetScope">];
+  let ReturnType = "Result<DeclRef>";
+  let NoCWrapper = true;
   let Args = [Arg<"const std::string&", "name">];
   let Class = Lookup;
 }
@@ -1708,10 +2097,23 @@ def HasDefaultConstructor : CppInterOpAPI {
 }
 
 def InsertOrReplaceJitSymbol : CppInterOpAPI {
-  let Doc = [{Inserts or replaces a symbol in the JIT with the one provided.
-This is useful for providing implementations for symbols not linked in.
-\returns true on failure.}];
-  let ReturnType = "bool";
+  let Doc = [{Replaces the address of a symbol of the process or of a loaded
+library that the JIT can already resolve with \c address. A null
+address removes nothing: the symbol is defined with it among the symbols of the
+process, which fails where it is defined there already. For a symbol that code
+which the JIT compiled defines, that succeeds and changes nothing that the code
+sees.}];
+  let Errors = [
+    Returns<LinkError, "Undefined if there is no such symbol to replace, "
+            "also, with a non-null address, for a symbol that code which the "
+            "JIT compiled defines; "
+            "Duplicate if, with a null address, it is defined among the "
+            "symbols of the process already">,
+    Returns<UsageError, "InvalidArgument if the name is null; Unsupported on "
+            "Emscripten, whose Wasm executor has no LLJIT to define it in">,
+    Returns<SystemError, "if the JIT does not take it">];
+  let ReturnType = "Result<void, Error>";
+  let NoCWrapper = true;
   let Args = [
     Arg<"const char*", "linker_mangled_name">,
     Arg<"uint64_t", "address">
@@ -1721,8 +2123,17 @@ This is useful for providing implementations for symbols not linked in.
 
 def InstantiateTemplateFunctionFromString : CppInterOpAPI {
   let Doc = [{Instantiates a function template from a given string representation.
-This function parses and instantiates a template function.}];
-  let ReturnType = "FuncRef";
+This function parses and instantiates a template function.
+\returns the function.}];
+  let Errors = [
+    Returns<CompileError, "of the code">,
+    Returns<LinkError, "of running it, not with cling">,
+    Returns<SystemError, "of running it, or of the code when a host replaced "
+            "the diagnostic consumer">,
+    Returns<UsageError, "InvalidArgument if it is null or does not name a "
+            "function">];
+  let ReturnType = "Result<FuncRef, Error>";
+  let NoCWrapper = true;
   let Args = [Arg<"const char*", "function_template">];
   let Class = Generation;
 }
@@ -1819,7 +2230,9 @@ def IsTemplateSpecialization : CppInterOpAPI {
 }
 
 def IsTypeDerivedFrom : CppInterOpAPI {
-  let Doc = "Checks if a C++ type derives from another.";
+  let Doc = [{Checks if a C++ type derives from another. A class is completed
+first, as by GetOrForceDefinition: a specialization, or a member class of
+one, is instantiated. A base that is not a class is no base.}];
   let ReturnType = "bool";
   let Args = [
     Arg<"ConstTypeRef", "derived">,
@@ -1841,9 +2254,13 @@ supplied as a parameter.}];
 }
 
 def LookupLibrary : CppInterOpAPI {
-  let Doc = [{Looks up the library if access is enabled.
-\\returns the path to the library.}];
-  let ReturnType = "std::string";
+  let Doc = [{Looks up the library on the search paths.
+\returns the path to the library.}];
+  let Errors = [
+    Returns<LookupError, "NotFound">,
+    Returns<UsageError, "InvalidArgument for a null name">];
+  let ReturnType = "Result<std::string>";
+  let NoCWrapper = true;
   let Args = [Arg<"const char*", "lib_name">];
   let Class = Lookup;
 }
@@ -1851,10 +2268,23 @@ def LookupLibrary : CppInterOpAPI {
 def MakeFunctionCallable_interp : CppInterOpAPI {
   let CppName = "MakeFunctionCallable";
   let Doc = [{Creates a trampoline function using a specific interpreter and returns
-a uniform interface to call it from compiled code.}];
+a uniform interface to call it from compiled code. Fails as
+MakeFunctionCallable(func) does.}];
+  let Errors = [
+    Returns<UsageError, "InvalidArgument if I or func is null or func is "
+                        "not a function (also the function of a template); "
+                        "Deleted for a deleted function; Incomplete for an "
+                        "instantiation whose template has no body; "
+                        "Unsupported for a late-parsed template or a kind "
+                        "of declaration it does not handle, such as a "
+                        "function declared in the body of a template">,
+    Returns<InstantiationError, "of a template that does not instantiate">,
+    Returns<CompileError, "that kept the wrapper from being made">,
+    Returns<LinkError, "that kept the wrapper from being made">,
+    Returns<SystemError, "for a failure that the compiler does not describe">];
   // JitCall is a C++ class; no mechanical C mapping.
   let NoCWrapper = true;
-  let ReturnType = "JitCall";
+  let ReturnType = "Result<JitCall, Error>";
   let Args = [
     Arg<"InterpRef", "I">,
     Arg<"ConstFuncRef", "func">
@@ -1867,7 +2297,11 @@ a uniform interface to call it from compiled code.}];
 def SearchLibrariesForSymbol : CppInterOpAPI {
   let Doc = [{Scans all libraries on the library search path for a given
 potentially mangled symbol name.}];
-  let ReturnType = "std::string";
+  let Errors = [
+    Returns<LookupError, "NotFound">,
+    Returns<UsageError, "InvalidArgument for a null mangled_name">];
+  let ReturnType = "Result<std::string>";
+  let NoCWrapper = true;
   let Args = [
     Arg<"const char*", "mangled_name">,
     Arg<"bool", "search_system", "true">
@@ -1877,18 +2311,25 @@ potentially mangled symbol name.}];
 
 def Undo : CppInterOpAPI {
   let Doc = [{Reverts the last N operations performed by the interpreter.
-\\param[in] N The number of operations to undo. Defaults to 1.
-\\returns 0 on success, non-zero on failure.}];
-  let ReturnType = "int";
+\param[in] N The number of operations to undo. Defaults to 1.}];
+  let Errors = [
+    Returns<SystemError, "with what the interpreter reports, such as that "
+                         "there are not that many inputs, which the Cling "
+                         "backend does not report">];
+  let ReturnType = "Result<void, Error>";
+  let NoCWrapper = true;
   let Args = [Arg<"unsigned", "N", "1">];
   let Class = Generation;
-  let ErrorCase = false;
 }
 
 def UnloadLibrary : CppInterOpAPI {
-  let Doc = [{Finds \\c lib_stem considering the list of search paths and unloads it
+  let Doc = [{Finds \c lib_stem considering the list of search paths and unloads it
 by calling dlclose.}];
-  let ReturnType = "void";
+  let Errors = [
+    Returns<LookupError, "NotFound if it is not loaded">,
+    Returns<UsageError, "InvalidArgument for a null name">];
+  let ReturnType = "Result<void>";
+  let NoCWrapper = true;
   let Args = [Arg<"const char*", "lib_stem">];
   let Class = Generation;
 }
@@ -1907,17 +2348,35 @@ other API only the handle that GetInterpreter() returns. It runs in-process,
 without the setup that CreateInterpreter adds (among others output
 redirection, out-of-process execution, device compilation and the runtime
 declarations).}];
-  let ReturnType = "void";
+  let Errors = [
+    Returns<UsageError, "InvalidArgument if I is null or there is already an "
+                        "interpreter">];
+  let ReturnType = "Result<void>";
+  let NoCWrapper = true;
   let Args = [Arg<"InterpRef", "I">];
   let Class = Generation;
 }
 
 def MakeFunctionCallable : CppInterOpAPI {
   let Doc = [{Creates a trampoline function by using the interpreter and returns a
-uniform interface to call it from compiled code.}];
+uniform interface to call it from compiled code. The body of an implicit
+instantiation is instantiated first. Until an Undo, the same function gives
+the same JitCall.}];
+  let Errors = [
+    Returns<UsageError, "InvalidArgument if func is null or not a function "
+                        "(also the function of a template); Deleted for a "
+                        "deleted function; Incomplete for an instantiation "
+                        "whose template has no body; Unsupported for a "
+                        "late-parsed template or a kind of declaration it "
+                        "does not handle, such as a function declared in the "
+                        "body of a template">,
+    Returns<InstantiationError, "of a template that does not instantiate">,
+    Returns<CompileError, "that kept the wrapper from being made">,
+    Returns<LinkError, "that kept the wrapper from being made">,
+    Returns<SystemError, "for a failure that the compiler does not describe">];
   // JitCall is a C++ class; no mechanical C mapping.
   let NoCWrapper = true;
-  let ReturnType = "JitCall";
+  let ReturnType = "Result<JitCall, Error>";
   let Args = [Arg<"ConstFuncRef", "func">];
   let Hot = true;
   let Class = Generation;
@@ -1928,7 +2387,7 @@ uniform interface to call it from compiled code.}];
 def MakeVTableOverlay : CppInterOpAPI {
   let Doc = [{Copy the vtable of \c inst, replace the slots of the listed
 virtual \c methods with the given function pointers, and install the copy on
-\c inst. The returned DRef owns the copy and remembers the original vptr;
+\c inst. The returned overlay owns the copy and remembers the original vptr;
 DestroyVTableOverlay undoes the install. All non-overlaid slots and the
 ABI prefix (offset-to-top + type_info on Itanium) are preserved, so the
 destructor, RTTI and unrelated virtuals keep dispatching normally. Slot
@@ -1939,9 +2398,9 @@ indices, and the result is correct for both Itanium and Microsoft ABIs.
 The install is per-instance: \c inst's vptr is the only pointer rewritten,
 so other live or future instances of the same type continue to use the
 class's original vtable. The rewrite covers only the primary vptr (offset
-0 of \c inst); a class with multiple polymorphic direct bases or any
-virtual base would have additional vptrs / vbase-offset entries the
-overlay does not touch and is rejected outright -- see \returns.
+0 of \c inst); a class with more than one vptr, also through the bases of
+a base, or with any virtual base would have additional vptrs / vbase-offset
+entries the overlay does not touch and is rejected outright -- see Errors.
 \param[in] inst Object whose vptr is read and replaced.
 \param[in] base Polymorphic class supplying \c inst's vtable layout.
 \param[in] methods Virtual methods of \c base whose slots are replaced.
@@ -1969,15 +2428,28 @@ overlay does not touch and is rejected outright -- see \returns.
            non-null \c on_destroy needs \c base's vtable to start with
            its virtual destructor: the first virtual function declared in
            the root of its primary-base chain.
-\param[in] cleanup_data Opaque pointer passed back to \c on_destroy.
-\returns nullptr if \c inst is null, \c methods or \c overlay_fns is
-         null while \c n_overlays is not 0, any method is null or not
-         virtual, any of \c overlay_fns is null, \c base is not a
-         polymorphic class, \c base has multiple polymorphic direct bases
-         or any virtual base, or \c on_destroy is not null and \c base's
-         vtable does not start with its virtual destructor.}];
+\param[in] cleanup_data Opaque pointer passed back to \c on_destroy.}];
+  let Errors = [
+    Returns<UsageError, "InvalidArgument if inst is null, methods or "
+                        "overlay_fns is null while n_overlays is not 0, any "
+                        "method is null, not virtual, a destructor, or not a "
+                        "method of base or of a base that shares its vptr, "
+                        "any of overlay_fns is null, or base is null or not "
+                        "a polymorphic class; Incomplete if base has no "
+                        "definition; Unsupported if base has more than one "
+                        "vptr, also through the bases of a base, or any "
+                        "virtual base, if on_destroy is not null and base's "
+                        "vtable does not start with its virtual destructor, "
+                        "if base's vtable has fewer slots than a virtual "
+                        "destructor takes, also without on_destroy, as (on "
+                        "Itanium) with one virtual function and a destructor "
+                        "that is not virtual, which is untried, or if a "
+                        "method is a covariant override with a slot of its "
+                        "own, or a method whose final overrider in base is "
+                        "one, as calls reach both slots, one of them through "
+                        "a thunk">];
   let NoCWrapper = true;
-  let ReturnType = "VTableOverlay*";
+  let ReturnType = "Result<VTableOverlay*>";
   let Args = [
     Arg<"void*", "inst">,
     Arg<"ConstDeclRef", "base">,
