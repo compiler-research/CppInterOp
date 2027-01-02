@@ -170,8 +170,36 @@ jobs:
       uses: codecov/codecov-action@v5
       with:
         files: ./coverage.info
+        flags: unittests
         # Only the report above: build/ stays for the observes check, where
         # the uploader's search and gcov plugin would find more to send.
+        disable_search: true
+        plugins: noop
+        fail_ci_if_error: true
+        verbose: true
+        token: ${{ secrets.CODECOV_TOKEN }}
+
+    # What the benchmark rows run (benchmarks/README.md), from the unit tests'
+    # build with its counters zeroed, captured as above; two calls a row after
+    # the warm-up reach every line a row runs. Linux only; a Debug build, so
+    # assert-only lines count as run.
+    - name: Capture the benchmarks' coverage
+      if: ${{ success() && matrix.coverage == true && runner.os == 'Linux' }}
+      run: |
+        LCOV_ARGS=(--gcov-tool "/usr/bin/gcov-${CC#*-}")
+        lcov --directory build/ --zerocounters
+        BENCH_OPS=2 "build/unittests/CppInterOp/bin/$BUILD_TYPE/CppInterOpTests" --bench > /dev/null
+        lcov --directory build/ --capture --output-file benchmarks.info "${LCOV_ARGS[@]}"
+        lcov --remove benchmarks.info '/usr/*' "$GITHUB_WORKSPACE/install/*" \
+             "$GITHUB_WORKSPACE/unittests/*" "$GITHUB_WORKSPACE/build/*" \
+             --ignore-errors unused "${LCOV_ARGS[@]}" --output-file benchmarks.info
+
+    - name: Upload the benchmarks' coverage to codecov.io
+      if: ${{ success() && matrix.coverage == true && runner.os == 'Linux' }}
+      uses: codecov/codecov-action@v5
+      with:
+        files: ./benchmarks.info
+        flags: benchmarks
         disable_search: true
         plugins: noop
         fail_ci_if_error: true
